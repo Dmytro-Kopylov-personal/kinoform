@@ -4,8 +4,13 @@ import { KinoformPipeline } from './gpu/pipeline';
 import { BenchmarkRecorder, downloadBenchmarkJson, type BenchmarkReport } from './gpu/benchmark';
 import { DEFAULT_MODEL_SIZE, DepthEngine, type DepthModelSize } from './ml/depthEngine';
 import { DepthWorkerClient } from './ml/depthWorkerClient';
+import { DEFAULT_MASK_SIZE, MaskWorkerClient } from './ml/maskWorkerClient';
+import { PoseWorkerClient } from './ml/poseWorkerClient';
 import { VideoSourceManager } from './media/videoSource';
 import type { IoMode, PipelineConfig, TelemetrySnapshot, ViewMode } from './types';
+
+const MODNET_URL = 'https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx';
+const MOVENET_URL = 'https://huggingface.co/onnx-community/movenet-lightning-web/resolve/main/onnx/model.onnx';
 
 function must<T extends HTMLElement>(selector: string): T {
   const el = document.querySelector<T>(selector);
@@ -39,9 +44,9 @@ class Sparkline {
     const { ctx, w, h } = this;
     ctx.clearRect(0, 0, w, h);
 
-    // 16.67ms (60fps) reference line
+    // 16.67ms (60fps) and 8.33ms (120fps) guide lines
     const y60 = h - (16.67 / 40) * h;
-    ctx.strokeStyle = 'rgba(110, 231, 183, 0.28)';
+    ctx.strokeStyle = 'rgba(110, 231, 183, 0.25)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, y60);
@@ -64,7 +69,13 @@ async function boot(): Promise<void> {
   const hud = must<HTMLElement>('#hud');
   const errorBanner = must<HTMLElement>('#error-banner');
   const statusDot = must<HTMLElement>('#status-dot');
+
+  const pillDepth = must<HTMLElement>('#pill-depth');
+  const pillMask = must<HTMLElement>('#pill-mask');
+  const pillPose = must<HTMLElement>('#pill-pose');
   const modelStatus = must<HTMLElement>('#model-status');
+  const maskStatus = must<HTMLElement>('#mask-status');
+  const poseStatus = must<HTMLElement>('#pose-status');
 
   const btnSynth = must<HTMLButtonElement>('#btn-synth');
   const btnWebcam = must<HTMLButtonElement>('#btn-webcam');
@@ -75,6 +86,8 @@ async function boot(): Promise<void> {
   const btnLoadModel = must<HTMLButtonElement>('#btn-load-model');
   const btnLocalOnnx = must<HTMLButtonElement>('#btn-local-onnx');
   const inputOnnx = must<HTMLInputElement>('#input-onnx');
+  const btnLoadMask = must<HTMLButtonElement>('#btn-load-mask');
+  const btnLoadPose = must<HTMLButtonElement>('#btn-load-pose');
 
   const selectIoMode = must<HTMLSelectElement>('#select-io-mode');
   const selectModelSize = must<HTMLSelectElement>('#select-model-size');
@@ -87,14 +100,16 @@ async function boot(): Promise<void> {
   const valIntensity = must<HTMLElement>('#val-intensity');
   const rangeAdvect = must<HTMLInputElement>('#range-advect');
   const valAdvect = must<HTMLElement>('#val-advect');
+  const rangeDecay = must<HTMLInputElement>('#range-decay');
+  const valDecay = must<HTMLElement>('#val-decay');
   const toggleHudBtn = must<HTMLButtonElement>('#toggle-hud');
 
   const mFps = must<HTMLElement>('#m-fps');
   const mFast = must<HTMLElement>('#m-fast');
   const mSlow = must<HTMLElement>('#m-slow');
+  const mExtra = must<HTMLElement>('#m-extra');
   const mReadbacks = must<HTMLElement>('#m-readbacks');
   const mDrops = must<HTMLElement>('#m-drops');
-  const mTimers = must<HTMLElement>('#m-timers');
   const sparkline = new Sparkline(must<HTMLCanvasElement>('#sparkline'));
 
   const btnBench = must<HTMLButtonElement>('#btn-bench');
@@ -124,8 +139,10 @@ async function boot(): Promise<void> {
 
   const depthEngine = new DepthEngine();
   const workerClient = new DepthWorkerClient();
+  const maskClient = new MaskWorkerClient();
+  const poseClient = new PoseWorkerClient();
   const source = new VideoSourceManager();
-  const pipeline = new KinoformPipeline(gpu, depthEngine, workerClient, source);
+  const pipeline = new KinoformPipeline(gpu, depthEngine, workerClient, maskClient, poseClient, source);
   const benchmark = new BenchmarkRecorder();
   let lastReport: BenchmarkReport | null = null;
 
@@ -133,10 +150,12 @@ async function boot(): Promise<void> {
     viewMode: 'refract',
     ioMode: selectIoMode.value as IoMode,
     modelSize: (Number(selectModelSize.value) as DepthModelSize) || DEFAULT_MODEL_SIZE,
+    maskSize: DEFAULT_MASK_SIZE,
     cadence: Number(rangeCadence.value),
     warpEnabled: checkWarp.checked,
     intensity: Number(rangeIntensity.value),
     advectGain: Number(rangeAdvect.value),
+    trailDecay: Number(rangeDecay.value),
   };
 
   const setActiveSourceBtn = (active: HTMLButtonElement): void => {
@@ -152,16 +171,21 @@ async function boot(): Promise<void> {
     }
   };
 
-  const setModelButtonsDisabled = (disabled: boolean): void => {
+  const updateLiveDot = (): void => {
+    const anyLive = workerClient.isReady || depthEngine.isReady || maskClient.isReady || poseClient.isReady;
+    statusDot.classList.toggle('live', anyLive);
+  };
+
+  const setDepthButtonsDisabled = (disabled: boolean): void => {
     btnLoadModel.disabled = disabled;
     btnLocalOnnx.disabled = disabled;
   };
 
-  const getCachedModelBytes = (): Uint8Array | null =>
+  const getCachedDepthBytes = (): Uint8Array | null =>
     workerClient.getCachedModelBytes() ?? depthEngine.getCachedModelBytes();
 
-  const loadIntoActiveBackendFromUrl = async (url: string): Promise<void> => {
-    setModelButtonsDisabled(true);
+  const loadDepthFromUrl = async (url: string): Promise<void> => {
+    setDepthButtonsDisabled(true);
     try {
       const onStatus = (msg: string) => {
         modelStatus.textContent = msg;
@@ -172,16 +196,17 @@ async function boot(): Promise<void> {
         await depthEngine.loadFromUrl(url, onStatus);
       }
       pipeline.resetStats();
-      statusDot.classList.add('live');
+      pillDepth.classList.add('live');
+      updateLiveDot();
     } catch (err) {
       modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
-      setModelButtonsDisabled(false);
+      setDepthButtonsDisabled(false);
     }
   };
 
-  const loadIntoActiveBackendFromBytes = async (bytes: Uint8Array, label?: string): Promise<void> => {
-    setModelButtonsDisabled(true);
+  const loadDepthFromBytes = async (bytes: Uint8Array, label?: string): Promise<void> => {
+    setDepthButtonsDisabled(true);
     try {
       if (label) modelStatus.textContent = `Loading ${label}...`;
       const onStatus = (msg: string) => {
@@ -193,13 +218,50 @@ async function boot(): Promise<void> {
         await depthEngine.loadFromBytes(bytes, onStatus);
       }
       pipeline.resetStats();
-      statusDot.classList.add('live');
+      pillDepth.classList.add('live');
+      updateLiveDot();
     } catch (err) {
       modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
-      setModelButtonsDisabled(false);
+      setDepthButtonsDisabled(false);
     }
   };
+
+  btnLoadMask.addEventListener('click', async () => {
+    btnLoadMask.disabled = true;
+    try {
+      await maskClient.loadFromUrl(MODNET_URL, (msg) => {
+        maskStatus.textContent = msg;
+      });
+      pillMask.classList.add('live');
+      updateLiveDot();
+      pipeline.resetStats();
+      if (config.viewMode === 'depth' || config.viewMode === 'source') {
+        setViewMode('trails');
+      }
+    } catch (err) {
+      maskStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      btnLoadMask.disabled = false;
+    }
+  });
+
+  btnLoadPose.addEventListener('click', async () => {
+    btnLoadPose.disabled = true;
+    try {
+      await poseClient.loadFromUrl(MOVENET_URL, (msg) => {
+        poseStatus.textContent = msg;
+      });
+      pillPose.classList.add('live');
+      updateLiveDot();
+      pipeline.resetStats();
+      setViewMode('posefield');
+    } catch (err) {
+      poseStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      btnLoadPose.disabled = false;
+    }
+  });
 
   btnSynth.addEventListener('click', () => {
     source.useSynth();
@@ -227,7 +289,6 @@ async function boot(): Promise<void> {
     }
   });
 
-  // Drag & drop support for both video files and local .onnx models
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
@@ -235,7 +296,7 @@ async function boot(): Promise<void> {
     if (!file) return;
     if (file.name.toLowerCase().endsWith('.onnx')) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await loadIntoActiveBackendFromBytes(bytes, file.name);
+      await loadDepthFromBytes(bytes, file.name);
     } else if (file.type.startsWith('video/')) {
       await source.useFile(file);
       setActiveSourceBtn(btnFile);
@@ -243,7 +304,7 @@ async function boot(): Promise<void> {
   });
 
   btnLoadModel.addEventListener('click', async () => {
-    await loadIntoActiveBackendFromUrl(selectModelUrl.value);
+    await loadDepthFromUrl(selectModelUrl.value);
   });
 
   btnLocalOnnx.addEventListener('click', () => inputOnnx.click());
@@ -251,7 +312,7 @@ async function boot(): Promise<void> {
     const file = inputOnnx.files?.[0];
     if (!file) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
-    await loadIntoActiveBackendFromBytes(bytes, file.name);
+    await loadDepthFromBytes(bytes, file.name);
   });
 
   selectIoMode.addEventListener('change', async () => {
@@ -259,13 +320,12 @@ async function boot(): Promise<void> {
     config.ioMode = nextMode;
     pipeline.resetStats();
 
-    // Hot-swap cached model bytes into the newly selected backend without re-downloading
-    const cached = getCachedModelBytes();
+    const cached = getCachedDepthBytes();
     if (!cached) return;
     if (nextMode === 'worker-isolated' && !workerClient.isReady) {
-      await loadIntoActiveBackendFromBytes(cached, 'cached model into Worker');
+      await loadDepthFromBytes(cached, 'cached model into Worker');
     } else if (nextMode !== 'worker-isolated' && !depthEngine.isReady) {
-      await loadIntoActiveBackendFromBytes(cached, 'cached model into Main GPU');
+      await loadDepthFromBytes(cached, 'cached model into Main GPU');
     }
   });
 
@@ -293,6 +353,11 @@ async function boot(): Promise<void> {
     valAdvect.textContent = config.advectGain.toFixed(2);
   });
 
+  rangeDecay.addEventListener('input', () => {
+    config.trailDecay = Number(rangeDecay.value);
+    valDecay.textContent = config.trailDecay.toFixed(2);
+  });
+
   viewButtons.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-view]');
     if (btn?.dataset.view) {
@@ -313,6 +378,8 @@ async function boot(): Promise<void> {
       cadence: config.cadence,
       warpEnabled: config.warpEnabled,
       viewMode: config.viewMode,
+      maskActive: maskClient.isReady,
+      poseActive: poseClient.isReady,
     });
   });
 
@@ -330,6 +397,9 @@ async function boot(): Promise<void> {
     '5': 'flow',
     '6': 'source',
     '7': 'split',
+    '8': 'trails',
+    '9': 'posefield',
+    '0': 'mask',
   };
 
   window.addEventListener('keydown', (e) => {
@@ -386,11 +456,13 @@ async function boot(): Promise<void> {
     mFast.textContent =
       snap.fastLaneGpuMs !== null ? `${snap.fastLaneGpuMs.toFixed(2)} ms` : `${snap.frameMs.toFixed(1)} ms`;
     mSlow.textContent = snap.slowLaneMs !== null ? `${snap.slowLaneMs.toFixed(1)} ms` : '-- ms';
+    const maskStr = snap.maskMs !== null ? `${snap.maskMs.toFixed(0)}ms` : '--';
+    const poseStr = snap.poseMs !== null ? `${snap.poseMs.toFixed(0)}ms` : '--';
+    mExtra.textContent = `${maskStr} / ${poseStr}`;
     mReadbacks.textContent = String(maxReadbacksWindow);
     mReadbacks.classList.toggle('warn', maxReadbacksWindow > 0);
     mDrops.textContent = String(snap.droppedFrames);
     mDrops.classList.toggle('warn', snap.droppedFrames > 0);
-    mTimers.textContent = snap.gpuTimersSupported ? 'GPUQuerySet' : 'CPU wall';
     maxReadbacksWindow = 0;
   };
 

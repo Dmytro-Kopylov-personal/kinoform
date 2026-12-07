@@ -1,4 +1,5 @@
 import type { DepthModelSize } from './ml/depthEngine';
+import type { MaskModelSize } from './ml/maskWorkerClient';
 
 export type SourceKind = 'synth' | 'webcam' | 'file';
 
@@ -9,7 +10,10 @@ export type ViewMode =
   | 'depth'
   | 'flow'
   | 'source'
-  | 'split';
+  | 'split'
+  | 'trails'
+  | 'posefield'
+  | 'mask';
 
 export type IoMode = 'worker-isolated' | 'zero-copy' | 'naive-cpu';
 
@@ -21,16 +25,21 @@ export const VIEW_MODE_INDEX: Record<ViewMode, number> = {
   flow: 4,
   source: 5,
   split: 6,
+  trails: 7,
+  posefield: 8,
+  mask: 9,
 };
 
 export interface PipelineConfig {
   viewMode: ViewMode;
   ioMode: IoMode;
   modelSize: DepthModelSize;
+  maskSize: MaskModelSize;
   cadence: number;
   warpEnabled: boolean;
   intensity: number;
   advectGain: number;
+  trailDecay: number;
 }
 
 export interface TelemetrySnapshot {
@@ -39,10 +48,15 @@ export interface TelemetrySnapshot {
   frameMs: number;
   fastLaneGpuMs: number | null;
   slowLaneMs: number | null;
+  maskMs: number | null;
+  poseMs: number | null;
+  activeKeypoints: number;
   readbacksPerFrame: number;
   droppedFrames: number;
   gpuTimersSupported: boolean;
   modelReady: boolean;
+  maskReady: boolean;
+  poseReady: boolean;
   modelBusy: boolean;
   slowTickJustRan: boolean;
   effectiveModelSize: DepthModelSize | null;

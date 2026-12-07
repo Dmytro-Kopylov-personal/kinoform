@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kinoform — Spike 0 (Dual-Lane WebGPU Video AI)</title>
+    <title>Kinoform — Multi-Field WebGPU Video AI Studio</title>
   </head>
   <body>
     <div id="app">
@@ -14,7 +14,7 @@
           <div class="brand">
             <span class="brand-dot" id="status-dot"></span>
             <h1>KINOFORM</h1>
-            <span class="tag">SPIKE 0</span>
+            <span class="tag">MULTI-FIELD</span>
           </div>
           <button id="toggle-hud" class="ghost-btn" title="Hide controls (H)">H</button>
         </header>
@@ -27,28 +27,46 @@
             <button id="btn-file">Load Video</button>
             <input id="input-video" type="file" accept="video/*" hidden />
           </div>
-          <div class="hint">Drop any MP4/WebM onto the canvas, or press Space to pause.</div>
+          <div class="hint">Drop MP4/WebM onto canvas · Space pause · Keys 1–0 views.</div>
         </section>
 
         <section class="panel">
-          <h2>Slow Lane — Depth Anything V2 Small</h2>
-          <div class="row">
-            <select id="select-model-url" aria-label="Model preset">
-              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx">HF: Depth Anything V2 Small (fp16)</option>
-              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_q4f16.onnx">HF: Depth Anything V2 Small (q4f16)</option>
-              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx">HF: Depth Anything V2 Small (fp32)</option>
+          <h2>Perception Workers (Slow Lanes)</h2>
+
+          <div class="model-card">
+            <div class="model-row">
+              <span class="pill" id="pill-depth">DepthField</span>
+              <button id="btn-load-model" class="primary">Load Depth</button>
+              <button id="btn-local-onnx" title="Load local .onnx">File</button>
+              <input id="input-onnx" type="file" accept=".onnx" hidden />
+            </div>
+            <select id="select-model-url" aria-label="Depth model preset">
+              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx">Depth Anything V2 Small (fp16)</option>
+              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_q4f16.onnx">Depth Anything V2 Small (q4f16)</option>
+              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx">Depth Anything V2 Small (fp32)</option>
             </select>
+            <div id="model-status" class="status-line">Idle — using synth depth + 3-level flow</div>
           </div>
-          <div class="btn-row">
-            <button id="btn-load-model" class="primary">Load Model</button>
-            <button id="btn-local-onnx">Local .onnx</button>
-            <input id="input-onnx" type="file" accept=".onnx" hidden />
+
+          <div class="model-card">
+            <div class="model-row">
+              <span class="pill" id="pill-mask">MaskField</span>
+              <button id="btn-load-mask" class="primary">Load MODNet</button>
+            </div>
+            <div id="mask-status" class="status-line">Idle — foreground portrait matte (256px)</div>
           </div>
-          <div id="model-status" class="status-line">Model idle — running synthetic depth + 3-level WGSL flow</div>
+
+          <div class="model-card">
+            <div class="model-row">
+              <span class="pill" id="pill-pose">PointBuffer</span>
+              <button id="btn-load-pose" class="primary">Load MoveNet</button>
+            </div>
+            <div id="pose-status" class="status-line">Idle — 17 COCO pose keypoints (192px)</div>
+          </div>
 
           <div class="two-col">
             <label class="control">
-              <span>IO path</span>
+              <span>Depth IO</span>
               <select id="select-io-mode">
                 <option value="worker-isolated" selected>Worker Isolated</option>
                 <option value="zero-copy">Zero-Copy (Main)</option>
@@ -57,14 +75,14 @@
             </label>
 
             <label class="control">
-              <span>ViT Size</span>
+              <span>Depth ViT</span>
               <select id="select-model-size">
-                <option value="224">224px (fast)</option>
-                <option value="252" selected>252px (balanced)</option>
+                <option value="224">224px</option>
+                <option value="252" selected>252px</option>
                 <option value="280">280px</option>
                 <option value="336">336px</option>
                 <option value="392">392px</option>
-                <option value="518">518px (native)</option>
+                <option value="518">518px</option>
               </select>
             </label>
           </div>
@@ -84,25 +102,34 @@
         <section class="panel">
           <h2>Visual Patch & Debug View</h2>
           <div class="btn-grid" id="view-buttons">
-            <button data-view="refract" class="active">Refract</button>
-            <button data-view="contours">Contours</button>
-            <button data-view="kaleido">Kaleido</button>
-            <button data-view="depth">Depth</button>
-            <button data-view="flow">Flow</button>
-            <button data-view="source">Source</button>
-            <button data-view="split" class="span-3">Split Alignment (7)</button>
+            <button data-view="refract" class="active">1 Refract</button>
+            <button data-view="contours">2 Contours</button>
+            <button data-view="kaleido">3 Kaleido</button>
+            <button data-view="trails">8 Trails</button>
+            <button data-view="posefield">9 PoseField</button>
+            <button data-view="mask">0 Mask</button>
+            <button data-view="depth">4 Depth</button>
+            <button data-view="flow">5 Flow</button>
+            <button data-view="source">6 Source</button>
+            <button data-view="split" class="span-3">7 Split Alignment</button>
           </div>
 
           <label class="control">
-            <span>Refraction / Effect Gain</span>
-            <span class="val" id="val-intensity">0.65</span>
-            <input id="range-intensity" type="range" min="0" max="1.5" step="0.05" value="0.65" />
+            <span>Effect / Field Gain</span>
+            <span class="val" id="val-intensity">0.70</span>
+            <input id="range-intensity" type="range" min="0" max="1.5" step="0.05" value="0.70" />
           </label>
 
           <label class="control">
-            <span>Flow Advection Gain</span>
+            <span>Flow Advection</span>
             <span class="val" id="val-advect">0.85</span>
             <input id="range-advect" type="range" min="0" max="1" step="0.05" value="0.85" />
+          </label>
+
+          <label class="control">
+            <span>Trail Persistence</span>
+            <span class="val" id="val-decay">0.93</span>
+            <input id="range-decay" type="range" min="0.75" max="0.98" step="0.01" value="0.93" />
           </label>
         </section>
 
@@ -114,24 +141,24 @@
               <span class="v" id="m-fps">--</span>
             </div>
             <div class="metric">
-              <span class="k">Fast Lane</span>
+              <span class="k">Fast GPU</span>
               <span class="v" id="m-fast">-- ms</span>
             </div>
             <div class="metric">
-              <span class="k">Slow Depth</span>
+              <span class="k">Depth ms</span>
               <span class="v" id="m-slow">-- ms</span>
+            </div>
+            <div class="metric">
+              <span class="k">Mask / Pose</span>
+              <span class="v" id="m-extra">-- / --</span>
             </div>
             <div class="metric">
               <span class="k">Readbacks / f</span>
               <span class="v" id="m-readbacks">0</span>
             </div>
             <div class="metric">
-              <span class="k">Frame Drops</span>
+              <span class="k">Drops</span>
               <span class="v" id="m-drops">0</span>
-            </div>
-            <div class="metric">
-              <span class="k">GPU Timers</span>
-              <span class="v" id="m-timers">--</span>
             </div>
           </div>
           <canvas id="sparkline" width="268" height="44"></canvas>

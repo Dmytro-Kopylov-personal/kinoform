@@ -1,10 +1,14 @@
-// Kinoform fullscreen render pass: gallery-grade depth + optical-flow shaders & diagnostic views.
+// Kinoform fullscreen render pass: gallery-grade multi-field shaders & diagnostic views.
 
 struct RenderUniforms {
   time: f32,
-  viewMode: u32,     // 0=refract, 1=contours, 2=kaleido, 3=depth, 4=flow, 5=source, 6=split
+  viewMode: u32,     // 0=refract, 1=contours, 2=kaleido, 3=depth, 4=flow, 5=source, 6=split, 7=trails, 8=posefield, 9=mask
   intensity: f32,
   aspect: f32,
+  hasMask: f32,
+  hasPose: f32,
+  _pad0: f32,
+  _pad1: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
@@ -12,6 +16,9 @@ struct RenderUniforms {
 @group(0) @binding(2) var frameTex: texture_2d<f32>;
 @group(0) @binding(3) var depthTex: texture_2d<f32>;
 @group(0) @binding(4) var flowTex: texture_2d<f32>;
+@group(0) @binding(5) var maskTex: texture_2d<f32>;
+@group(0) @binding(6) var feedbackTex: texture_2d<f32>;
+@group(0) @binding(7) var<storage, read> posePoints: array<vec4<f32>, 17>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -80,6 +87,37 @@ fn sobelDepthGradient(uv: vec2<f32>) -> vec2<f32> {
   return vec2<f32>(gx, gy);
 }
 
+// 3x3 Sobel filter over maskTex for crisp portrait-matte boundary rims.
+// Must only be invoked in uniform control flow.
+fn sobelMaskGradient(uv: vec2<f32>) -> vec2<f32> {
+  let dims = vec2<f32>(textureDimensions(maskTex));
+  let eps = 1.0 / max(dims, vec2<f32>(1.0));
+  let lo = vec2<f32>(0.0);
+  let hi = vec2<f32>(1.0);
+
+  let tl = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>(-eps.x, -eps.y), lo, hi)).r;
+  let tc = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>(   0.0, -eps.y), lo, hi)).r;
+  let tr = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>( eps.x, -eps.y), lo, hi)).r;
+
+  let ml = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>(-eps.x,    0.0), lo, hi)).r;
+  let mr = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>( eps.x,    0.0), lo, hi)).r;
+
+  let bl = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>(-eps.x,  eps.y), lo, hi)).r;
+  let bc = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>(   0.0,  eps.y), lo, hi)).r;
+  let br = textureSample(maskTex, linearSampler, clamp(uv + vec2<f32>( eps.x,  eps.y), lo, hi)).r;
+
+  let gx = (-tl + tr - 2.0 * ml + 2.0 * mr - bl + br) * 0.25;
+  let gy = (-tl - 2.0 * tc - tr + bl + 2.0 * bc + br) * 0.25;
+  return vec2<f32>(gx, gy);
+}
+
+fn distToSegment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+  let ab = b - a;
+  let denom = max(dot(ab, ab), 1e-6);
+  let t = clamp(dot(p - a, ab) / denom, 0.0, 1.0);
+  return length(p - (a + ab * t));
+}
+
 // Anti-aliased isoline kernel with flat-region suppression and Nyquist anti-moire rolloff.
 // Caller computes fw = fwidth(phase) in uniform control flow.
 fn contourLine(phase: f32, fw: f32, halfWidth: f32) -> f32 {
@@ -104,8 +142,15 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     // Mode 0: Optical Glass Refraction (3x3 Sobel normals, restrained lens warp, edge-only prism)
     case 0u: {
       let grad = sobelDepthGradient(uv);
-      let gradMag = length(grad);
-      let normal = normalize(vec3<f32>(-grad.x * 4.5, -grad.y * 4.5, 0.42));
+      var combinedGrad = grad;
+      var matteEdge = 0.0;
+      if (u.hasMask > 0.5) {
+        let maskGrad = sobelMaskGradient(uv);
+        matteEdge = smoothstep(0.03, 0.22, length(maskGrad));
+        combinedGrad = grad + maskGrad * 0.42;
+      }
+      let gradMag = length(combinedGrad);
+      let normal = normalize(vec3<f32>(-combinedGrad.x * 4.5, -combinedGrad.y * 4.5, 0.42));
 
       // Restrained lens refraction + cleanly clamped optical-flow shimmer
       let lensOffset = normal.xy * (0.026 * u.intensity);
@@ -119,8 +164,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
       );
       let baseOffset = lensOffset + flowOffset;
 
-      // Delicate prismatic dispersion restricted to steep depth boundaries
-      let edgeMask = smoothstep(0.012, 0.075, gradMag);
+      // Delicate prismatic dispersion restricted to steep depth & foreground matte boundaries
+      let edgeMask = max(smoothstep(0.012, 0.075, gradMag), matteEdge * 0.90);
       let dispDir = normal.xy * (0.0085 * u.intensity * edgeMask);
 
       let uvR = clamp(uv + baseOffset + dispDir, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -306,6 +351,220 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
       var col = select(srcRgb, rightCol, uv.x >= 0.5);
       col = mix(col, vec3<f32>(0.94, 0.97, 1.0), dividerMask * 0.92);
       return vec4<f32>(col, 1.0);
+    }
+
+    // Mode 7: Flow-Advected Silhouette & Pose Trails
+    case 7u: {
+      let srcRgb = textureSample(frameTex, linearSampler, uv).rgb;
+      let fb = textureSample(feedbackTex, linearSampler, uv);
+      let maskAlpha = textureSample(maskTex, linearSampler, uv).r;
+
+      var boundaryMag = 0.0;
+      if (u.hasMask > 0.5) {
+        boundaryMag = smoothstep(0.035, 0.22, length(sobelMaskGradient(uv)));
+      } else {
+        boundaryMag = smoothstep(0.016, 0.075, length(sobelDepthGradient(uv)));
+      }
+
+      let depthFg = smoothstep(0.38, 0.72, depth);
+      let fg = select(depthFg, clamp(maskAlpha, 0.0, 1.0), u.hasMask > 0.5);
+
+      // Atmospheric dark background plate
+      let luma = luma709(srcRgb);
+      let desat = mix(vec3<f32>(luma), srcRgb, 0.28);
+      let darkBg = mix(vec3<f32>(0.016, 0.020, 0.036), desat * 0.25, 0.72);
+
+      // Soft filmic HDR tonemap of luminous advected feedback trails (col / (1 + col))
+      let trailHdr = fb.rgb * (0.95 + 0.55 * u.intensity);
+      let trailCol = trailHdr / (vec3<f32>(1.0) + trailHdr);
+
+      // Composite dark background + glowing wake + crisp live foreground silhouette
+      let fgLive = mix(srcRgb, srcRgb * 1.06 + trailCol * 0.24, 0.36);
+      var col = darkBg + trailCol * 1.12;
+      col = mix(col, fgLive + trailCol * 0.36, fg * 0.88);
+
+      // Iridescent rim highlight along the live foreground boundary
+      let rimPhase = depth * 3.8 + u.time * 0.42;
+      let rimTint = mix(
+        vec3<f32>(0.78, 0.92, 1.0),
+        0.55 + 0.45 * cos(rimPhase + vec3<f32>(0.0, 2.0, 4.0)),
+        0.55,
+      );
+      let motionRim = 0.45 + 0.55 * smoothstep(0.2, 2.6, flowMag);
+      col = col + rimTint * boundaryMag * motionRim * (0.48 + 0.34 * u.intensity);
+
+      // Soft highlight rolloff to prevent channel clipping
+      col = col / (vec3<f32>(1.0) + max(col - vec3<f32>(0.86), vec3<f32>(0.0)) * 0.65);
+      return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+
+    // Mode 8: Pose Attractor & Skeleton Field
+    case 8u: {
+      // All textureSample() and fwidth() calls execute in uniform control flow up front.
+      let srcRgb = textureSample(frameTex, linearSampler, uv).rgb;
+      let depthGrad = sobelDepthGradient(uv);
+      let fwUv = max(fwidth(uv), vec2<f32>(1e-4));
+      let pxSize = max(fwUv.x * u.aspect, fwUv.y);
+
+      let fallbackPhase = depth * (7.0 + 3.0 * u.intensity) - u.time * 0.25;
+      let fwFallback = fwidth(fallbackPhase);
+      let fallbackContour = contourLine(fallbackPhase, fwFallback, 0.65);
+
+      let luma = luma709(srcRgb);
+      let desat = mix(vec3<f32>(luma), srcRgb, 0.28);
+      var col = mix(vec3<f32>(0.022, 0.028, 0.046), desat * 0.30, 0.78);
+
+      let flowEnergy = smoothstep(0.25, 4.0, flowMag);
+      let auraTint = mix(vec3<f32>(0.14, 0.76, 0.88), vec3<f32>(0.88, 0.48, 0.72), depth);
+      let edgeAura = smoothstep(0.014, 0.075, length(depthGrad));
+      let depthFlowAura = auraTint * fallbackContour * (0.36 + 0.30 * u.intensity)
+        + auraTint * edgeAura * (0.30 + 0.35 * flowEnergy)
+        + vec3<f32>(0.25, 0.85, 0.98) * flowEnergy * 0.16;
+
+      if (u.hasPose > 0.5) {
+        let p = uv * vec2<f32>(u.aspect, 1.0);
+        var potential = 0.0;
+        var dipole = 0.0;
+        var fieldEnergy = 0.0;
+        var nodeGlow = vec3<f32>(0.0);
+
+        for (var i: u32 = 0u; i < 17u; i = i + 1u) {
+          let kp = posePoints[i];
+          let conf = smoothstep(0.22, 0.65, kp.z);
+          if (conf > 0.001) {
+            let kpPos = kp.xy * vec2<f32>(u.aspect, 1.0);
+            let diff = p - kpPos;
+            let dist = length(diff);
+            let speed = clamp(kp.w, 0.0, 4.0);
+            let isLimbTip = (i == 9u || i == 10u || i == 0u || i == 15u || i == 16u);
+            let weight = select(0.65, 1.28, isLimbTip) * conf * (0.75 + 0.45 * speed);
+
+            let falloff = weight / (dist + 0.085);
+            potential = potential + falloff;
+
+            let isRightSide = ((i % 2u) == 0u) && (i != 0u);
+            let signPol = select(1.0, -1.0, isRightSide);
+            let theta = atan2(diff.y, diff.x + 1e-5);
+            dipole = dipole + signPol * falloff * (0.85 + 0.32 * sin(theta * 2.0 + u.time * 0.45));
+            fieldEnergy = fieldEnergy + exp(-dist * dist * 26.0) * weight;
+
+            // Crisp pulsing keypoint node + outer ring + soft halo
+            let pulse = 1.0 + 0.22 * sin(u.time * 4.5 + f32(i)) + 0.42 * speed;
+            let nodeR = select(0.0062, 0.0092, isLimbTip) * (0.90 + 0.24 * clamp(speed, 0.0, 2.0));
+            let coreAa = 1.0 - smoothstep(nodeR - pxSize * 0.85, nodeR + pxSize * 1.15, dist);
+            let ringWidth = max(nodeR * 0.60, pxSize * 1.8);
+            let ringDelta = (dist - nodeR * 1.95) / ringWidth;
+            let ringAa = exp(-ringDelta * ringDelta);
+            let halo = exp(-dist * dist / max(nodeR * nodeR * 14.0, 1e-5));
+
+            let kpTint = mix(
+              vec3<f32>(0.18, 0.88, 0.98),
+              vec3<f32>(1.0, 0.44, 0.72),
+              select(0.20, 0.85, isRightSide),
+            );
+            let activeCol = mix(kpTint, vec3<f32>(1.0, 0.97, 0.90), clamp(0.32 + speed * 0.34, 0.0, 0.95));
+            nodeGlow = nodeGlow
+              + activeCol * (coreAa * 1.25 + ringAa * 0.40 + halo * 0.36) * conf * pulse;
+          }
+        }
+
+        // Radial wave & magnetic dipole equipotential contours modulated by depth + optical flow
+        let flowWarp = dot(flow, vec2<f32>(12.0, 12.0)) * u.intensity;
+        let wavePhase = potential * (2.5 + 1.35 * u.intensity) + depth * 3.2 - u.time * 1.30 + flowWarp;
+        let dipolePhase = dipole * (1.75 + 0.95 * u.intensity) + depth * 2.0;
+
+        let radialWaves = pow(max(0.5 + 0.5 * cos(wavePhase * 6.2831853), 0.0001), 6.0);
+        let dipoleLines = pow(max(0.5 + 0.5 * cos(dipolePhase * 6.2831853), 0.0001), 10.0);
+
+        let waveMask = smoothstep(0.16, 1.30, potential);
+        let waveCol = mix(
+          vec3<f32>(0.10, 0.76, 0.90),
+          vec3<f32>(0.96, 0.50, 0.34),
+          smoothstep(-1.5, 1.5, dipole),
+        );
+        let dipoleCol = vec3<f32>(0.74, 0.86, 1.0);
+
+        // Keep subtle depth+flow aura visible whenever no pose is currently detected
+        let idleFallback = 1.0 - clamp(potential * 0.45, 0.0, 1.0);
+        col = col
+          + depthFlowAura * (0.28 + 0.72 * idleFallback)
+          + waveCol * radialWaves * waveMask * (0.48 * u.intensity)
+          + dipoleCol * dipoleLines * waveMask * (0.28 * u.intensity)
+          + waveCol * clamp(fieldEnergy, 0.0, 1.5) * (0.16 * u.intensity)
+          + vec3<f32>(0.22, 0.76, 0.95) * flowEnergy * waveMask * 0.14;
+
+        // Crisp anti-aliased glowing bone capsules: 12 COCO body edges + 2 head edges
+        var edges = array<vec2<u32>, 14>(
+          vec2<u32>(5u, 6u),
+          vec2<u32>(5u, 7u),
+          vec2<u32>(7u, 9u),
+          vec2<u32>(6u, 8u),
+          vec2<u32>(8u, 10u),
+          vec2<u32>(5u, 11u),
+          vec2<u32>(6u, 12u),
+          vec2<u32>(11u, 12u),
+          vec2<u32>(11u, 13u),
+          vec2<u32>(13u, 15u),
+          vec2<u32>(12u, 14u),
+          vec2<u32>(14u, 16u),
+          vec2<u32>(0u, 5u),
+          vec2<u32>(0u, 6u),
+        );
+
+        var boneGlow = vec3<f32>(0.0);
+        for (var e: u32 = 0u; e < 14u; e = e + 1u) {
+          let idx = edges[e];
+          let a = posePoints[idx.x];
+          let b = posePoints[idx.y];
+          let edgeConf = min(smoothstep(0.22, 0.60, a.z), smoothstep(0.22, 0.60, b.z));
+          if (edgeConf > 0.001) {
+            let pa = a.xy * vec2<f32>(u.aspect, 1.0);
+            let pb = b.xy * vec2<f32>(u.aspect, 1.0);
+            let d = distToSegment(p, pa, pb);
+            let edgeSpeed = clamp((a.w + b.w) * 0.5, 0.0, 4.0);
+            let coreHalfW = max(0.0024, pxSize * 1.25);
+            let core = 1.0 - smoothstep(coreHalfW - pxSize * 0.75, coreHalfW + pxSize * 1.10, d);
+            let aura = exp(-d * d / max(0.00016, coreHalfW * coreHalfW * 24.0));
+            let edgeTint = mix(
+              vec3<f32>(0.24, 0.90, 0.98),
+              vec3<f32>(0.98, 0.70, 0.36),
+              clamp(edgeSpeed * 0.35 + f32(e) * 0.03, 0.0, 1.0),
+            );
+            boneGlow = boneGlow
+              + (mix(edgeTint, vec3<f32>(1.0), 0.55) * core * 0.95 + edgeTint * aura * 0.42)
+                * edgeConf * (0.85 + 0.35 * edgeSpeed);
+          }
+        }
+
+        col = col + boneGlow + nodeGlow;
+      } else {
+        col = col + depthFlowAura;
+      }
+
+      col = col / (vec3<f32>(1.0) + max(col - vec3<f32>(0.85), vec3<f32>(0.0)) * 0.70);
+      return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+
+    // Mode 9: Matte / Alpha Field Debug (foreground over dark checkerboard + crisp 1px alpha=0.5 contour)
+    case 9u: {
+      let srcRgb = textureSample(frameTex, linearSampler, uv).rgb;
+      let maskAlpha = textureSample(maskTex, linearSampler, uv).r;
+      let depthFg = smoothstep(0.38, 0.72, depth);
+      let alpha = select(depthFg, clamp(maskAlpha, 0.0, 1.0), u.hasMask > 0.5);
+
+      // Compute fwidth(alpha) strictly in uniform control flow for crisp 1px iso-contour
+      let fwAlpha = fwidth(alpha);
+      let pxDist = abs(alpha - 0.5) / max(fwAlpha, 0.002);
+      let contour = (1.0 - smoothstep(0.45, 1.35, pxDist)) * smoothstep(0.001, 0.012, fwAlpha);
+
+      let checkCoord = floor(vec2<f32>(uv.x * u.aspect, uv.y) * 24.0);
+      let checker = fract((checkCoord.x + checkCoord.y) * 0.5) * 2.0;
+      let bgCol = mix(vec3<f32>(0.055, 0.060, 0.075), vec3<f32>(0.095, 0.102, 0.125), checker);
+
+      var col = mix(bgCol, srcRgb, alpha);
+      let magenta = vec3<f32>(1.0, 0.18, 0.74);
+      col = mix(col, magenta, contour * 0.95);
+      return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
 
     default: {

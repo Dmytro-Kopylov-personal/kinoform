@@ -141,6 +141,37 @@ body,
   gap: 6px;
 }
 
+.model-card {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pill {
+  font-family: var(--mono);
+  font-size: 9px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pill.live {
+  background: rgba(52, 211, 153, 0.2);
+  color: var(--ok);
+}
+
 button,
 select {
   background: rgba(30, 41, 59, 0.65);

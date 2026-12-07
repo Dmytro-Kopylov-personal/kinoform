@@ -7,7 +7,9 @@ import opticalFlowWgsl from '../shaders/opticalFlow.wgsl?raw';
 import accumulateFlowWgsl from '../shaders/accumulateFlow.wgsl?raw';
 import depthBoundsWgsl from '../shaders/depthBounds.wgsl?raw';
 import unpackDepthWgsl from '../shaders/unpackDepth.wgsl?raw';
+import unpackMaskWgsl from '../shaders/unpackMask.wgsl?raw';
 import warpDepthWgsl from '../shaders/warpDepth.wgsl?raw';
+import feedbackWgsl from '../shaders/feedback.wgsl?raw';
 import renderWgsl from '../shaders/render.wgsl?raw';
 
 import type { GpuContext } from './device';
@@ -20,13 +22,14 @@ import {
   type DepthZeroCopyResult,
 } from '../ml/depthEngine';
 import type { DepthWorkerClient, WorkerDepthResult } from '../ml/depthWorkerClient';
+import { MAX_MASK_SIZE, type MaskWorkerClient, type MaskWorkerResult } from '../ml/maskWorkerClient';
+import { POSE_KEYPOINT_COUNT, type PoseWorkerClient, type PoseWorkerResult } from '../ml/poseWorkerClient';
 import type { VideoSourceManager } from '../media/videoSource';
 import { VIEW_MODE_INDEX, type PipelineConfig, type TelemetrySnapshot } from '../types';
 
 const FRAME_W = 960;
 const FRAME_H = 540;
 
-// 3-level luminance & flow pyramid dimensions (exact 2x steps)
 const PYR_L0_W = 256;
 const PYR_L0_H = 144;
 const PYR_L1_W = 128;
@@ -34,8 +37,10 @@ const PYR_L1_H = 72;
 const PYR_L2_W = 64;
 const PYR_L2_H = 36;
 
-const DEPTH_TEX_W = 320;
-const DEPTH_TEX_H = 180;
+const FIELD_W = 320;
+const FIELD_H = 180;
+const FEEDBACK_W = 480;
+const FEEDBACK_H = 270;
 
 function ceilDiv(a: number, b: number): number {
   return Math.ceil(a / b);
@@ -46,6 +51,8 @@ export class KinoformPipeline {
   private readonly timer: GpuPassTimer;
   private readonly depthEngine: DepthEngine;
   private readonly workerClient: DepthWorkerClient;
+  private readonly maskClient: MaskWorkerClient;
+  private readonly poseClient: PoseWorkerClient;
   private readonly source: VideoSourceManager;
 
   // Compute & Render Pipelines
@@ -60,49 +67,56 @@ export class KinoformPipeline {
   private reduceBoundsPipeline: GPUComputePipeline;
   private finalizeBoundsPipeline: GPUComputePipeline;
   private unpackDepthPipeline: GPUComputePipeline;
+  private unpackMaskPipeline: GPUComputePipeline;
   private catchUpAnchorPipeline: GPUComputePipeline;
   private projectDepthPipeline: GPUComputePipeline;
+  private feedbackPipeline: GPUComputePipeline;
   private renderPipeline: GPURenderPipeline;
 
   private sampler: GPUSampler;
 
-  // Offscreen WebGPU canvas for clean synth-frame capture into ImageBitmap in worker-isolated mode
+  // Offscreen WebGPU canvas for clean synth-frame capture into ImageBitmap for workers
   private synthSnapCanvas: OffscreenCanvas;
   private synthSnapCtx: GPUCanvasContext | null;
   private synthSnapUniformBuf: GPUBuffer;
 
-  // Persistent GPU Textures (zero per-frame allocations)
+  // Persistent GPU Textures
   private frameTex: GPUTexture;
   private synthDepthTex: GPUTexture;
 
-  // 3-level ping-pong luminance pyramid [level][pingPong]
   private lumaL0: [GPUTexture, GPUTexture];
   private lumaL1: [GPUTexture, GPUTexture];
   private lumaL2: [GPUTexture, GPUTexture];
 
-  // Coarse-to-fine flow pyramid + ping-pong L0 final flow
   private flowL2Tex: GPUTexture;
   private flowL1Tex: GPUTexture;
   private flowL0: [GPUTexture, GPUTexture];
 
-  // Dual flow accumulators:
-  // - inFlightAccum: total UV motion since slow-lane snapshot T (catches stale depth up to T+k)
-  // - sinceAnchorAccum: total UV motion since last anchor update (projects crisp anchor without recursive blur)
   private inFlightAccum: [GPUTexture, GPUTexture];
   private sinceAnchorAccum: [GPUTexture, GPUTexture];
+  private maskSinceAnchorAccum: [GPUTexture, GPUTexture];
 
   // Depth field textures
   private rawDepthTex: GPUTexture;
   private anchorDepthTex: GPUTexture;
   private displayDepth: [GPUTexture, GPUTexture];
 
+  // Mask field textures
+  private anchorMaskTex: GPUTexture;
+  private displayMask: [GPUTexture, GPUTexture];
+
+  // Feedback trail ping-pong textures
+  private feedbackTex: [GPUTexture, GPUTexture];
+
   // Persistent GPU Buffers
   private modelInputBuf: GPUBuffer;
   private uploadDepthBuf: GPUBuffer;
+  private uploadMaskBuf: GPUBuffer;
+  private posePointsBuf: GPUBuffer;
   private boundsBuf: GPUBuffer;
   private unitBoundsBuf: GPUBuffer;
 
-  // Dedicated per-pass uniform buffers (never double-written within one encoder)
+  // Dedicated per-pass uniform buffers (zero double-writes per encoder)
   private synthUniformBuf: GPUBuffer;
   private blitUniformBuf: GPUBuffer;
   private lumaUniformBuf: GPUBuffer;
@@ -114,10 +128,14 @@ export class KinoformPipeline {
   private flowL0UniformBuf: GPUBuffer;
   private accumInFlightUniformBuf: GPUBuffer;
   private accumSinceAnchorUniformBuf: GPUBuffer;
+  private accumMaskSinceAnchorUniformBuf: GPUBuffer;
   private reduceUniformBuf: GPUBuffer;
   private unpackUniformBuf: GPUBuffer;
+  private unpackMaskUniformBuf: GPUBuffer;
   private catchUpUniformBuf: GPUBuffer;
   private projectUniformBuf: GPUBuffer;
+  private projectMaskUniformBuf: GPUBuffer;
+  private feedbackUniformBuf: GPUBuffer;
   private renderUniformBuf: GPUBuffer;
 
   // Ping-pong & cadence state
@@ -125,19 +143,30 @@ export class KinoformPipeline {
   private flowIdx = 0;
   private inFlightIdx = 0;
   private sinceAnchorIdx = 0;
+  private maskSinceAnchorIdx = 0;
   private displayDepthIdx = 0;
+  private displayMaskIdx = 0;
+  private feedbackIdx = 0;
   private frameCounter = 0;
   private simTime = 0;
   private inferSeq = 0;
   private framesSinceAnchor = 99;
+  private framesSinceMaskAnchor = 99;
   private hasAnchor = false;
+  private hasMaskData = false;
+  private hasPoseData = false;
   private pendingInFlightReset = false;
 
-  // Staged slow-lane results waiting for next fast-lane frame
+  // Staged slow-lane results
   private pendingZeroCopy: DepthZeroCopyResult | null = null;
   private pendingNaive: DepthNaiveResult | null = null;
   private pendingWorker: WorkerDepthResult | null = null;
+  private pendingMask: MaskWorkerResult | null = null;
+  private pendingPose: PoseWorkerResult | null = null;
   private lastSlowLaneMs: number | null = null;
+  private lastMaskMs: number | null = null;
+  private lastPoseMs: number | null = null;
+  private lastActiveKeypoints = 0;
   private lastSlowErrorLogged = false;
 
   // Frame pacing telemetry
@@ -149,11 +178,15 @@ export class KinoformPipeline {
     gpu: GpuContext,
     depthEngine: DepthEngine,
     workerClient: DepthWorkerClient,
+    maskClient: MaskWorkerClient,
+    poseClient: PoseWorkerClient,
     source: VideoSourceManager,
   ) {
     this.gpu = gpu;
     this.depthEngine = depthEngine;
     this.workerClient = workerClient;
+    this.maskClient = maskClient;
+    this.poseClient = poseClient;
     this.source = source;
     this.timer = new GpuPassTimer(gpu.device, gpu.hasTimestampQuery);
 
@@ -166,7 +199,6 @@ export class KinoformPipeline {
       addressModeV: 'clamp-to-edge',
     });
 
-    // Compile all shaders up front
     this.synthPipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module: device.createShaderModule({ code: synthWgsl }), entryPoint: 'main' },
@@ -214,6 +246,10 @@ export class KinoformPipeline {
       layout: 'auto',
       compute: { module: device.createShaderModule({ code: unpackDepthWgsl }), entryPoint: 'unpackDepth' },
     });
+    this.unpackMaskPipeline = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module: device.createShaderModule({ code: unpackMaskWgsl }), entryPoint: 'unpackMask' },
+    });
 
     const warpModule = device.createShaderModule({ code: warpDepthWgsl });
     this.catchUpAnchorPipeline = device.createComputePipeline({
@@ -223,6 +259,11 @@ export class KinoformPipeline {
     this.projectDepthPipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module: warpModule, entryPoint: 'projectDepth' },
+    });
+
+    this.feedbackPipeline = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module: device.createShaderModule({ code: feedbackWgsl }), entryPoint: 'stepFeedback' },
     });
 
     const renderModule = device.createShaderModule({ code: renderWgsl });
@@ -237,8 +278,7 @@ export class KinoformPipeline {
       primitive: { topology: 'triangle-list' },
     });
 
-    // Offscreen WebGPU canvas for clean synth capture when worker-isolated mode runs on Synth
-    this.synthSnapCanvas = new OffscreenCanvas(252, 252);
+    this.synthSnapCanvas = new OffscreenCanvas(256, 256);
     this.synthSnapCtx = this.synthSnapCanvas.getContext('webgpu');
     if (this.synthSnapCtx) {
       this.synthSnapCtx.configure({
@@ -270,29 +310,39 @@ export class KinoformPipeline {
     this.flowL1Tex = makeTex(PYR_L1_W, PYR_L1_H, 'rgba16float');
     this.flowL0 = [makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float'), makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float')];
 
-    this.inFlightAccum = [
-      makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float'),
-      makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float'),
-    ];
-    this.sinceAnchorAccum = [
+    this.inFlightAccum = [makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float'), makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float')];
+    this.sinceAnchorAccum = [makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float'), makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float')];
+    this.maskSinceAnchorAccum = [
       makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float'),
       makeTex(PYR_L0_W, PYR_L0_H, 'rgba16float'),
     ];
 
-    this.rawDepthTex = makeTex(DEPTH_TEX_W, DEPTH_TEX_H, 'rgba16float');
-    this.anchorDepthTex = makeTex(DEPTH_TEX_W, DEPTH_TEX_H, 'rgba16float');
-    this.displayDepth = [
-      makeTex(DEPTH_TEX_W, DEPTH_TEX_H, 'rgba16float'),
-      makeTex(DEPTH_TEX_W, DEPTH_TEX_H, 'rgba16float'),
+    this.rawDepthTex = makeTex(FIELD_W, FIELD_H, 'rgba16float');
+    this.anchorDepthTex = makeTex(FIELD_W, FIELD_H, 'rgba16float');
+    this.displayDepth = [makeTex(FIELD_W, FIELD_H, 'rgba16float'), makeTex(FIELD_W, FIELD_H, 'rgba16float')];
+
+    this.anchorMaskTex = makeTex(FIELD_W, FIELD_H, 'rgba16float');
+    this.displayMask = [makeTex(FIELD_W, FIELD_H, 'rgba16float'), makeTex(FIELD_W, FIELD_H, 'rgba16float')];
+
+    this.feedbackTex = [
+      makeTex(FEEDBACK_W, FEEDBACK_H, 'rgba16float'),
+      makeTex(FEEDBACK_W, FEEDBACK_H, 'rgba16float'),
     ];
 
-    // Pre-allocated max-capacity (518x518) buffers for dynamic model sizes
     this.modelInputBuf = device.createBuffer({
       size: 3 * DEPTH_MODEL_SIZE * DEPTH_MODEL_SIZE * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
     });
     this.uploadDepthBuf = device.createBuffer({
       size: DEPTH_MODEL_SIZE * DEPTH_MODEL_SIZE * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.uploadMaskBuf = device.createBuffer({
+      size: MAX_MASK_SIZE * MAX_MASK_SIZE * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.posePointsBuf = device.createBuffer({
+      size: POSE_KEYPOINT_COUNT * 4 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.boundsBuf = device.createBuffer({
@@ -311,25 +361,28 @@ export class KinoformPipeline {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
 
-    this.synthUniformBuf = makeUniform();
-    this.synthSnapUniformBuf = makeUniform();
-    this.blitUniformBuf = makeUniform();
-    this.lumaUniformBuf = makeUniform();
-    this.downL1UniformBuf = makeUniform();
-    this.downL2UniformBuf = makeUniform();
-    this.packUniformBuf = makeUniform();
-    this.flowL2UniformBuf = makeUniform();
-    this.flowL1UniformBuf = makeUniform();
-    this.flowL0UniformBuf = makeUniform();
-    this.accumInFlightUniformBuf = makeUniform();
-    this.accumSinceAnchorUniformBuf = makeUniform();
-    this.reduceUniformBuf = makeUniform();
-    this.unpackUniformBuf = makeUniform();
-    this.catchUpUniformBuf = makeUniform();
-    this.projectUniformBuf = makeUniform();
-    this.renderUniformBuf = makeUniform();
+    this.synthUniformBuf = makeUniform(16);
+    this.synthSnapUniformBuf = makeUniform(32);
+    this.blitUniformBuf = makeUniform(16);
+    this.lumaUniformBuf = makeUniform(16);
+    this.downL1UniformBuf = makeUniform(16);
+    this.downL2UniformBuf = makeUniform(16);
+    this.packUniformBuf = makeUniform(16);
+    this.flowL2UniformBuf = makeUniform(16);
+    this.flowL1UniformBuf = makeUniform(16);
+    this.flowL0UniformBuf = makeUniform(16);
+    this.accumInFlightUniformBuf = makeUniform(16);
+    this.accumSinceAnchorUniformBuf = makeUniform(16);
+    this.accumMaskSinceAnchorUniformBuf = makeUniform(16);
+    this.reduceUniformBuf = makeUniform(16);
+    this.unpackUniformBuf = makeUniform(16);
+    this.unpackMaskUniformBuf = makeUniform(16);
+    this.catchUpUniformBuf = makeUniform(16);
+    this.projectUniformBuf = makeUniform(16);
+    this.projectMaskUniformBuf = makeUniform(16);
+    this.feedbackUniformBuf = makeUniform(32);
+    this.renderUniformBuf = makeUniform(32);
 
-    // Populate static uniform payloads
     device.queue.writeBuffer(this.blitUniformBuf, 0, new Uint32Array([FRAME_W, FRAME_H, 0, 0]));
     device.queue.writeBuffer(this.lumaUniformBuf, 0, new Uint32Array([PYR_L0_W, PYR_L0_H, 0, 0]));
     device.queue.writeBuffer(this.downL1UniformBuf, 0, new Uint32Array([PYR_L1_W, PYR_L1_H, 0, 0]));
@@ -345,11 +398,10 @@ export class KinoformPipeline {
     writeFlowParams(this.flowL1UniformBuf, PYR_L1_W, PYR_L1_H, 1.0, 0.0);
     writeFlowParams(this.flowL0UniformBuf, PYR_L0_W, PYR_L0_H, 1.0, 0.55);
 
-    // Static raw-source uniform for offscreen synth capture (mode 5 = source)
-    const snapAb = new ArrayBuffer(16);
+    const snapAb = new ArrayBuffer(32);
     new Float32Array(snapAb, 0, 1).set([0.0]);
     new Uint32Array(snapAb, 4, 1).set([VIEW_MODE_INDEX.source]);
-    new Float32Array(snapAb, 8, 2).set([0.0, 1.0]);
+    new Float32Array(snapAb, 8, 6).set([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
     device.queue.writeBuffer(this.synthSnapUniformBuf, 0, snapAb);
   }
 
@@ -391,7 +443,7 @@ export class KinoformPipeline {
     const encoder = device.createCommandEncoder();
     const timerSlot = this.timer.beginSlot();
 
-    // 1. Ingest current video or procedural synth frame into frameTex
+    // 1. Ingest video or procedural synth frame
     const useVideo = this.source.hasReadyVideoFrame();
     if (useVideo) {
       const extTex = device.importExternalTexture({ source: this.source.video });
@@ -481,7 +533,7 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 3. 3-level coarse-to-fine pyramidal Lucas-Kanade optical flow (L2 -> L1 -> L0)
+    // 3. 3-level coarse-to-fine optical flow (L2 -> L1 -> L0)
     const prevFlowIdx = this.flowIdx;
     const currFlowIdx = 1 - this.flowIdx;
     this.flowIdx = currFlowIdx;
@@ -493,7 +545,7 @@ export class KinoformPipeline {
         { binding: 1, resource: this.sampler },
         { binding: 2, resource: this.lumaL2[currLumaIdx].createView() },
         { binding: 3, resource: this.lumaL2[prevLumaIdx].createView() },
-        { binding: 4, resource: this.flowL0[prevFlowIdx].createView() }, // ignored when hasCoarse=0
+        { binding: 4, resource: this.flowL0[prevFlowIdx].createView() },
         { binding: 5, resource: this.flowL0[prevFlowIdx].createView() },
         { binding: 6, resource: this.flowL2Tex.createView() },
       ],
@@ -536,17 +588,17 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 4. Advance in-flight flow accumulator (tracks total motion from snapshot T -> current frame)
-    const prevInFlightIdx = this.inFlightIdx;
-    const currInFlightIdx = 1 - this.inFlightIdx;
-    this.inFlightIdx = currInFlightIdx;
-
     const writeAccumParams = (buf: GPUBuffer, reset: boolean, gain: number) => {
       const ab = new ArrayBuffer(16);
       new Uint32Array(ab, 0, 3).set([PYR_L0_W, PYR_L0_H, reset ? 1 : 0]);
       new Float32Array(ab, 12, 1).set([gain]);
       device.queue.writeBuffer(buf, 0, ab);
     };
+
+    // 4. Advance in-flight depth flow accumulator
+    const prevInFlightIdx = this.inFlightIdx;
+    const currInFlightIdx = 1 - this.inFlightIdx;
+    this.inFlightIdx = currInFlightIdx;
 
     writeAccumParams(
       this.accumInFlightUniformBuf,
@@ -573,7 +625,7 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 5. Consume arrived slow-lane depth into rawDepthTex -> catchUpAnchor -> anchorDepthTex
+    // 5. Consume arrived slow-lane depth
     const modelReady = this.isModelReady(config);
     let slowTickJustRan = false;
     let disposeAfterSubmit: (() => void) | null = null;
@@ -587,11 +639,7 @@ export class KinoformPipeline {
 
       const count = res.width * res.height;
       device.queue.writeBuffer(this.reduceUniformBuf, 0, new Uint32Array([count, 0, 0, 0]));
-      device.queue.writeBuffer(
-        this.unpackUniformBuf,
-        0,
-        new Uint32Array([res.width, res.height, DEPTH_TEX_W, DEPTH_TEX_H]),
-      );
+      device.queue.writeBuffer(this.unpackUniformBuf, 0, new Uint32Array([res.width, res.height, FIELD_W, FIELD_H]));
 
       const reduceBg = device.createBindGroup({
         layout: this.reduceBoundsPipeline.getBindGroupLayout(0),
@@ -636,7 +684,7 @@ export class KinoformPipeline {
       const unpackPass = encoder.beginComputePass();
       unpackPass.setPipeline(this.unpackDepthPipeline);
       unpackPass.setBindGroup(0, unpackBg);
-      unpackPass.dispatchWorkgroups(ceilDiv(DEPTH_TEX_W, 8), ceilDiv(DEPTH_TEX_H, 8));
+      unpackPass.dispatchWorkgroups(ceilDiv(FIELD_W, 8), ceilDiv(FIELD_H, 8));
       unpackPass.end();
     } else if (this.pendingWorker || this.pendingNaive) {
       const res = this.pendingWorker ?? this.pendingNaive!;
@@ -652,11 +700,7 @@ export class KinoformPipeline {
         res.normalizedDepth.byteOffset,
         res.normalizedDepth.byteLength,
       );
-      device.queue.writeBuffer(
-        this.unpackUniformBuf,
-        0,
-        new Uint32Array([res.width, res.height, DEPTH_TEX_W, DEPTH_TEX_H]),
-      );
+      device.queue.writeBuffer(this.unpackUniformBuf, 0, new Uint32Array([res.width, res.height, FIELD_W, FIELD_H]));
       const unpackBg = device.createBindGroup({
         layout: this.unpackDepthPipeline.getBindGroupLayout(0),
         entries: [
@@ -669,20 +713,18 @@ export class KinoformPipeline {
       const unpackPass = encoder.beginComputePass();
       unpackPass.setPipeline(this.unpackDepthPipeline);
       unpackPass.setBindGroup(0, unpackBg);
-      unpackPass.dispatchWorkgroups(ceilDiv(DEPTH_TEX_W, 8), ceilDiv(DEPTH_TEX_H, 8));
+      unpackPass.dispatchWorkgroups(ceilDiv(FIELD_W, 8), ceilDiv(FIELD_H, 8));
       unpackPass.end();
     } else if (!modelReady && !useVideo && this.frameCounter % config.cadence === 0) {
-      // No ONNX model loaded yet & synth active: update anchor from synth depth at slow cadence
       slowTickJustRan = true;
     }
 
-    // If a new slow depth arrived, catch it up from snapshot frame T -> current frame T+k into anchorDepthTex!
     if (slowTickJustRan) {
       const catchUpSrc = !modelReady && !useVideo ? this.synthDepthTex : this.rawDepthTex;
       const catchUpGain = !modelReady && !useVideo ? 0.0 : config.warpEnabled ? config.advectGain : 0.0;
 
       const catchAb = new ArrayBuffer(16);
-      new Uint32Array(catchAb, 0, 2).set([DEPTH_TEX_W, DEPTH_TEX_H]);
+      new Uint32Array(catchAb, 0, 2).set([FIELD_W, FIELD_H]);
       new Float32Array(catchAb, 8, 2).set([catchUpGain, 1.0]);
       device.queue.writeBuffer(this.catchUpUniformBuf, 0, catchAb);
 
@@ -700,7 +742,7 @@ export class KinoformPipeline {
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.catchUpAnchorPipeline);
       pass.setBindGroup(0, catchBg);
-      pass.dispatchWorkgroups(ceilDiv(DEPTH_TEX_W, 8), ceilDiv(DEPTH_TEX_H, 8));
+      pass.dispatchWorkgroups(ceilDiv(FIELD_W, 8), ceilDiv(FIELD_H, 8));
       pass.end();
 
       this.framesSinceAnchor = 0;
@@ -709,7 +751,7 @@ export class KinoformPipeline {
       this.framesSinceAnchor += 1;
     }
 
-    // 6. Advance since-anchor flow accumulator (reset on anchor arrival, otherwise compose)
+    // 6. Advance since-anchor depth flow & single-hop projectDepth
     const prevSinceIdx = this.sinceAnchorIdx;
     const currSinceIdx = 1 - this.sinceAnchorIdx;
     this.sinceAnchorIdx = currSinceIdx;
@@ -737,20 +779,13 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 7. Single-hop projection of crisp anchorDepthTex -> displayDepth (no recursive blur!)
-    // Smooth temporal crossfade (alpha 0.30 right after anchor update -> 0.55 steady) eliminates pops.
     const prevDispIdx = this.displayDepthIdx;
     const currDispIdx = 1 - this.displayDepthIdx;
     this.displayDepthIdx = currDispIdx;
 
-    const blendAlpha = !this.hasAnchor
-      ? 1.0
-      : this.framesSinceAnchor < 4
-        ? 0.32
-        : 0.58;
-
+    const blendAlpha = !this.hasAnchor ? 1.0 : this.framesSinceAnchor < 4 ? 0.32 : 0.58;
     const projAb = new ArrayBuffer(16);
-    new Uint32Array(projAb, 0, 2).set([DEPTH_TEX_W, DEPTH_TEX_H]);
+    new Uint32Array(projAb, 0, 2).set([FIELD_W, FIELD_H]);
     new Float32Array(projAb, 8, 2).set([config.warpEnabled ? config.advectGain : 0.0, blendAlpha]);
     device.queue.writeBuffer(this.projectUniformBuf, 0, projAb);
 
@@ -769,16 +804,175 @@ export class KinoformPipeline {
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.projectDepthPipeline);
       pass.setBindGroup(0, projectBg);
-      pass.dispatchWorkgroups(ceilDiv(DEPTH_TEX_W, 8), ceilDiv(DEPTH_TEX_H, 8));
+      pass.dispatchWorkgroups(ceilDiv(FIELD_W, 8), ceilDiv(FIELD_H, 8));
       pass.end();
     }
 
-    // 8. Decide if we should launch a slow-lane depth inference tick this frame
-    const activeModelSize = this.getActiveEffectiveSize(config);
-    const shouldLaunchSlow =
-      modelReady && !this.isModelBusy(config) && this.frameCounter % config.cadence === 0;
+    // 7. Consume arrived MaskField (MODNet) & warp smoothly with optical flow
+    let maskJustArrived = false;
+    if (this.pendingMask) {
+      const m = this.pendingMask;
+      this.pendingMask = null;
+      this.lastMaskMs = m.inferenceMs;
+      this.hasMaskData = true;
+      maskJustArrived = true;
+      this.framesSinceMaskAnchor = 0;
 
-    if (shouldLaunchSlow && config.ioMode === 'zero-copy') {
+      device.queue.writeBuffer(
+        this.uploadMaskBuf,
+        0,
+        m.maskData.buffer,
+        m.maskData.byteOffset,
+        m.maskData.byteLength,
+      );
+      device.queue.writeBuffer(
+        this.unpackMaskUniformBuf,
+        0,
+        new Uint32Array([m.width, m.height, FIELD_W, FIELD_H]),
+      );
+      const unpackMaskBg = device.createBindGroup({
+        layout: this.unpackMaskPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.unpackMaskUniformBuf } },
+          { binding: 1, resource: { buffer: this.uploadMaskBuf } },
+          { binding: 2, resource: this.anchorMaskTex.createView() },
+        ],
+      });
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.unpackMaskPipeline);
+      pass.setBindGroup(0, unpackMaskBg);
+      pass.dispatchWorkgroups(ceilDiv(FIELD_W, 8), ceilDiv(FIELD_H, 8));
+      pass.end();
+    } else {
+      this.framesSinceMaskAnchor += 1;
+    }
+
+    const prevMaskSinceIdx = this.maskSinceAnchorIdx;
+    const currMaskSinceIdx = 1 - this.maskSinceAnchorIdx;
+    this.maskSinceAnchorIdx = currMaskSinceIdx;
+
+    writeAccumParams(
+      this.accumMaskSinceAnchorUniformBuf,
+      maskJustArrived || this.frameCounter === 0,
+      config.warpEnabled ? 1.0 : 0.0,
+    );
+    const accumMaskSinceBg = device.createBindGroup({
+      layout: this.accumFlowPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.accumMaskSinceAnchorUniformBuf } },
+        { binding: 1, resource: this.sampler },
+        { binding: 2, resource: this.maskSinceAnchorAccum[prevMaskSinceIdx].createView() },
+        { binding: 3, resource: this.flowL0[currFlowIdx].createView() },
+        { binding: 4, resource: this.maskSinceAnchorAccum[currMaskSinceIdx].createView() },
+      ],
+    });
+    {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.accumFlowPipeline);
+      pass.setBindGroup(0, accumMaskSinceBg);
+      pass.dispatchWorkgroups(ceilDiv(PYR_L0_W, 8), ceilDiv(PYR_L0_H, 8));
+      pass.end();
+    }
+
+    const prevMaskDispIdx = this.displayMaskIdx;
+    const currMaskDispIdx = 1 - this.displayMaskIdx;
+    this.displayMaskIdx = currMaskDispIdx;
+
+    const maskBlendAlpha = !this.hasMaskData ? 1.0 : this.framesSinceMaskAnchor < 3 ? 0.42 : 0.65;
+    const projMaskAb = new ArrayBuffer(16);
+    new Uint32Array(projMaskAb, 0, 2).set([FIELD_W, FIELD_H]);
+    new Float32Array(projMaskAb, 8, 2).set([config.warpEnabled ? config.advectGain : 0.0, maskBlendAlpha]);
+    device.queue.writeBuffer(this.projectMaskUniformBuf, 0, projMaskAb);
+
+    const projectMaskBg = device.createBindGroup({
+      layout: this.projectDepthPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.projectMaskUniformBuf } },
+        { binding: 1, resource: this.sampler },
+        { binding: 2, resource: this.anchorMaskTex.createView() },
+        { binding: 3, resource: this.maskSinceAnchorAccum[currMaskSinceIdx].createView() },
+        { binding: 4, resource: this.displayMask[prevMaskDispIdx].createView() },
+        { binding: 5, resource: this.displayMask[currMaskDispIdx].createView() },
+      ],
+    });
+    {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.projectDepthPipeline);
+      pass.setBindGroup(0, projectMaskBg);
+      pass.dispatchWorkgroups(ceilDiv(FIELD_W, 8), ceilDiv(FIELD_H, 8));
+      pass.end();
+    }
+
+    // 8. Upload latest Pose PointBuffer (MoveNet 17 keypoints -> GPU storage buffer)
+    if (this.pendingPose) {
+      const p = this.pendingPose;
+      this.pendingPose = null;
+      this.lastPoseMs = p.inferenceMs;
+      this.lastActiveKeypoints = p.activeKeypoints;
+      this.hasPoseData = true;
+      device.queue.writeBuffer(
+        this.posePointsBuf,
+        0,
+        p.points.buffer,
+        p.points.byteOffset,
+        p.points.byteLength,
+      );
+    }
+
+    // 9. Step 60-120fps Flow-Advected Feedback / Trail buffer
+    const prevFbIdx = this.feedbackIdx;
+    const currFbIdx = 1 - this.feedbackIdx;
+    this.feedbackIdx = currFbIdx;
+
+    const fbAb = new ArrayBuffer(32);
+    new Uint32Array(fbAb, 0, 2).set([FEEDBACK_W, FEEDBACK_H]);
+    new Float32Array(fbAb, 8, 6).set([
+      this.simTime,
+      config.trailDecay,
+      Math.max(0.25, config.advectGain * 1.25),
+      this.hasMaskData ? 1.0 : 0.0,
+      this.hasPoseData ? 1.0 : 0.0,
+      config.intensity,
+    ]);
+    device.queue.writeBuffer(this.feedbackUniformBuf, 0, fbAb);
+
+    const feedbackBg = device.createBindGroup({
+      layout: this.feedbackPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.feedbackUniformBuf } },
+        { binding: 1, resource: this.sampler },
+        { binding: 2, resource: this.feedbackTex[prevFbIdx].createView() },
+        { binding: 3, resource: this.frameTex.createView() },
+        { binding: 4, resource: this.flowL0[currFlowIdx].createView() },
+        { binding: 5, resource: this.displayDepth[currDispIdx].createView() },
+        { binding: 6, resource: this.displayMask[currMaskDispIdx].createView() },
+        { binding: 7, resource: { buffer: this.posePointsBuf } },
+        { binding: 8, resource: this.feedbackTex[currFbIdx].createView() },
+      ],
+    });
+    {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.feedbackPipeline);
+      pass.setBindGroup(0, feedbackBg);
+      pass.dispatchWorkgroups(ceilDiv(FEEDBACK_W, 8), ceilDiv(FEEDBACK_H, 8));
+      pass.end();
+    }
+
+    // 10. Staggered slow-lane worker scheduling (Depth, Mask, Pose never collide on same frame)
+    const activeModelSize = this.getActiveEffectiveSize(config);
+    const shouldLaunchDepth =
+      modelReady && !this.isModelBusy(config) && this.frameCounter % config.cadence === 0;
+    const shouldLaunchMask =
+      this.maskClient.isReady &&
+      !this.maskClient.isBusy &&
+      (this.frameCounter + 1) % config.cadence === 0;
+    const poseCadence = Math.max(1, Math.floor(config.cadence / 2));
+    const shouldLaunchPose =
+      this.poseClient.isReady &&
+      !this.poseClient.isBusy &&
+      (this.frameCounter + 2) % poseCadence === 0;
+
+    if (shouldLaunchDepth && config.ioMode === 'zero-copy') {
       device.queue.writeBuffer(
         this.packUniformBuf,
         0,
@@ -800,12 +994,11 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // If running worker-isolated on Synth source, render clean frameTex onto tiny offscreen canvas
-    if (shouldLaunchSlow && config.ioMode === 'worker-isolated' && !useVideo && this.synthSnapCtx) {
-      if (this.synthSnapCanvas.width !== activeModelSize || this.synthSnapCanvas.height !== activeModelSize) {
-        this.synthSnapCanvas.width = activeModelSize;
-        this.synthSnapCanvas.height = activeModelSize;
-      }
+    const needsSynthSnap =
+      !useVideo &&
+      ((shouldLaunchDepth && config.ioMode === 'worker-isolated') || shouldLaunchMask || shouldLaunchPose);
+
+    if (needsSynthSnap && this.synthSnapCtx) {
       const snapBg = device.createBindGroup({
         layout: this.renderPipeline.getBindGroupLayout(0),
         entries: [
@@ -814,6 +1007,9 @@ export class KinoformPipeline {
           { binding: 2, resource: this.frameTex.createView() },
           { binding: 3, resource: this.displayDepth[currDispIdx].createView() },
           { binding: 4, resource: this.flowL0[currFlowIdx].createView() },
+          { binding: 5, resource: this.displayMask[currMaskDispIdx].createView() },
+          { binding: 6, resource: this.feedbackTex[currFbIdx].createView() },
+          { binding: 7, resource: { buffer: this.posePointsBuf } },
         ],
       });
       const snapPass = encoder.beginRenderPass({
@@ -832,13 +1028,20 @@ export class KinoformPipeline {
       snapPass.end();
     }
 
-    // 9. Final artistic / diagnostic render pass
+    // 11. Final artistic / diagnostic render pass (closes GPUQuerySet fast-lane span)
     const aspect = canvasEl.width / Math.max(canvasEl.height, 1);
-    const renderUniformData = new ArrayBuffer(16);
-    new Float32Array(renderUniformData, 0, 1).set([this.simTime]);
-    new Uint32Array(renderUniformData, 4, 1).set([VIEW_MODE_INDEX[config.viewMode]]);
-    new Float32Array(renderUniformData, 8, 2).set([config.intensity, aspect]);
-    device.queue.writeBuffer(this.renderUniformBuf, 0, renderUniformData);
+    const renderAb = new ArrayBuffer(32);
+    new Float32Array(renderAb, 0, 1).set([this.simTime]);
+    new Uint32Array(renderAb, 4, 1).set([VIEW_MODE_INDEX[config.viewMode]]);
+    new Float32Array(renderAb, 8, 6).set([
+      config.intensity,
+      aspect,
+      this.hasMaskData ? 1.0 : 0.0,
+      this.hasPoseData ? 1.0 : 0.0,
+      0.0,
+      0.0,
+    ]);
+    device.queue.writeBuffer(this.renderUniformBuf, 0, renderAb);
 
     const renderBg = device.createBindGroup({
       layout: this.renderPipeline.getBindGroupLayout(0),
@@ -848,6 +1051,9 @@ export class KinoformPipeline {
         { binding: 2, resource: this.frameTex.createView() },
         { binding: 3, resource: this.displayDepth[currDispIdx].createView() },
         { binding: 4, resource: this.flowL0[currFlowIdx].createView() },
+        { binding: 5, resource: this.displayMask[currMaskDispIdx].createView() },
+        { binding: 6, resource: this.feedbackTex[currFbIdx].createView() },
+        { binding: 7, resource: { buffer: this.posePointsBuf } },
       ],
     });
 
@@ -876,15 +1082,15 @@ export class KinoformPipeline {
       disposeAfterSubmit();
     }
 
-    // 10. Kick off slow-lane inference AFTER fast-lane submission
+    // 12. Dispatch async slow-lane workers AFTER fast-lane submission
+    const bitmapSource: CanvasImageSource = useVideo ? this.source.video : this.synthSnapCanvas;
     let readbacksThisFrame = 0;
-    if (shouldLaunchSlow) {
+
+    if (shouldLaunchDepth) {
       this.pendingInFlightReset = true;
       const seqId = ++this.inferSeq;
 
       if (config.ioMode === 'worker-isolated') {
-        readbacksThisFrame = 0; // Main thread does zero CPU mapAsync / getImageData
-        const bitmapSource: CanvasImageSource = useVideo ? this.source.video : this.synthSnapCanvas;
         void createImageBitmap(bitmapSource, {
           resizeWidth: activeModelSize,
           resizeHeight: activeModelSize,
@@ -896,12 +1102,11 @@ export class KinoformPipeline {
           })
           .catch((err) => {
             if (!this.lastSlowErrorLogged) {
-              console.error('[Kinoform] Worker slow-lane inference error:', err);
+              console.error('[Kinoform] Depth worker error:', err);
               this.lastSlowErrorLogged = true;
             }
           });
       } else if (config.ioMode === 'zero-copy') {
-        readbacksThisFrame = 0;
         void this.depthEngine
           .runZeroCopy(this.modelInputBuf, activeModelSize)
           .then((res) => {
@@ -912,12 +1117,12 @@ export class KinoformPipeline {
           })
           .catch((err) => {
             if (!this.lastSlowErrorLogged) {
-              console.error('[Kinoform] Zero-copy slow-lane inference error:', err);
+              console.error('[Kinoform] Depth zero-copy error:', err);
               this.lastSlowErrorLogged = true;
             }
           });
       } else {
-        readbacksThisFrame = 2; // 1x video getImageData + 1x depth outTensor.getData
+        readbacksThisFrame = 2;
         const srcEl: HTMLVideoElement | HTMLCanvasElement = useVideo ? this.source.video : canvasEl;
         void this.depthEngine
           .runNaiveCpu(srcEl, activeModelSize)
@@ -926,11 +1131,45 @@ export class KinoformPipeline {
           })
           .catch((err) => {
             if (!this.lastSlowErrorLogged) {
-              console.error('[Kinoform] Naive CPU slow-lane inference error:', err);
+              console.error('[Kinoform] Depth naive CPU error:', err);
               this.lastSlowErrorLogged = true;
             }
           });
       }
+    }
+
+    if (shouldLaunchMask) {
+      const seqId = ++this.inferSeq;
+      const maskSize = this.maskClient.effectiveSize ?? config.maskSize;
+      void createImageBitmap(bitmapSource, {
+        resizeWidth: maskSize,
+        resizeHeight: maskSize,
+        resizeQuality: 'low',
+      })
+        .then((bitmap) => this.maskClient.inferFromBitmap(bitmap, maskSize, seqId))
+        .then((res) => {
+          if (res) this.pendingMask = res;
+        })
+        .catch((err) => {
+          console.error('[Kinoform] Mask worker error:', err);
+        });
+    }
+
+    if (shouldLaunchPose) {
+      const seqId = ++this.inferSeq;
+      const poseSize = this.poseClient.inputSize;
+      void createImageBitmap(bitmapSource, {
+        resizeWidth: poseSize,
+        resizeHeight: poseSize,
+        resizeQuality: 'low',
+      })
+        .then((bitmap) => this.poseClient.inferFromBitmap(bitmap, seqId))
+        .then((res) => {
+          if (res) this.pendingPose = res;
+        })
+        .catch((err) => {
+          console.error('[Kinoform] Pose worker error:', err);
+        });
     }
 
     this.frameCounter += 1;
@@ -941,10 +1180,15 @@ export class KinoformPipeline {
       frameMs: this.smoothFrameMs,
       fastLaneGpuMs: this.timer.lastMs,
       slowLaneMs: this.lastSlowLaneMs,
+      maskMs: this.lastMaskMs,
+      poseMs: this.lastPoseMs,
+      activeKeypoints: this.lastActiveKeypoints,
       readbacksPerFrame: readbacksThisFrame,
       droppedFrames: this.droppedFrames,
       gpuTimersSupported: this.timer.supported,
       modelReady,
+      maskReady: this.maskClient.isReady,
+      poseReady: this.poseClient.isReady,
       modelBusy: this.isModelBusy(config),
       slowTickJustRan,
       effectiveModelSize:
@@ -967,11 +1211,17 @@ export class KinoformPipeline {
     this.flowL0.forEach((t) => t.destroy());
     this.inFlightAccum.forEach((t) => t.destroy());
     this.sinceAnchorAccum.forEach((t) => t.destroy());
+    this.maskSinceAnchorAccum.forEach((t) => t.destroy());
     this.rawDepthTex.destroy();
     this.anchorDepthTex.destroy();
     this.displayDepth.forEach((t) => t.destroy());
+    this.anchorMaskTex.destroy();
+    this.displayMask.forEach((t) => t.destroy());
+    this.feedbackTex.forEach((t) => t.destroy());
     this.modelInputBuf.destroy();
     this.uploadDepthBuf.destroy();
+    this.uploadMaskBuf.destroy();
+    this.posePointsBuf.destroy();
     this.boundsBuf.destroy();
     this.unitBoundsBuf.destroy();
   }
