@@ -496,10 +496,12 @@
   border-radius: 0;
 }
 
-/* Docked single WebGPU #stage canvas — frameless & native inside viewport */
+/* Dedicated WebGPU canvas per live Story chapter viewport (never reparented) */
+.story-gpu-canvas,
 #stage.docked-in-story {
   position: absolute !important;
   inset: 0 !important;
+  display: block;
   width: 100% !important;
   height: 100% !important;
   z-index: 1 !important;

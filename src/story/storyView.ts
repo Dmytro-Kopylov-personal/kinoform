@@ -251,14 +251,29 @@ export class StoryView {
         this.handleIntersection(entries);
       },
       {
-        root: null,
-        threshold: [0.35, 0.65],
+        root: this.container,
+        threshold: [0.05, 0.25, 0.5, 0.75],
       },
     );
 
     for (const ch of LIVE_CHAPTERS) {
       this.observer.observe(this.refs.slots[ch]);
     }
+
+    // Fallback rAF-throttled scroll sync guarantees active chapter always follows scrolling
+    let scrollRaf = 0;
+    this.container.addEventListener(
+      'scroll',
+      () => {
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          const best = this.pickMostVisibleSlotFromRects();
+          if (best) this.activateChapter(best, false);
+        });
+      },
+      { passive: true, signal: this.abortController.signal },
+    );
 
     void this.runBrowserAudit(adapter);
   }
@@ -725,23 +740,30 @@ export class StoryView {
   }
 
   private pickMostVisibleSlotFromRects(): LiveChapterId | null {
-    const vh = window.innerHeight || 1;
+    const cRect = this.container.getBoundingClientRect();
+    const topBound = cRect.height > 0 ? cRect.top : 0;
+    const bottomBound = cRect.height > 0 ? cRect.bottom : (window.innerHeight || 1);
+    const centerY = (topBound + bottomBound) * 0.5;
     let bestChapter: LiveChapterId | null = null;
-    let bestRatio = 0;
+    let bestScore = -1;
 
     for (const ch of LIVE_CHAPTERS) {
       const rect = this.refs.slots[ch].getBoundingClientRect();
       if (rect.height <= 0) continue;
-      const visiblePx = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
+      const visiblePx = Math.max(0, Math.min(rect.bottom, bottomBound) - Math.max(rect.top, topBound));
+      if (visiblePx <= 0) continue;
       const ratio = visiblePx / rect.height;
+      const slotCenter = (rect.top + rect.bottom) * 0.5;
+      const distPenalty = Math.abs(slotCenter - centerY) / Math.max(bottomBound - topBound, 1);
+      const score = ratio - distPenalty * 0.35;
       this.slotRatios.set(ch, ratio);
-      if (ratio > bestRatio) {
-        bestRatio = ratio;
+      if (score > bestScore) {
+        bestScore = score;
         bestChapter = ch;
       }
     }
 
-    return bestRatio > 0 ? bestChapter : this.activeChapter;
+    return bestChapter ?? this.activeChapter;
   }
 
   private ensureChapterActive(chapter: LiveChapterId): void {

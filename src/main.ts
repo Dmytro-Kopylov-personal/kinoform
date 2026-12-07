@@ -216,15 +216,41 @@ async function boot(): Promise<void> {
   let plan: CompiledPatchPlan = compilePatchGraph(graph, null);
   let latestSnap: TelemetrySnapshot | null = null;
 
-  // Story chapter state & single-canvas docking tracker
+  // Story chapter state & dedicated per-slot WebGPU canvas contexts (zero DOM reparenting!)
   let activeStoryChapter: LiveChapterId = 'ch2';
-  let dockedSlotEl: HTMLElement | null = null;
+  const storyTargets = new Map<LiveChapterId, { canvas: HTMLCanvasElement; ctx: GPUCanvasContext }>();
+  const storyWarmedUp = new Set<LiveChapterId>();
   let storyDepthSize: DepthModelSize = 252;
   let storyDepthIoMode: IoMode = 'worker-isolated';
   let storyWarpEnabled = true;
   let storyCh4View: 'refract' | 'contours' | 'trails' = 'refract';
   let storyIntensity = 0.72;
   let storyClassFilter = -1;
+
+  gpu.device.addEventListener('uncapturederror', (ev) => {
+    showError(`WebGPU error: ${ev.error.message}`);
+  });
+
+  const resizeStageCanvas = (): void => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    stage.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+    stage.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+    for (const { canvas } of storyTargets.values()) {
+      const parent = canvas.parentElement;
+      if (!parent) continue;
+      const rect = parent.getBoundingClientRect();
+      if (rect.width > 16 && rect.height > 16) {
+        const w = Math.max(1, Math.floor(rect.width * dpr));
+        const h = Math.max(1, Math.floor(rect.height * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+      }
+    }
+  };
+  resizeStageCanvas();
+  window.addEventListener('resize', resizeStageCanvas);
 
   // Rolling 90-frame dt buffer for honest live p99 readout in Story Chapter 2
   const dtRing: number[] = [];
@@ -252,40 +278,6 @@ async function boot(): Promise<void> {
     detectLoading: false,
     detectedBoxes: [],
   };
-
-  const resizeStageCanvas = (): void => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    if (workspace === 'story' && dockedSlotEl) {
-      const rect = dockedSlotEl.getBoundingClientRect();
-      if (rect.width > 16 && rect.height > 16) {
-        stage.width = Math.max(1, Math.floor(rect.width * dpr));
-        stage.height = Math.max(1, Math.floor(rect.height * dpr));
-        return;
-      }
-    }
-    stage.width = Math.max(1, Math.floor(window.innerWidth * dpr));
-    stage.height = Math.max(1, Math.floor(window.innerHeight * dpr));
-  };
-
-  const dockStageInto = (slotEl: HTMLElement | null): void => {
-    if (workspace === 'story' && slotEl) {
-      dockedSlotEl = slotEl;
-      stage.classList.add('docked-in-story');
-      if (stage.parentElement !== slotEl) {
-        slotEl.appendChild(stage);
-      }
-      resizeStageCanvas();
-    } else {
-      dockedSlotEl = null;
-      stage.classList.remove('docked-in-story');
-      if (stage.parentElement !== appEl) {
-        appEl.insertBefore(stage, appEl.firstChild);
-      }
-      resizeStageCanvas();
-    }
-  };
-
-  window.addEventListener('resize', resizeStageCanvas);
 
   const getPeekView = (): ViewMode | null => {
     if (!peekNodeId) return null;
@@ -406,11 +398,10 @@ async function boot(): Promise<void> {
     }
 
     if (isStory) {
-      const slot = dockedSlotEl ?? storyView.getSlotElement(activeStoryChapter);
-      dockStageInto(slot);
+      resizeStageCanvas();
       syncStoryState();
     } else {
-      dockStageInto(null);
+      resizeStageCanvas();
     }
   };
 
@@ -628,11 +619,9 @@ async function boot(): Promise<void> {
   };
 
   const storyView = new StoryView(storyLayer, gpu.adapter, {
-    onActiveStageSlot: (chapter, slotEl) => {
+    onActiveStageSlot: (chapter) => {
       activeStoryChapter = chapter;
-      if (workspace === 'story') {
-        dockStageInto(slotEl);
-      }
+      resizeStageCanvas();
     },
     onSelectSource: (kind) => {
       void syncSourceMode(kind);
@@ -695,6 +684,29 @@ async function boot(): Promise<void> {
       syncWorkspaceDom();
     },
   });
+
+  // Create one permanent WebGPU canvas per live Story chapter slot on the shared GPUDevice
+  const storySlotResizeObs = new ResizeObserver(() => resizeStageCanvas());
+  for (const ch of ['ch2', 'ch3', 'ch4', 'ch5'] as const) {
+    const slotEl = storyView.getSlotElement(ch);
+    if (!slotEl) continue;
+    const c = document.createElement('canvas');
+    c.className = 'story-gpu-canvas';
+    c.width = 960;
+    c.height = 540;
+    slotEl.appendChild(c);
+    const ctx = c.getContext('webgpu');
+    if (ctx) {
+      ctx.configure({
+        device: gpu.device,
+        format: gpu.presentationFormat,
+        alphaMode: 'opaque',
+      });
+      storyTargets.set(ch, { canvas: c, ctx });
+      storySlotResizeObs.observe(slotEl);
+    }
+  }
+  resizeStageCanvas();
 
   const lab0View = new Lab0PipelineView(lab0Layer, {
     adapter: gpu.adapter,
@@ -1089,13 +1101,16 @@ async function boot(): Promise<void> {
     return badges;
   };
 
-  const getStoryStepArgs = (): { config: PipelineConfig; flags: GraphExecutionFlags } => {
+  const getStoryStepArgs = (chapter: LiveChapterId = activeStoryChapter): {
+    config: PipelineConfig;
+    flags: GraphExecutionFlags;
+  } => {
     const viewMode: ViewMode =
-      activeStoryChapter === 'ch2'
+      chapter === 'ch2'
         ? 'depth'
-        : activeStoryChapter === 'ch3'
+        : chapter === 'ch3'
           ? 'split'
-          : activeStoryChapter === 'ch4'
+          : chapter === 'ch4'
             ? storyCh4View
             : 'detect';
 
@@ -1104,8 +1119,8 @@ async function boot(): Promise<void> {
       ioMode: storyDepthIoMode,
       modelSize: storyDepthSize,
       maskSize: 256,
-      cadence: activeStoryChapter === 'ch3' ? 8 : 3,
-      warpEnabled: activeStoryChapter === 'ch3' ? storyWarpEnabled : true,
+      cadence: chapter === 'ch3' ? 8 : 3,
+      warpEnabled: chapter === 'ch3' ? storyWarpEnabled : true,
       intensity: storyIntensity,
       advectGain: 0.85,
       trailDecay: 0.93,
@@ -1116,14 +1131,14 @@ async function boot(): Promise<void> {
 
     const flags: GraphExecutionFlags = {
       useFlow: true,
-      useDepth: activeStoryChapter !== 'ch5',
-      useDepthWarp: activeStoryChapter === 'ch3' ? storyWarpEnabled : true,
-      useMask: activeStoryChapter === 'ch4',
-      useMaskWarp: activeStoryChapter === 'ch4',
+      useDepth: chapter !== 'ch5',
+      useDepthWarp: chapter === 'ch3' ? storyWarpEnabled : true,
+      useMask: chapter === 'ch4',
+      useMaskWarp: chapter === 'ch4',
       usePose: false,
-      useDetect: activeStoryChapter === 'ch5',
-      useRoi: activeStoryChapter === 'ch5',
-      useFeedback: activeStoryChapter === 'ch4' && storyCh4View === 'trails',
+      useDetect: chapter === 'ch5',
+      useRoi: chapter === 'ch5',
+      useFeedback: chapter === 'ch4' && storyCh4View === 'trails',
       depthFromSynth: false,
     };
 
@@ -1206,27 +1221,35 @@ async function boot(): Promise<void> {
   };
 
   const loop = (now: number): void => {
-    // Pause GPU rendering only while viewing the static Reference schematic
-    if (workspace !== 'pipeline') {
-      const args =
-        workspace === 'story'
-          ? getStoryStepArgs()
-          : {
-              config: plan.config,
-              flags: {
-                useFlow: plan.useFlow,
-                useDepth: plan.useDepth,
-                useDepthWarp: plan.useDepthWarp,
-                useMask: plan.useMask,
-                useMaskWarp: plan.useMaskWarp,
-                usePose: plan.usePose,
-                useDetect: plan.useDetect,
-                useRoi: plan.useRoi,
-                useFeedback: plan.useFeedback,
-                depthFromSynth: plan.depthFromSynth,
-              },
-            };
-      const snap = pipeline.step(now, args.config, stage, args.flags);
+    if (workspace === 'story') {
+      // Warm up each chapter canvas once so none starts as a blank black frame before scrolling
+      let chapterToRender: LiveChapterId = activeStoryChapter;
+      for (const ch of ['ch2', 'ch3', 'ch4', 'ch5'] as const) {
+        if (!storyWarmedUp.has(ch) && storyTargets.has(ch)) {
+          chapterToRender = ch;
+          storyWarmedUp.add(ch);
+          break;
+        }
+      }
+      const target = storyTargets.get(chapterToRender);
+      if (target) {
+        const args = getStoryStepArgs(chapterToRender);
+        const snap = pipeline.step(now, args.config, target.canvas, args.flags, target.ctx);
+        updateHud(snap, now);
+      }
+    } else if (workspace !== 'pipeline') {
+      const snap = pipeline.step(now, plan.config, stage, {
+        useFlow: plan.useFlow,
+        useDepth: plan.useDepth,
+        useDepthWarp: plan.useDepthWarp,
+        useMask: plan.useMask,
+        useMaskWarp: plan.useMaskWarp,
+        usePose: plan.usePose,
+        useDetect: plan.useDetect,
+        useRoi: plan.useRoi,
+        useFeedback: plan.useFeedback,
+        depthFromSynth: plan.depthFromSynth,
+      });
       updateHud(snap, now);
     }
     requestAnimationFrame(loop);

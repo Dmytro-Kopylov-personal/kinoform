@@ -465,6 +465,7 @@ export class KinoformPipeline {
     config: PipelineConfig,
     canvasEl: HTMLCanvasElement,
     flags?: GraphExecutionFlags,
+    targetContext?: GPUCanvasContext,
   ): TelemetrySnapshot {
     const f: GraphExecutionFlags = flags ?? {
       useFlow: true,
@@ -1166,7 +1167,8 @@ export class KinoformPipeline {
       ],
     });
 
-    const colorView = canvasContext.getCurrentTexture().createView();
+    const activeCtx = targetContext ?? canvasContext;
+    const colorView = activeCtx.getCurrentTexture().createView();
     const renderPass = encoder.beginRenderPass({
       colorAttachments: [
         {
