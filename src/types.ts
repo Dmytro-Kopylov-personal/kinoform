@@ -42,6 +42,17 @@ export interface PipelineConfig {
   trailDecay: number;
 }
 
+export interface GraphExecutionFlags {
+  useFlow: boolean;
+  useDepth: boolean;
+  useDepthWarp: boolean;
+  useMask: boolean;
+  useMaskWarp: boolean;
+  usePose: boolean;
+  useFeedback: boolean;
+  depthFromSynth: boolean;
+}
+
 export interface TelemetrySnapshot {
   fps: number;
   dtMs: number;

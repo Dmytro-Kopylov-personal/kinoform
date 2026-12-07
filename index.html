@@ -3,137 +3,48 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kinoform — Multi-Field WebGPU Video AI Studio</title>
+    <title>Kinoform — Visual WebGPU Video AI Patcher</title>
   </head>
   <body>
     <div id="app">
       <canvas id="stage"></canvas>
 
-      <aside id="hud" aria-label="Kinoform Controls & Telemetry">
-        <header class="hud-header">
+      <header id="topbar" aria-label="Kinoform Studio Bar">
+        <div class="topbar-left">
           <div class="brand">
             <span class="brand-dot" id="status-dot"></span>
             <h1>KINOFORM</h1>
-            <span class="tag">MULTI-FIELD</span>
+            <span class="tag">PATCHER</span>
           </div>
-          <button id="toggle-hud" class="ghost-btn" title="Hide controls (H)">H</button>
-        </header>
+          <span class="topbar-divider"></span>
+          <select id="select-preset" aria-label="Patch preset"></select>
+        </div>
 
-        <section class="panel">
-          <h2>Source</h2>
-          <div class="btn-row">
-            <button id="btn-synth" class="active">Synth</button>
-            <button id="btn-webcam">Webcam</button>
-            <button id="btn-file">Load Video</button>
-            <input id="input-video" type="file" accept="video/*" hidden />
-          </div>
-          <div class="hint">Drop MP4/WebM onto canvas · Space pause · Keys 1–0 views.</div>
-        </section>
+        <div class="topbar-center">
+          <button id="btn-toggle-patcher" class="active" title="Toggle visual patcher overlay (Tab)">
+            Patcher (Tab)
+          </button>
+          <button id="btn-quick-webcam" title="Toggle Webcam / Synth">Webcam</button>
+          <span id="peek-pill" class="tag" hidden>PEEKING</span>
+        </div>
 
-        <section class="panel">
-          <h2>Perception Workers (Slow Lanes)</h2>
+        <div class="topbar-right">
+          <button id="btn-share-url" title="Copy shareable patch URL">Share URL</button>
+          <button id="btn-export-json" title="Download patch JSON">Export</button>
+          <button id="btn-import-json" title="Import patch JSON">Import</button>
+          <input id="input-patch-json" type="file" accept=".json,application/json" hidden />
+          <input id="input-video" type="file" accept="video/*" hidden />
+          <input id="input-onnx" type="file" accept=".onnx" hidden />
+          <button id="btn-toggle-sidebar" class="ghost-btn" title="Toggle inspector sidebar (H)">H</button>
+        </div>
+      </header>
 
-          <div class="model-card">
-            <div class="model-row">
-              <span class="pill" id="pill-depth">DepthField</span>
-              <button id="btn-load-model" class="primary">Load Depth</button>
-              <button id="btn-local-onnx" title="Load local .onnx">File</button>
-              <input id="input-onnx" type="file" accept=".onnx" hidden />
-            </div>
-            <select id="select-model-url" aria-label="Depth model preset">
-              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx">Depth Anything V2 Small (fp16)</option>
-              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_q4f16.onnx">Depth Anything V2 Small (q4f16)</option>
-              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx">Depth Anything V2 Small (fp32)</option>
-            </select>
-            <div id="model-status" class="status-line">Idle — using synth depth + 3-level flow</div>
-          </div>
+      <main id="patch-layer" aria-label="Visual Node Patcher"></main>
 
-          <div class="model-card">
-            <div class="model-row">
-              <span class="pill" id="pill-mask">MaskField</span>
-              <button id="btn-load-mask" class="primary">Load MODNet</button>
-            </div>
-            <div id="mask-status" class="status-line">Idle — foreground portrait matte (256px)</div>
-          </div>
+      <aside id="studio-sidebar" aria-label="Node Inspector & Telemetry">
+        <div id="inspector-root"></div>
 
-          <div class="model-card">
-            <div class="model-row">
-              <span class="pill" id="pill-pose">PointBuffer</span>
-              <button id="btn-load-pose" class="primary">Load MoveNet</button>
-            </div>
-            <div id="pose-status" class="status-line">Idle — 17 COCO pose keypoints (192px)</div>
-          </div>
-
-          <div class="two-col">
-            <label class="control">
-              <span>Depth IO</span>
-              <select id="select-io-mode">
-                <option value="worker-isolated" selected>Worker Isolated</option>
-                <option value="zero-copy">Zero-Copy (Main)</option>
-                <option value="naive-cpu">Naive CPU</option>
-              </select>
-            </label>
-
-            <label class="control">
-              <span>Depth ViT</span>
-              <select id="select-model-size">
-                <option value="224">224px</option>
-                <option value="252" selected>252px</option>
-                <option value="280">280px</option>
-                <option value="336">336px</option>
-                <option value="392">392px</option>
-                <option value="518">518px</option>
-              </select>
-            </label>
-          </div>
-
-          <label class="control">
-            <span>Slow-lane cadence</span>
-            <span class="val" id="val-cadence">Every 4 frames</span>
-            <input id="range-cadence" type="range" min="1" max="12" step="1" value="4" />
-          </label>
-
-          <label class="control inline-check">
-            <input id="check-warp" type="checkbox" checked />
-            <span>Lag-compensated optical-flow warp</span>
-          </label>
-        </section>
-
-        <section class="panel">
-          <h2>Visual Patch & Debug View</h2>
-          <div class="btn-grid" id="view-buttons">
-            <button data-view="refract" class="active">1 Refract</button>
-            <button data-view="contours">2 Contours</button>
-            <button data-view="kaleido">3 Kaleido</button>
-            <button data-view="trails">8 Trails</button>
-            <button data-view="posefield">9 PoseField</button>
-            <button data-view="mask">0 Mask</button>
-            <button data-view="depth">4 Depth</button>
-            <button data-view="flow">5 Flow</button>
-            <button data-view="source">6 Source</button>
-            <button data-view="split" class="span-3">7 Split Alignment</button>
-          </div>
-
-          <label class="control">
-            <span>Effect / Field Gain</span>
-            <span class="val" id="val-intensity">0.70</span>
-            <input id="range-intensity" type="range" min="0" max="1.5" step="0.05" value="0.70" />
-          </label>
-
-          <label class="control">
-            <span>Flow Advection</span>
-            <span class="val" id="val-advect">0.85</span>
-            <input id="range-advect" type="range" min="0" max="1" step="0.05" value="0.85" />
-          </label>
-
-          <label class="control">
-            <span>Trail Persistence</span>
-            <span class="val" id="val-decay">0.93</span>
-            <input id="range-decay" type="range" min="0.75" max="0.98" step="0.01" value="0.93" />
-          </label>
-        </section>
-
-        <section class="panel telemetry">
+        <section id="telemetry-panel">
           <h2>Telemetry & Benchmark</h2>
           <div class="metrics-grid">
             <div class="metric">
@@ -161,7 +72,7 @@
               <span class="v" id="m-drops">0</span>
             </div>
           </div>
-          <canvas id="sparkline" width="268" height="44"></canvas>
+          <canvas id="sparkline" width="276" height="44"></canvas>
           <div class="btn-row">
             <button id="btn-bench" class="primary">Bench 5s</button>
             <button id="btn-export-bench" disabled>Export JSON</button>
@@ -170,6 +81,7 @@
         </section>
       </aside>
 
+      <div id="toast" hidden></div>
       <div id="error-banner" hidden></div>
     </div>
     <script type="module" src="/src/main.ts"></script>

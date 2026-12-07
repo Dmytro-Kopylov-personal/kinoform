@@ -25,7 +25,12 @@ import type { DepthWorkerClient, WorkerDepthResult } from '../ml/depthWorkerClie
 import { MAX_MASK_SIZE, type MaskWorkerClient, type MaskWorkerResult } from '../ml/maskWorkerClient';
 import { POSE_KEYPOINT_COUNT, type PoseWorkerClient, type PoseWorkerResult } from '../ml/poseWorkerClient';
 import type { VideoSourceManager } from '../media/videoSource';
-import { VIEW_MODE_INDEX, type PipelineConfig, type TelemetrySnapshot } from '../types';
+import {
+  VIEW_MODE_INDEX,
+  type GraphExecutionFlags,
+  type PipelineConfig,
+  type TelemetrySnapshot,
+} from '../types';
 
 const FRAME_W = 960;
 const FRAME_H = 540;
@@ -426,7 +431,23 @@ export class KinoformPipeline {
     return config.ioMode === 'worker-isolated' ? this.workerClient.isBusy : this.depthEngine.isBusy;
   }
 
-  step(nowMs: number, config: PipelineConfig, canvasEl: HTMLCanvasElement): TelemetrySnapshot {
+  step(
+    nowMs: number,
+    config: PipelineConfig,
+    canvasEl: HTMLCanvasElement,
+    flags?: GraphExecutionFlags,
+  ): TelemetrySnapshot {
+    const f: GraphExecutionFlags = flags ?? {
+      useFlow: true,
+      useDepth: true,
+      useDepthWarp: config.warpEnabled,
+      useMask: true,
+      useMaskWarp: config.warpEnabled,
+      usePose: true,
+      useFeedback: true,
+      depthFromSynth: false,
+    };
+
     const dtMs = this.lastRafTs > 0 ? Math.min(200, nowMs - this.lastRafTs) : 16.67;
     this.lastRafTs = nowMs;
     this.smoothFrameMs = this.smoothFrameMs * 0.9 + dtMs * 0.1;
@@ -602,8 +623,8 @@ export class KinoformPipeline {
 
     writeAccumParams(
       this.accumInFlightUniformBuf,
-      this.pendingInFlightReset || this.frameCounter === 0,
-      config.warpEnabled ? 1.0 : 0.0,
+      this.pendingInFlightReset || this.frameCounter === 0 || !f.useFlow,
+      f.useFlow && f.useDepthWarp ? 1.0 : 0.0,
     );
     this.pendingInFlightReset = false;
 
@@ -715,13 +736,14 @@ export class KinoformPipeline {
       unpackPass.setBindGroup(0, unpackBg);
       unpackPass.dispatchWorkgroups(ceilDiv(FIELD_W, 8), ceilDiv(FIELD_H, 8));
       unpackPass.end();
-    } else if (!modelReady && !useVideo && this.frameCounter % config.cadence === 0) {
+    } else if ((!modelReady || f.depthFromSynth) && !useVideo && this.frameCounter % config.cadence === 0) {
       slowTickJustRan = true;
     }
 
     if (slowTickJustRan) {
-      const catchUpSrc = !modelReady && !useVideo ? this.synthDepthTex : this.rawDepthTex;
-      const catchUpGain = !modelReady && !useVideo ? 0.0 : config.warpEnabled ? config.advectGain : 0.0;
+      const usingSynthDepth = (!modelReady || f.depthFromSynth) && !useVideo;
+      const catchUpSrc = usingSynthDepth ? this.synthDepthTex : this.rawDepthTex;
+      const catchUpGain = usingSynthDepth ? 0.0 : f.useFlow && f.useDepthWarp ? config.advectGain : 0.0;
 
       const catchAb = new ArrayBuffer(16);
       new Uint32Array(catchAb, 0, 2).set([FIELD_W, FIELD_H]);
@@ -758,8 +780,8 @@ export class KinoformPipeline {
 
     writeAccumParams(
       this.accumSinceAnchorUniformBuf,
-      slowTickJustRan || this.frameCounter === 0,
-      config.warpEnabled ? 1.0 : 0.0,
+      slowTickJustRan || this.frameCounter === 0 || !f.useFlow,
+      f.useFlow && f.useDepthWarp ? 1.0 : 0.0,
     );
     const accumSinceBg = device.createBindGroup({
       layout: this.accumFlowPipeline.getBindGroupLayout(0),
@@ -786,7 +808,7 @@ export class KinoformPipeline {
     const blendAlpha = !this.hasAnchor ? 1.0 : this.framesSinceAnchor < 4 ? 0.32 : 0.58;
     const projAb = new ArrayBuffer(16);
     new Uint32Array(projAb, 0, 2).set([FIELD_W, FIELD_H]);
-    new Float32Array(projAb, 8, 2).set([config.warpEnabled ? config.advectGain : 0.0, blendAlpha]);
+    new Float32Array(projAb, 8, 2).set([f.useFlow && f.useDepthWarp ? config.advectGain : 0.0, blendAlpha]);
     device.queue.writeBuffer(this.projectUniformBuf, 0, projAb);
 
     const projectBg = device.createBindGroup({
@@ -853,8 +875,8 @@ export class KinoformPipeline {
 
     writeAccumParams(
       this.accumMaskSinceAnchorUniformBuf,
-      maskJustArrived || this.frameCounter === 0,
-      config.warpEnabled ? 1.0 : 0.0,
+      maskJustArrived || this.frameCounter === 0 || !f.useFlow,
+      f.useFlow && f.useMaskWarp ? 1.0 : 0.0,
     );
     const accumMaskSinceBg = device.createBindGroup({
       layout: this.accumFlowPipeline.getBindGroupLayout(0),
@@ -881,7 +903,7 @@ export class KinoformPipeline {
     const maskBlendAlpha = !this.hasMaskData ? 1.0 : this.framesSinceMaskAnchor < 3 ? 0.42 : 0.65;
     const projMaskAb = new ArrayBuffer(16);
     new Uint32Array(projMaskAb, 0, 2).set([FIELD_W, FIELD_H]);
-    new Float32Array(projMaskAb, 8, 2).set([config.warpEnabled ? config.advectGain : 0.0, maskBlendAlpha]);
+    new Float32Array(projMaskAb, 8, 2).set([f.useFlow && f.useMaskWarp ? config.advectGain : 0.0, maskBlendAlpha]);
     device.queue.writeBuffer(this.projectMaskUniformBuf, 0, projMaskAb);
 
     const projectMaskBg = device.createBindGroup({
@@ -921,36 +943,36 @@ export class KinoformPipeline {
 
     // 9. Step 60-120fps Flow-Advected Feedback / Trail buffer
     const prevFbIdx = this.feedbackIdx;
-    const currFbIdx = 1 - this.feedbackIdx;
+    const currFbIdx = f.useFeedback ? 1 - this.feedbackIdx : this.feedbackIdx;
     this.feedbackIdx = currFbIdx;
 
-    const fbAb = new ArrayBuffer(32);
-    new Uint32Array(fbAb, 0, 2).set([FEEDBACK_W, FEEDBACK_H]);
-    new Float32Array(fbAb, 8, 6).set([
-      this.simTime,
-      config.trailDecay,
-      Math.max(0.25, config.advectGain * 1.25),
-      this.hasMaskData ? 1.0 : 0.0,
-      this.hasPoseData ? 1.0 : 0.0,
-      config.intensity,
-    ]);
-    device.queue.writeBuffer(this.feedbackUniformBuf, 0, fbAb);
+    if (f.useFeedback) {
+      const fbAb = new ArrayBuffer(32);
+      new Uint32Array(fbAb, 0, 2).set([FEEDBACK_W, FEEDBACK_H]);
+      new Float32Array(fbAb, 8, 6).set([
+        this.simTime,
+        config.trailDecay,
+        f.useFlow ? Math.max(0.25, config.advectGain * 1.25) : 0.0,
+        f.useMask && this.hasMaskData ? 1.0 : 0.0,
+        f.usePose && this.hasPoseData ? 1.0 : 0.0,
+        config.intensity,
+      ]);
+      device.queue.writeBuffer(this.feedbackUniformBuf, 0, fbAb);
 
-    const feedbackBg = device.createBindGroup({
-      layout: this.feedbackPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.feedbackUniformBuf } },
-        { binding: 1, resource: this.sampler },
-        { binding: 2, resource: this.feedbackTex[prevFbIdx].createView() },
-        { binding: 3, resource: this.frameTex.createView() },
-        { binding: 4, resource: this.flowL0[currFlowIdx].createView() },
-        { binding: 5, resource: this.displayDepth[currDispIdx].createView() },
-        { binding: 6, resource: this.displayMask[currMaskDispIdx].createView() },
-        { binding: 7, resource: { buffer: this.posePointsBuf } },
-        { binding: 8, resource: this.feedbackTex[currFbIdx].createView() },
-      ],
-    });
-    {
+      const feedbackBg = device.createBindGroup({
+        layout: this.feedbackPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.feedbackUniformBuf } },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: this.feedbackTex[prevFbIdx].createView() },
+          { binding: 3, resource: this.frameTex.createView() },
+          { binding: 4, resource: this.flowL0[currFlowIdx].createView() },
+          { binding: 5, resource: this.displayDepth[currDispIdx].createView() },
+          { binding: 6, resource: this.displayMask[currMaskDispIdx].createView() },
+          { binding: 7, resource: { buffer: this.posePointsBuf } },
+          { binding: 8, resource: this.feedbackTex[currFbIdx].createView() },
+        ],
+      });
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.feedbackPipeline);
       pass.setBindGroup(0, feedbackBg);
@@ -958,16 +980,22 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 10. Staggered slow-lane worker scheduling (Depth, Mask, Pose never collide on same frame)
+    // 10. Staggered slow-lane worker scheduling (respecting live graph connections!)
     const activeModelSize = this.getActiveEffectiveSize(config);
     const shouldLaunchDepth =
-      modelReady && !this.isModelBusy(config) && this.frameCounter % config.cadence === 0;
+      f.useDepth &&
+      !f.depthFromSynth &&
+      modelReady &&
+      !this.isModelBusy(config) &&
+      this.frameCounter % config.cadence === 0;
     const shouldLaunchMask =
+      f.useMask &&
       this.maskClient.isReady &&
       !this.maskClient.isBusy &&
       (this.frameCounter + 1) % config.cadence === 0;
     const poseCadence = Math.max(1, Math.floor(config.cadence / 2));
     const shouldLaunchPose =
+      f.usePose &&
       this.poseClient.isReady &&
       !this.poseClient.isBusy &&
       (this.frameCounter + 2) % poseCadence === 0;
@@ -1036,8 +1064,8 @@ export class KinoformPipeline {
     new Float32Array(renderAb, 8, 6).set([
       config.intensity,
       aspect,
-      this.hasMaskData ? 1.0 : 0.0,
-      this.hasPoseData ? 1.0 : 0.0,
+      f.useMask && this.hasMaskData ? 1.0 : 0.0,
+      f.usePose && this.hasPoseData ? 1.0 : 0.0,
       0.0,
       0.0,
     ]);

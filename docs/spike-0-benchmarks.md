@@ -12,13 +12,13 @@ Display: Apple Silicon ProMotion 120 Hz (`8.33 ms` frame budget)
 
 ## Recorded Runs
 
-| Config | Source | ViT Size | Cadence | Display p50 / p95 / p99 | Jitter σ | Drops | Fast GPU (mean / p95) | Slow Depth (mean / p95 / Hz) |
-|---|---|---:|---:|---|---:|---:|---|---|
-| `worker-isolated` *(pre-timer-fix)* | webcam | 252px | 2 | 8.33 / 9.28 / 9.33 ms | 0.50 ms | 0 | _(blit-only 0.034 ms)_ | 14.97 / 16.70 ms (~51.5 Hz) |
-| `worker-isolated` | webcam | 252px | 2 | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| `zero-copy` (main) | webcam | 252px | 2 | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| `naive-cpu` (main) | webcam | 252px | 2 | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| `worker-isolated` | webcam | 518px | 4 | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| Config | Source | ViT Size | Cadence | Active Models | Display p50 / p95 / p99 | Jitter σ | Drops | Fast GPU (mean / p95) | Slow Depth (mean / p95 / Hz) |
+|---|---|---:|---:|---|---|---:|---:|---|---|
+| `worker-isolated` *(pre-timer-fix)* | webcam | 252px | 2 | Depth | 8.33 / 9.28 / 9.33 ms | 0.50 ms | 0 | _(blit-only 0.034 ms)_ | 14.97 / 16.70 ms (~51.5 Hz) |
+| `worker-isolated` | webcam | 392px | 4 | **Depth + MODNet + MoveNet** | **8.33 / 9.25 / 9.33 ms** | **0.48 ms** | **0** | **0.384 / 0.571 ms** | **47.20 / 54.27 ms (15.0 Hz)** |
+| `zero-copy` (main) | webcam | 252px | 2 | Depth | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| `naive-cpu` (main) | webcam | 252px | 2 | Depth | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
+| `worker-isolated` | webcam | 518px | 4 | Depth | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
 
 ## How to Run the A/B Matrix
 

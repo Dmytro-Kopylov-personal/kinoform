@@ -1,13 +1,32 @@
-import './style.css';
+import './ui/studio.css';
 import { initWebGPU } from './gpu/device';
 import { KinoformPipeline } from './gpu/pipeline';
 import { BenchmarkRecorder, downloadBenchmarkJson, type BenchmarkReport } from './gpu/benchmark';
-import { DEFAULT_MODEL_SIZE, DepthEngine, type DepthModelSize } from './ml/depthEngine';
+import { DepthEngine, type DepthModelSize } from './ml/depthEngine';
 import { DepthWorkerClient } from './ml/depthWorkerClient';
-import { DEFAULT_MASK_SIZE, MaskWorkerClient } from './ml/maskWorkerClient';
+import { MaskWorkerClient } from './ml/maskWorkerClient';
 import { PoseWorkerClient } from './ml/poseWorkerClient';
 import { VideoSourceManager } from './media/videoSource';
-import type { IoMode, PipelineConfig, TelemetrySnapshot, ViewMode } from './types';
+import {
+  NODE_CATALOG,
+  addNode,
+  connectPorts,
+  decodeGraphFromHash,
+  deserializeGraph,
+  disconnectEdge,
+  encodeGraphToHash,
+  moveNode,
+  removeNode,
+  serializeGraph,
+  updateNodeParams,
+  type NodeKind,
+  type PatchGraph,
+} from './graph/schema';
+import { PATCH_PRESETS, getPresetById } from './graph/presets';
+import { compilePatchGraph, type CompiledPatchPlan } from './graph/compiler';
+import { PatchCanvas, type NodeRuntimeBadge } from './ui/patchCanvas';
+import { NodeInspector, type InspectorModelState } from './ui/inspector';
+import type { IoMode, SourceKind, TelemetrySnapshot, ViewMode } from './types';
 
 const MODNET_URL = 'https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx';
 const MOVENET_URL = 'https://huggingface.co/onnx-community/movenet-lightning-web/resolve/main/onnx/model.onnx';
@@ -44,7 +63,7 @@ class Sparkline {
     const { ctx, w, h } = this;
     ctx.clearRect(0, 0, w, h);
 
-    // 16.67ms (60fps) and 8.33ms (120fps) guide lines
+    // 16.67ms (60fps) guide line
     const y60 = h - (16.67 / 40) * h;
     ctx.strokeStyle = 'rgba(110, 231, 183, 0.25)';
     ctx.lineWidth = 1;
@@ -65,44 +84,27 @@ class Sparkline {
 }
 
 async function boot(): Promise<void> {
+  const appEl = must<HTMLElement>('#app');
   const stage = must<HTMLCanvasElement>('#stage');
-  const hud = must<HTMLElement>('#hud');
-  const errorBanner = must<HTMLElement>('#error-banner');
+  const patchLayer = must<HTMLElement>('#patch-layer');
+  const sidebar = must<HTMLElement>('#studio-sidebar');
+  const inspectorRoot = must<HTMLElement>('#inspector-root');
   const statusDot = must<HTMLElement>('#status-dot');
+  const toastEl = must<HTMLElement>('#toast');
+  const errorBanner = must<HTMLElement>('#error-banner');
 
-  const pillDepth = must<HTMLElement>('#pill-depth');
-  const pillMask = must<HTMLElement>('#pill-mask');
-  const pillPose = must<HTMLElement>('#pill-pose');
-  const modelStatus = must<HTMLElement>('#model-status');
-  const maskStatus = must<HTMLElement>('#mask-status');
-  const poseStatus = must<HTMLElement>('#pose-status');
+  const selectPreset = must<HTMLSelectElement>('#select-preset');
+  const btnTogglePatcher = must<HTMLButtonElement>('#btn-toggle-patcher');
+  const btnQuickWebcam = must<HTMLButtonElement>('#btn-quick-webcam');
+  const peekPill = must<HTMLElement>('#peek-pill');
+  const btnShareUrl = must<HTMLButtonElement>('#btn-share-url');
+  const btnExportJson = must<HTMLButtonElement>('#btn-export-json');
+  const btnImportJson = must<HTMLButtonElement>('#btn-import-json');
+  const btnToggleSidebar = must<HTMLButtonElement>('#btn-toggle-sidebar');
 
-  const btnSynth = must<HTMLButtonElement>('#btn-synth');
-  const btnWebcam = must<HTMLButtonElement>('#btn-webcam');
-  const btnFile = must<HTMLButtonElement>('#btn-file');
+  const inputPatchJson = must<HTMLInputElement>('#input-patch-json');
   const inputVideo = must<HTMLInputElement>('#input-video');
-
-  const selectModelUrl = must<HTMLSelectElement>('#select-model-url');
-  const btnLoadModel = must<HTMLButtonElement>('#btn-load-model');
-  const btnLocalOnnx = must<HTMLButtonElement>('#btn-local-onnx');
   const inputOnnx = must<HTMLInputElement>('#input-onnx');
-  const btnLoadMask = must<HTMLButtonElement>('#btn-load-mask');
-  const btnLoadPose = must<HTMLButtonElement>('#btn-load-pose');
-
-  const selectIoMode = must<HTMLSelectElement>('#select-io-mode');
-  const selectModelSize = must<HTMLSelectElement>('#select-model-size');
-  const rangeCadence = must<HTMLInputElement>('#range-cadence');
-  const valCadence = must<HTMLElement>('#val-cadence');
-  const checkWarp = must<HTMLInputElement>('#check-warp');
-
-  const viewButtons = must<HTMLElement>('#view-buttons');
-  const rangeIntensity = must<HTMLInputElement>('#range-intensity');
-  const valIntensity = must<HTMLElement>('#val-intensity');
-  const rangeAdvect = must<HTMLInputElement>('#range-advect');
-  const valAdvect = must<HTMLElement>('#val-advect');
-  const rangeDecay = must<HTMLInputElement>('#range-decay');
-  const valDecay = must<HTMLElement>('#val-decay');
-  const toggleHudBtn = must<HTMLButtonElement>('#toggle-hud');
 
   const mFps = must<HTMLElement>('#m-fps');
   const mFast = must<HTMLElement>('#m-fast');
@@ -111,10 +113,21 @@ async function boot(): Promise<void> {
   const mReadbacks = must<HTMLElement>('#m-readbacks');
   const mDrops = must<HTMLElement>('#m-drops');
   const sparkline = new Sparkline(must<HTMLCanvasElement>('#sparkline'));
-
   const btnBench = must<HTMLButtonElement>('#btn-bench');
   const btnExportBench = must<HTMLButtonElement>('#btn-export-bench');
   const benchSummary = must<HTMLElement>('#bench-summary');
+
+  let toastTimer = 0;
+  const showToast = (msg: string): void => {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    toastEl.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      toastEl.classList.remove('show');
+      toastEl.hidden = true;
+    }, 2400);
+  };
 
   const showError = (msg: string): void => {
     errorBanner.textContent = msg;
@@ -146,29 +159,46 @@ async function boot(): Promise<void> {
   const benchmark = new BenchmarkRecorder();
   let lastReport: BenchmarkReport | null = null;
 
-  const config: PipelineConfig = {
-    viewMode: 'refract',
-    ioMode: selectIoMode.value as IoMode,
-    modelSize: (Number(selectModelSize.value) as DepthModelSize) || DEFAULT_MODEL_SIZE,
-    maskSize: DEFAULT_MASK_SIZE,
-    cadence: Number(rangeCadence.value),
-    warpEnabled: checkWarp.checked,
-    intensity: Number(rangeIntensity.value),
-    advectGain: Number(rangeAdvect.value),
-    trailDecay: Number(rangeDecay.value),
+  // Populate presets dropdown
+  for (const preset of PATCH_PRESETS) {
+    const opt = document.createElement('option');
+    opt.value = preset.id;
+    opt.textContent = `Preset: ${preset.label}`;
+    selectPreset.appendChild(opt);
+  }
+  selectPreset.value = 'full-studio';
+
+  // Restore patch from URL hash if present, else load Full 3-Model Studio preset
+  const hashGraph = decodeGraphFromHash(window.location.hash);
+  let graph: PatchGraph = hashGraph ?? PATCH_PRESETS[3].create();
+  if (hashGraph) {
+    showToast(`Loaded shared patch "${hashGraph.name}"`);
+  }
+
+  let selectedNodeId: string | null = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
+  let peekNodeId: string | null = null;
+  let patcherVisible = true;
+  let plan: CompiledPatchPlan = compilePatchGraph(graph, null);
+
+  const modelState: InspectorModelState = {
+    sourceKind: 'synth',
+    paused: false,
+    depthStatus: 'Idle — synthetic depth + 3-level WGSL flow active',
+    depthReady: false,
+    depthLoading: false,
+    maskStatus: 'Idle — portrait matte (MODNet 256px)',
+    maskReady: false,
+    maskLoading: false,
+    poseStatus: 'Idle — 17 COCO keypoints (MoveNet 192px)',
+    poseReady: false,
+    poseLoading: false,
   };
 
-  const setActiveSourceBtn = (active: HTMLButtonElement): void => {
-    for (const b of [btnSynth, btnWebcam, btnFile]) {
-      b.classList.toggle('active', b === active);
-    }
-  };
-
-  const setViewMode = (mode: ViewMode): void => {
-    config.viewMode = mode;
-    for (const btn of viewButtons.querySelectorAll<HTMLButtonElement>('button[data-view]')) {
-      btn.classList.toggle('active', btn.dataset.view === mode);
-    }
+  const getPeekView = (): ViewMode | null => {
+    if (!peekNodeId) return null;
+    const node = graph.nodes.find((n) => n.id === peekNodeId);
+    if (!node) return null;
+    return NODE_CATALOG[node.kind].peekView ?? null;
   };
 
   const updateLiveDot = (): void => {
@@ -176,138 +206,309 @@ async function boot(): Promise<void> {
     statusDot.classList.toggle('live', anyLive);
   };
 
-  const setDepthButtonsDisabled = (disabled: boolean): void => {
-    btnLoadModel.disabled = disabled;
-    btnLocalOnnx.disabled = disabled;
-  };
-
   const getCachedDepthBytes = (): Uint8Array | null =>
     workerClient.getCachedModelBytes() ?? depthEngine.getCachedModelBytes();
 
+  const syncUi = (fit = false): void => {
+    const peekView = getPeekView();
+    plan = compilePatchGraph(graph, peekView);
+    peekPill.hidden = !peekView;
+    if (peekView) {
+      peekPill.textContent = `PEEK: ${peekView.toUpperCase()}`;
+    }
+
+    patchCanvas.render(graph, plan, selectedNodeId, peekNodeId);
+    if (fit) {
+      patchCanvas.fitView(graph);
+    }
+
+    const selectedNode = selectedNodeId ? graph.nodes.find((n) => n.id === selectedNodeId) ?? null : null;
+    inspector.render(selectedNode, modelState, Boolean(selectedNode && peekNodeId === selectedNode.id));
+  };
+
+  const syncSourceMode = async (kind: SourceKind): Promise<void> => {
+    try {
+      if (kind === 'synth') {
+        source.useSynth();
+      } else if (kind === 'webcam') {
+        await source.useWebcam();
+      }
+      modelState.sourceKind = source.kind;
+      modelState.paused = source.paused;
+      btnQuickWebcam.classList.toggle('active', source.kind === 'webcam');
+      btnQuickWebcam.textContent = source.kind === 'webcam' ? 'Webcam ON' : 'Webcam';
+
+      const srcNode = graph.nodes.find((n) => n.kind === 'videoSource');
+      if (srcNode) {
+        graph = updateNodeParams(graph, srcNode.id, { sourceKind: source.kind });
+      }
+      inspector.updateStatus(modelState);
+      syncUi();
+    } catch (err) {
+      showError(`Source error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const loadDepthFromUrl = async (url: string): Promise<void> => {
-    setDepthButtonsDisabled(true);
+    modelState.depthLoading = true;
+    inspector.updateStatus(modelState);
     try {
       const onStatus = (msg: string) => {
-        modelStatus.textContent = msg;
+        modelState.depthStatus = msg;
+        inspector.updateStatus(modelState);
       };
-      if (config.ioMode === 'worker-isolated') {
+      if (plan.config.ioMode === 'worker-isolated') {
         await workerClient.loadFromUrl(url, onStatus);
       } else {
         await depthEngine.loadFromUrl(url, onStatus);
       }
+      modelState.depthReady = true;
       pipeline.resetStats();
-      pillDepth.classList.add('live');
       updateLiveDot();
+      showToast('Depth Anything V2 loaded');
     } catch (err) {
-      modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+      modelState.depthStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
-      setDepthButtonsDisabled(false);
+      modelState.depthLoading = false;
+      inspector.updateStatus(modelState);
     }
   };
 
   const loadDepthFromBytes = async (bytes: Uint8Array, label?: string): Promise<void> => {
-    setDepthButtonsDisabled(true);
+    modelState.depthLoading = true;
+    if (label) modelState.depthStatus = `Loading ${label}...`;
+    inspector.updateStatus(modelState);
     try {
-      if (label) modelStatus.textContent = `Loading ${label}...`;
       const onStatus = (msg: string) => {
-        modelStatus.textContent = msg;
+        modelState.depthStatus = msg;
+        inspector.updateStatus(modelState);
       };
-      if (config.ioMode === 'worker-isolated') {
+      if (plan.config.ioMode === 'worker-isolated') {
         await workerClient.loadFromBytes(bytes, onStatus);
       } else {
         await depthEngine.loadFromBytes(bytes, onStatus);
       }
+      modelState.depthReady = true;
       pipeline.resetStats();
-      pillDepth.classList.add('live');
       updateLiveDot();
     } catch (err) {
-      modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+      modelState.depthStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
-      setDepthButtonsDisabled(false);
+      modelState.depthLoading = false;
+      inspector.updateStatus(modelState);
     }
   };
 
-  btnLoadMask.addEventListener('click', async () => {
-    btnLoadMask.disabled = true;
+  const loadMask = async (): Promise<void> => {
+    modelState.maskLoading = true;
+    inspector.updateStatus(modelState);
     try {
       await maskClient.loadFromUrl(MODNET_URL, (msg) => {
-        maskStatus.textContent = msg;
+        modelState.maskStatus = msg;
+        inspector.updateStatus(modelState);
       });
-      pillMask.classList.add('live');
-      updateLiveDot();
+      modelState.maskReady = true;
       pipeline.resetStats();
-      if (config.viewMode === 'depth' || config.viewMode === 'source') {
-        setViewMode('trails');
-      }
+      updateLiveDot();
+      showToast('MODNet MaskField loaded');
     } catch (err) {
-      maskStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+      modelState.maskStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
-      btnLoadMask.disabled = false;
+      modelState.maskLoading = false;
+      inspector.updateStatus(modelState);
     }
-  });
+  };
 
-  btnLoadPose.addEventListener('click', async () => {
-    btnLoadPose.disabled = true;
+  const loadPose = async (): Promise<void> => {
+    modelState.poseLoading = true;
+    inspector.updateStatus(modelState);
     try {
       await poseClient.loadFromUrl(MOVENET_URL, (msg) => {
-        poseStatus.textContent = msg;
+        modelState.poseStatus = msg;
+        inspector.updateStatus(modelState);
       });
-      pillPose.classList.add('live');
-      updateLiveDot();
+      modelState.poseReady = true;
       pipeline.resetStats();
-      setViewMode('posefield');
+      updateLiveDot();
+      showToast('MoveNet Pose PointBuffer loaded');
     } catch (err) {
-      poseStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+      modelState.poseStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
-      btnLoadPose.disabled = false;
+      modelState.poseLoading = false;
+      inspector.updateStatus(modelState);
     }
+  };
+
+  const patchCanvas = new PatchCanvas(patchLayer, {
+    onSelectNode: (nodeId) => {
+      selectedNodeId = nodeId;
+      syncUi();
+    },
+    onMoveNode: (nodeId, x, y) => {
+      graph = moveNode(graph, nodeId, x, y);
+    },
+    onConnect: (fromNode, fromPort, toNode, toPort) => {
+      graph = connectPorts(graph, fromNode, fromPort, toNode, toPort);
+      syncUi();
+    },
+    onDisconnect: (edgeId) => {
+      graph = disconnectEdge(graph, edgeId);
+      syncUi();
+    },
+    onAddNode: (kind: NodeKind, x: number, y: number) => {
+      const added = addNode(graph, kind, x, y);
+      graph = added.graph;
+      selectedNodeId = added.node.id;
+      syncUi();
+    },
+    onRemoveNode: (nodeId) => {
+      graph = removeNode(graph, nodeId);
+      if (selectedNodeId === nodeId) selectedNodeId = null;
+      if (peekNodeId === nodeId) peekNodeId = null;
+      syncUi();
+    },
+    onPeekNode: (nodeId) => {
+      peekNodeId = peekNodeId === nodeId ? null : nodeId;
+      syncUi();
+    },
   });
 
-  btnSynth.addEventListener('click', () => {
-    source.useSynth();
-    setActiveSourceBtn(btnSynth);
+  const inspector = new NodeInspector(inspectorRoot, {
+    onUpdateParams: (nodeId, patch) => {
+      const prevIoMode = plan.config.ioMode;
+      graph = updateNodeParams(graph, nodeId, patch);
+      const nextPlan = compilePatchGraph(graph, getPeekView());
+      plan = nextPlan;
+      patchCanvas.render(graph, plan, selectedNodeId, peekNodeId);
+
+      // Hot-swap cached Depth model bytes if IO path changed
+      if (patch.ioMode && patch.ioMode !== prevIoMode) {
+        pipeline.resetStats();
+        const nextMode = patch.ioMode as IoMode;
+        const cached = getCachedDepthBytes();
+        if (cached) {
+          if (nextMode === 'worker-isolated' && !workerClient.isReady) {
+            void loadDepthFromBytes(cached, 'cached model into Worker');
+          } else if (nextMode !== 'worker-isolated' && !depthEngine.isReady) {
+            void loadDepthFromBytes(cached, 'cached model into Main GPU');
+          }
+        }
+      }
+      if (patch.modelSize) {
+        pipeline.resetStats();
+      }
+    },
+    onSelectSource: (kind) => {
+      void syncSourceMode(kind);
+    },
+    onPickVideoFile: () => inputVideo.click(),
+    onTogglePause: () => {
+      modelState.paused = source.togglePause();
+      inspector.updateStatus(modelState);
+    },
+    onLoadDepthUrl: (url) => {
+      void loadDepthFromUrl(url);
+    },
+    onPickLocalDepthOnnx: () => inputOnnx.click(),
+    onLoadMask: () => {
+      void loadMask();
+    },
+    onLoadPose: () => {
+      void loadPose();
+    },
+    onTogglePeek: (nodeId) => {
+      peekNodeId = peekNodeId === nodeId ? null : nodeId;
+      syncUi();
+    },
   });
 
-  btnWebcam.addEventListener('click', async () => {
+  // Initial render & center graph nicely
+  syncUi(true);
+
+  const togglePatcher = (): void => {
+    patcherVisible = !patcherVisible;
+    patchCanvas.setVisible(patcherVisible);
+    patchLayer.classList.toggle('hidden', !patcherVisible);
+    appEl.classList.toggle('stage-only', !patcherVisible);
+    btnTogglePatcher.classList.toggle('active', patcherVisible);
+  };
+
+  btnTogglePatcher.addEventListener('click', togglePatcher);
+
+  btnQuickWebcam.addEventListener('click', () => {
+    void syncSourceMode(source.kind === 'webcam' ? 'synth' : 'webcam');
+  });
+
+  selectPreset.addEventListener('change', () => {
+    const preset = getPresetById(selectPreset.value);
+    if (!preset) return;
+    graph = preset.create();
+    peekNodeId = null;
+    selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
+    syncUi(true);
+    showToast(`Switched to "${preset.label}"`);
+  });
+
+  btnShareUrl.addEventListener('click', async () => {
+    const hash = encodeGraphToHash(graph);
+    window.history.replaceState(null, '', hash);
+    const fullUrl = window.location.href;
     try {
-      await source.useWebcam();
-      setActiveSourceBtn(btnWebcam);
-    } catch (err) {
-      showError(`Webcam unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      await navigator.clipboard.writeText(fullUrl);
+      showToast('Shareable patch URL copied!');
+    } catch {
+      showToast('Updated URL hash — copy from address bar');
     }
   });
 
-  btnFile.addEventListener('click', () => inputVideo.click());
+  btnExportJson.addEventListener('click', () => {
+    const json = serializeGraph(graph);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kinoform-${graph.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported patch JSON');
+  });
+
+  btnImportJson.addEventListener('click', () => inputPatchJson.click());
+  inputPatchJson.addEventListener('change', async () => {
+    const file = inputPatchJson.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      graph = deserializeGraph(text);
+      peekNodeId = null;
+      selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
+      syncUi(true);
+      showToast(`Imported "${graph.name}"`);
+    } catch (err) {
+      showError(`Invalid patch JSON: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      inputPatchJson.value = '';
+    }
+  });
+
+  btnToggleSidebar.addEventListener('click', () => sidebar.classList.toggle('collapsed'));
+
   inputVideo.addEventListener('change', async () => {
     const file = inputVideo.files?.[0];
     if (!file) return;
     try {
       await source.useFile(file);
-      setActiveSourceBtn(btnFile);
+      modelState.sourceKind = 'file';
+      modelState.paused = false;
+      btnQuickWebcam.classList.remove('active');
+      btnQuickWebcam.textContent = 'Webcam';
+      inspector.updateStatus(modelState);
+      showToast(`Loaded video: ${file.name}`);
     } catch (err) {
       showError(`Could not load video: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
-  window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('drop', async (e) => {
-    e.preventDefault();
-    const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
-    if (file.name.toLowerCase().endsWith('.onnx')) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      await loadDepthFromBytes(bytes, file.name);
-    } else if (file.type.startsWith('video/')) {
-      await source.useFile(file);
-      setActiveSourceBtn(btnFile);
-    }
-  });
-
-  btnLoadModel.addEventListener('click', async () => {
-    await loadDepthFromUrl(selectModelUrl.value);
-  });
-
-  btnLocalOnnx.addEventListener('click', () => inputOnnx.click());
   inputOnnx.addEventListener('change', async () => {
     const file = inputOnnx.files?.[0];
     if (!file) return;
@@ -315,53 +516,29 @@ async function boot(): Promise<void> {
     await loadDepthFromBytes(bytes, file.name);
   });
 
-  selectIoMode.addEventListener('change', async () => {
-    const nextMode = selectIoMode.value as IoMode;
-    config.ioMode = nextMode;
-    pipeline.resetStats();
-
-    const cached = getCachedDepthBytes();
-    if (!cached) return;
-    if (nextMode === 'worker-isolated' && !workerClient.isReady) {
-      await loadDepthFromBytes(cached, 'cached model into Worker');
-    } else if (nextMode !== 'worker-isolated' && !depthEngine.isReady) {
-      await loadDepthFromBytes(cached, 'cached model into Main GPU');
-    }
-  });
-
-  selectModelSize.addEventListener('change', () => {
-    config.modelSize = Number(selectModelSize.value) as DepthModelSize;
-    pipeline.resetStats();
-  });
-
-  rangeCadence.addEventListener('input', () => {
-    config.cadence = Number(rangeCadence.value);
-    valCadence.textContent = config.cadence === 1 ? 'Every frame' : `Every ${config.cadence} frames`;
-  });
-
-  checkWarp.addEventListener('change', () => {
-    config.warpEnabled = checkWarp.checked;
-  });
-
-  rangeIntensity.addEventListener('input', () => {
-    config.intensity = Number(rangeIntensity.value);
-    valIntensity.textContent = config.intensity.toFixed(2);
-  });
-
-  rangeAdvect.addEventListener('input', () => {
-    config.advectGain = Number(rangeAdvect.value);
-    valAdvect.textContent = config.advectGain.toFixed(2);
-  });
-
-  rangeDecay.addEventListener('input', () => {
-    config.trailDecay = Number(rangeDecay.value);
-    valDecay.textContent = config.trailDecay.toFixed(2);
-  });
-
-  viewButtons.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-view]');
-    if (btn?.dataset.view) {
-      setViewMode(btn.dataset.view as ViewMode);
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    const name = file.name.toLowerCase();
+    if (name.endsWith('.onnx')) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await loadDepthFromBytes(bytes, file.name);
+    } else if (name.endsWith('.json')) {
+      try {
+        graph = deserializeGraph(await file.text());
+        peekNodeId = null;
+        syncUi(true);
+        showToast(`Loaded patch "${graph.name}"`);
+      } catch (err) {
+        showError(`Invalid patch JSON: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else if (file.type.startsWith('video/')) {
+      await source.useFile(file);
+      modelState.sourceKind = 'file';
+      inspector.updateStatus(modelState);
+      showToast(`Loaded video: ${file.name}`);
     }
   });
 
@@ -372,22 +549,21 @@ async function boot(): Promise<void> {
     btnBench.textContent = 'Recording 5s...';
     benchSummary.textContent = 'Capturing 5.0s frame pacing...';
     benchmark.start(5000, {
+      patch: graph.name,
       source: source.kind,
-      ioMode: config.ioMode,
-      modelSize: config.modelSize,
-      cadence: config.cadence,
-      warpEnabled: config.warpEnabled,
-      viewMode: config.viewMode,
-      maskActive: maskClient.isReady,
-      poseActive: poseClient.isReady,
+      ioMode: plan.config.ioMode,
+      modelSize: plan.config.modelSize,
+      cadence: plan.config.cadence,
+      warpEnabled: plan.useDepthWarp,
+      viewMode: plan.config.viewMode,
+      maskActive: plan.useMask && maskClient.isReady,
+      poseActive: plan.usePose && poseClient.isReady,
     });
   });
 
   btnExportBench.addEventListener('click', () => {
     if (lastReport) downloadBenchmarkJson(lastReport);
   });
-
-  toggleHudBtn.addEventListener('click', () => hud.classList.toggle('collapsed'));
 
   const keyViewMap: Record<string, ViewMode> = {
     '1': 'refract',
@@ -404,19 +580,97 @@ async function boot(): Promise<void> {
 
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-    if (e.key === 'h' || e.key === 'H') {
-      hud.classList.toggle('collapsed');
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      togglePatcher();
+    } else if (e.key === 'h' || e.key === 'H') {
+      sidebar.classList.toggle('collapsed');
     } else if (e.key === ' ') {
       e.preventDefault();
-      source.togglePause();
+      modelState.paused = source.togglePause();
+      inspector.updateStatus(modelState);
+    } else if (e.key === 'Escape' && peekNodeId) {
+      peekNodeId = null;
+      syncUi();
     } else if (keyViewMap[e.key]) {
-      setViewMode(keyViewMap[e.key]);
+      peekNodeId = null;
+      const outNode = graph.nodes.find((n) => n.kind === 'outputStage');
+      if (outNode) {
+        graph = updateNodeParams(graph, outNode.id, { viewMode: keyViewMap[e.key] });
+        syncUi();
+      }
     }
   });
 
   let lastHudUpdate = 0;
   let maxReadbacksWindow = 0;
   let lastForcedNotified: DepthModelSize | null = null;
+
+  const buildNodeBadges = (snap: TelemetrySnapshot): Record<string, NodeRuntimeBadge> => {
+    const badges: Record<string, NodeRuntimeBadge> = {};
+    for (const node of graph.nodes) {
+      switch (node.kind) {
+        case 'videoSource':
+          badges[node.id] = {
+            text: source.paused ? 'PAUSED' : `${source.kind.toUpperCase()}`,
+            state: source.paused ? 'idle' : 'fast',
+          };
+          break;
+        case 'opticalFlow':
+          badges[node.id] = {
+            text: plan.useFlow ? 'FAST 120Hz' : 'UNWIRED',
+            state: plan.useFlow ? 'fast' : 'idle',
+          };
+          break;
+        case 'depthModel': {
+          const isNaive = node.params.ioMode === 'naive-cpu';
+          if (isNaive && snap.modelReady) {
+            badges[node.id] = {
+              text: snap.slowLaneMs !== null ? `READBACK ${snap.slowLaneMs.toFixed(0)}ms` : 'CPU READBACK',
+              state: 'warn',
+            };
+          } else if (snap.modelReady) {
+            badges[node.id] = {
+              text: snap.slowLaneMs !== null ? `LIVE ${snap.slowLaneMs.toFixed(0)}ms` : 'LIVE',
+              state: 'live',
+            };
+          } else {
+            badges[node.id] = { text: modelState.depthLoading ? 'LOADING' : 'IDLE', state: 'idle' };
+          }
+          break;
+        }
+        case 'maskModel':
+          badges[node.id] = snap.maskReady
+            ? { text: snap.maskMs !== null ? `LIVE ${snap.maskMs.toFixed(0)}ms` : 'LIVE', state: 'live' }
+            : { text: modelState.maskLoading ? 'LOADING' : 'IDLE', state: 'idle' };
+          break;
+        case 'poseModel':
+          badges[node.id] = snap.poseReady
+            ? {
+                text:
+                  snap.poseMs !== null
+                    ? `${snap.activeKeypoints}kp · ${snap.poseMs.toFixed(0)}ms`
+                    : 'LIVE',
+                state: 'live',
+              }
+            : { text: modelState.poseLoading ? 'LOADING' : 'IDLE', state: 'idle' };
+          break;
+        case 'feedbackTrail':
+          badges[node.id] = {
+            text: plan.useFeedback ? 'FAST 120Hz' : 'UNWIRED',
+            state: plan.useFeedback ? 'fast' : 'idle',
+          };
+          break;
+        case 'outputStage':
+          badges[node.id] = {
+            text: `${snap.fps.toFixed(0)} fps`,
+            state: snap.droppedFrames > 0 ? 'warn' : 'fast',
+          };
+          break;
+      }
+    }
+    return badges;
+  };
 
   const updateHud = (snap: TelemetrySnapshot, now: number): void => {
     maxReadbacksWindow = Math.max(maxReadbacksWindow, snap.readbacksPerFrame);
@@ -444,12 +698,15 @@ async function boot(): Promise<void> {
 
     if (snap.effectiveModelSize && snap.effectiveModelSize !== lastForcedNotified) {
       lastForcedNotified = snap.effectiveModelSize;
-      selectModelSize.value = String(snap.effectiveModelSize);
-      config.modelSize = snap.effectiveModelSize;
-      modelStatus.textContent = `Fixed-shape ONNX export detected — locked to ${snap.effectiveModelSize}px`;
+      const depthNode = graph.nodes.find((n) => n.kind === 'depthModel');
+      if (depthNode) {
+        graph = updateNodeParams(graph, depthNode.id, { modelSize: snap.effectiveModelSize });
+      }
+      modelState.depthStatus = `Fixed-shape ONNX export — locked to ${snap.effectiveModelSize}px`;
+      syncUi();
     }
 
-    if (now - lastHudUpdate < 120) return;
+    if (now - lastHudUpdate < 125) return;
     lastHudUpdate = now;
 
     mFps.textContent = snap.fps.toFixed(1);
@@ -464,10 +721,23 @@ async function boot(): Promise<void> {
     mDrops.textContent = String(snap.droppedFrames);
     mDrops.classList.toggle('warn', snap.droppedFrames > 0);
     maxReadbacksWindow = 0;
+
+    if (patcherVisible) {
+      patchCanvas.updateBadges(buildNodeBadges(snap));
+    }
   };
 
   const loop = (now: number): void => {
-    const snap = pipeline.step(now, config, stage);
+    const snap = pipeline.step(now, plan.config, stage, {
+      useFlow: plan.useFlow,
+      useDepth: plan.useDepth,
+      useDepthWarp: plan.useDepthWarp,
+      useMask: plan.useMask,
+      useMaskWarp: plan.useMaskWarp,
+      usePose: plan.usePose,
+      useFeedback: plan.useFeedback,
+      depthFromSynth: plan.depthFromSynth,
+    });
     updateHud(snap, now);
     requestAnimationFrame(loop);
   };
