@@ -637,8 +637,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
         // Render up to 8 detected boxes with crisp 1.5px corner L-brackets & top-edge confidence bars
         for (var i: u32 = 0u; i < 8u; i = i + 1u) {
           let rect = boxes[i * 2u];
-          let meta = boxes[i * 2u + 1u];
-          let score = clamp(meta.x, 0.0, 1.0);
+          let boxInfo = boxes[i * 2u + 1u];
+          let score = clamp(boxInfo.x, 0.0, 1.0);
           let boxW = rect.z - rect.x;
           let boxH = rect.w - rect.y;
 

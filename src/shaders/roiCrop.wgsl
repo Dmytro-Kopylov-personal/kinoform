@@ -27,10 +27,10 @@ fn cropRoi(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dstUv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / dstSize;
 
   let rect = boxes[0];
-  let meta = boxes[1];
+  let boxInfo = boxes[1];
   let hasValidPrimary =
     params.hasBoxes > 0.5 &&
-    meta.x > 0.05 &&
+    boxInfo.x > 0.05 &&
     rect.z > rect.x + 0.01 &&
     rect.w > rect.y + 0.01;
 

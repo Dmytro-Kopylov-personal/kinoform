@@ -165,6 +165,16 @@ async function boot(): Promise<void> {
     return;
   }
 
+  let firstGpuErrorShown = false;
+  gpu.device.addEventListener('uncapturederror', (ev) => {
+    const msg = ev.error.message;
+    console.error('[Kinoform] WebGPU uncaptured error:', msg);
+    if (!firstGpuErrorShown) {
+      firstGpuErrorShown = true;
+      showError(`WebGPU error: ${msg}`);
+    }
+  });
+
   const depthEngine = new DepthEngine();
   const workerClient = new DepthWorkerClient();
   const maskClient = new MaskWorkerClient();
@@ -226,10 +236,6 @@ async function boot(): Promise<void> {
   let storyCh4View: 'refract' | 'contours' | 'trails' = 'refract';
   let storyIntensity = 0.72;
   let storyClassFilter = -1;
-
-  gpu.device.addEventListener('uncapturederror', (ev) => {
-    showError(`WebGPU error: ${ev.error.message}`);
-  });
 
   const resizeStageCanvas = (): void => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
