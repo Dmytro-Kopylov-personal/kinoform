@@ -2264,3 +2264,15 @@ input[type='range'] {
   color: rgba(139, 155, 180, 0.65);
   text-align: center;
 }
+
+
+/* Hide Workbench cockpit chrome while reading Story or Reference */
+#app.workspace-story .workbench-only,
+#app.workspace-pipeline .workbench-only {
+  display: none !important;
+}
+
+#app.workspace-story #topbar,
+#app.workspace-pipeline #topbar {
+  background: rgba(7, 8, 12, 0.9);
+}

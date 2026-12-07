@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kinoform — Browser Video & Edge AI Workbench</title>
+    <title>Kinoform — How Browser Video & Edge AI Hold Together</title>
   </head>
   <body>
-    <div id="app">
+    <div id="app" class="workspace-story">
       <canvas id="stage"></canvas>
 
-      <header id="topbar" aria-label="Kinoform Studio Bar">
+      <header id="topbar" aria-label="Kinoform Navigation">
         <div class="topbar-left">
           <div class="brand" title="Kinoform — Phase-Only Optical Video & Edge AI Workbench">
             <svg class="kinoform-mark" id="kinoform-mark" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
@@ -25,24 +25,25 @@
           </div>
 
           <div class="mode-switch" role="tablist" aria-label="Workspace mode">
-            <button type="button" data-workspace="pipeline" class="mode-btn">PIPELINE</button>
-            <button type="button" data-workspace="patcher" class="mode-btn active">PATCHER</button>
-            <button type="button" data-workspace="stage" class="mode-btn">STAGE</button>
+            <button type="button" data-workspace="story" class="mode-btn active">STORY</button>
+            <button type="button" data-workspace="pipeline" class="mode-btn">REFERENCE</button>
+            <button type="button" data-workspace="patcher" class="mode-btn">WORKBENCH</button>
+            <button type="button" data-workspace="stage" class="mode-btn workbench-only">STAGE</button>
           </div>
         </div>
 
-        <nav class="topbar-center lab-pills" id="lab-pills" aria-label="Interactive Labs"></nav>
+        <nav class="topbar-center lab-pills workbench-only" id="lab-pills" aria-label="Interactive Labs"></nav>
 
         <div class="topbar-right">
-          <select id="select-preset" aria-label="Patch preset"></select>
-          <button id="btn-quick-webcam" title="Toggle Webcam / Synth">Webcam</button>
-          <button id="btn-share-url" title="Copy shareable patch URL">Share URL</button>
-          <button id="btn-export-json" title="Download patch JSON">JSON</button>
-          <button id="btn-import-json" title="Import patch JSON">Import</button>
+          <select id="select-preset" class="workbench-only" aria-label="Patch preset"></select>
+          <button id="btn-quick-webcam" class="workbench-only" title="Toggle Webcam / Synth">Webcam</button>
+          <button id="btn-share-url" class="workbench-only" title="Copy shareable patch URL">Share URL</button>
+          <button id="btn-export-json" class="workbench-only" title="Download patch JSON">JSON</button>
+          <button id="btn-import-json" class="workbench-only" title="Import patch JSON">Import</button>
           <input id="input-patch-json" type="file" accept=".json,application/json" hidden />
           <input id="input-video" type="file" accept="video/*" hidden />
           <input id="input-onnx" type="file" accept=".onnx" hidden />
-          <button id="btn-toggle-sidebar" class="ghost-btn" title="Toggle inspector sidebar (H)">H</button>
+          <button id="btn-toggle-sidebar" class="ghost-btn workbench-only" title="Toggle inspector sidebar (H)">H</button>
         </div>
       </header>
 
@@ -60,10 +61,11 @@
         </div>
       </div>
 
+      <section id="story-layer" aria-label="Kinoform Interactive Story"></section>
       <section id="lab0-layer" aria-label="Browser Video Pipeline Architecture Reference" hidden></section>
-      <main id="patch-layer" aria-label="Visual Node Patcher"></main>
+      <main id="patch-layer" aria-label="Visual Node Patcher" class="hidden"></main>
 
-      <aside id="studio-sidebar" aria-label="Node Inspector & Telemetry">
+      <aside id="studio-sidebar" aria-label="Node Inspector & Telemetry" hidden>
         <div id="inspector-root"></div>
 
         <section id="telemetry-panel">

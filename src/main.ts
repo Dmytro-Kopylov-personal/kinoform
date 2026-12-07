@@ -1,4 +1,5 @@
 import './ui/studio.css';
+import './story/story.css';
 import { initWebGPU } from './gpu/device';
 import { KinoformPipeline } from './gpu/pipeline';
 import { BenchmarkRecorder, downloadBenchmarkJson, type BenchmarkReport } from './gpu/benchmark';
@@ -6,7 +7,7 @@ import { DepthEngine, type DepthModelSize } from './ml/depthEngine';
 import { DepthWorkerClient } from './ml/depthWorkerClient';
 import { MaskWorkerClient } from './ml/maskWorkerClient';
 import { PoseWorkerClient } from './ml/poseWorkerClient';
-import { DetectWorkerClient } from './ml/detectWorkerClient';
+import { DetectWorkerClient, YOLOV8N_URL } from './ml/detectWorkerClient';
 import { VideoSourceManager } from './media/videoSource';
 import {
   NODE_CATALOG,
@@ -26,11 +27,22 @@ import {
 import { PATCH_PRESETS, getPresetById } from './graph/presets';
 import { compilePatchGraph, type CompiledPatchPlan } from './graph/compiler';
 import { Lab0PipelineView } from './lab0/pipelineView';
+import { StoryView, type LiveChapterId, type StoryLiveState } from './story/storyView';
 import { KINOFORM_LABS, buildWireXRay, type LabStep, type WireXRayInfo } from './labs/curriculum';
 import { PatchCanvas, type NodeRuntimeBadge } from './ui/patchCanvas';
 import { NodeInspector, type InspectorModelState } from './ui/inspector';
-import type { IoMode, SourceKind, TelemetrySnapshot, ViewMode, WorkspaceMode } from './types';
+import type {
+  GraphExecutionFlags,
+  IoMode,
+  PipelineConfig,
+  SourceKind,
+  TelemetrySnapshot,
+  ViewMode,
+  WorkspaceMode,
+} from './types';
 
+const DEFAULT_DEPTH_URL =
+  'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx';
 const MODNET_URL = 'https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx';
 const MOVENET_URL = 'https://huggingface.co/onnx-community/movenet-lightning-web/resolve/main/onnx/model.onnx';
 
@@ -66,7 +78,6 @@ class Sparkline {
     const { ctx, w, h } = this;
     ctx.clearRect(0, 0, w, h);
 
-    // 16.67ms (60fps) & 8.33ms (120fps) guide lines
     const y60 = h - (16.67 / 40) * h;
     ctx.strokeStyle = 'rgba(110, 231, 183, 0.25)';
     ctx.lineWidth = 1;
@@ -89,6 +100,7 @@ class Sparkline {
 async function boot(): Promise<void> {
   const appEl = must<HTMLElement>('#app');
   const stage = must<HTMLCanvasElement>('#stage');
+  const storyLayer = must<HTMLElement>('#story-layer');
   const lab0Layer = must<HTMLElement>('#lab0-layer');
   const patchLayer = must<HTMLElement>('#patch-layer');
   const sidebar = must<HTMLElement>('#studio-sidebar');
@@ -145,14 +157,6 @@ async function boot(): Promise<void> {
     errorBanner.hidden = false;
   };
 
-  const resizeCanvas = (): void => {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    stage.width = Math.max(1, Math.floor(window.innerWidth * dpr));
-    stage.height = Math.max(1, Math.floor(window.innerHeight * dpr));
-  };
-  resizeCanvas();
-  window.addEventListener('resize', resizeCanvas);
-
   let gpu;
   try {
     gpu = await initWebGPU(stage);
@@ -179,7 +183,6 @@ async function boot(): Promise<void> {
   const benchmark = new BenchmarkRecorder();
   let lastReport: BenchmarkReport | null = null;
 
-  // Populate presets dropdown
   for (const preset of PATCH_PRESETS) {
     const opt = document.createElement('option');
     opt.value = preset.id;
@@ -187,7 +190,6 @@ async function boot(): Promise<void> {
     selectPreset.appendChild(opt);
   }
 
-  // Build Lab 00..05 pills in topbar
   for (const lab of KINOFORM_LABS) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -200,8 +202,8 @@ async function boot(): Promise<void> {
 
   const hashGraph = decodeGraphFromHash(window.location.hash);
   let graph: PatchGraph = hashGraph ?? PATCH_PRESETS[0].create();
-  let workspace: WorkspaceMode = hashGraph ? 'patcher' : 'pipeline';
-  let activeLab: LabStep | null = hashGraph ? null : KINOFORM_LABS[0];
+  let workspace: WorkspaceMode = hashGraph ? 'patcher' : 'story';
+  let activeLab: LabStep | null = hashGraph ? null : KINOFORM_LABS[1];
   let missionDismissed = false;
 
   if (hashGraph) {
@@ -213,6 +215,25 @@ async function boot(): Promise<void> {
   let peekNodeId: string | null = null;
   let plan: CompiledPatchPlan = compilePatchGraph(graph, null);
   let latestSnap: TelemetrySnapshot | null = null;
+
+  // Story chapter state & single-canvas docking tracker
+  let activeStoryChapter: LiveChapterId = 'ch2';
+  let dockedSlotEl: HTMLElement | null = null;
+  let storyDepthSize: DepthModelSize = 252;
+  let storyDepthIoMode: IoMode = 'worker-isolated';
+  let storyWarpEnabled = true;
+  let storyCh4View: 'refract' | 'contours' | 'trails' = 'refract';
+  let storyIntensity = 0.72;
+  let storyClassFilter = -1;
+
+  // Rolling 90-frame dt buffer for honest live p99 readout in Story Chapter 2
+  const dtRing: number[] = [];
+  const computeLiveP99 = (): number => {
+    if (dtRing.length === 0) return 16.67;
+    const sorted = [...dtRing].sort((a, b) => a - b);
+    const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99));
+    return sorted[idx];
+  };
 
   const modelState: InspectorModelState = {
     sourceKind: 'synth',
@@ -231,6 +252,40 @@ async function boot(): Promise<void> {
     detectLoading: false,
     detectedBoxes: [],
   };
+
+  const resizeStageCanvas = (): void => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (workspace === 'story' && dockedSlotEl) {
+      const rect = dockedSlotEl.getBoundingClientRect();
+      if (rect.width > 16 && rect.height > 16) {
+        stage.width = Math.max(1, Math.floor(rect.width * dpr));
+        stage.height = Math.max(1, Math.floor(rect.height * dpr));
+        return;
+      }
+    }
+    stage.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+    stage.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+  };
+
+  const dockStageInto = (slotEl: HTMLElement | null): void => {
+    if (workspace === 'story' && slotEl) {
+      dockedSlotEl = slotEl;
+      stage.classList.add('docked-in-story');
+      if (stage.parentElement !== slotEl) {
+        slotEl.appendChild(stage);
+      }
+      resizeStageCanvas();
+    } else {
+      dockedSlotEl = null;
+      stage.classList.remove('docked-in-story');
+      if (stage.parentElement !== appEl) {
+        appEl.insertBefore(stage, appEl.firstChild);
+      }
+      resizeStageCanvas();
+    }
+  };
+
+  window.addEventListener('resize', resizeStageCanvas);
 
   const getPeekView = (): ViewMode | null => {
     if (!peekNodeId) return null;
@@ -279,10 +334,46 @@ async function boot(): Promise<void> {
     });
   };
 
+  const buildStoryLiveState = (): StoryLiveState => ({
+    sourceKind: modelState.sourceKind,
+    paused: modelState.paused,
+    fps: latestSnap?.fps ?? 60,
+    p99ApproxMs: computeLiveP99(),
+    fastGpuMs: latestSnap?.fastLaneGpuMs ?? null,
+    depthReady: modelState.depthReady,
+    depthLoading: modelState.depthLoading,
+    depthStatus: modelState.depthStatus,
+    depthMs: latestSnap?.slowLaneMs ?? null,
+    depthSize: storyDepthSize,
+    depthIoMode: storyDepthIoMode,
+    warpEnabled: storyWarpEnabled,
+    maskReady: modelState.maskReady,
+    maskLoading: modelState.maskLoading,
+    maskStatus: modelState.maskStatus,
+    detectReady: modelState.detectReady,
+    detectLoading: modelState.detectLoading,
+    detectStatus: modelState.detectStatus,
+    detectMs: latestSnap?.detectMs ?? null,
+    detectedBoxes: modelState.detectedBoxes,
+    ch4View: storyCh4View,
+    intensity: storyIntensity,
+    classFilter: storyClassFilter,
+  });
+
+  const syncStoryState = (): void => {
+    if (workspace === 'story') {
+      storyView.updateLiveState(buildStoryLiveState());
+    }
+  };
+
   const syncWorkspaceDom = (): void => {
+    const isStory = workspace === 'story';
     const isPipeline = workspace === 'pipeline';
     const isPatcher = workspace === 'patcher';
     const isStage = workspace === 'stage';
+
+    storyLayer.hidden = !isStory;
+    storyView.setVisible(isStory);
 
     lab0Layer.hidden = !isPipeline;
     lab0View.setVisible(isPipeline);
@@ -290,8 +381,9 @@ async function boot(): Promise<void> {
     patchLayer.classList.toggle('hidden', !isPatcher);
     patchCanvas.setVisible(isPatcher);
 
-    sidebar.hidden = isPipeline || isStage;
+    sidebar.hidden = !isPatcher;
     appEl.classList.toggle('stage-only', isStage);
+    appEl.classList.toggle('workspace-story', isStory);
     appEl.classList.toggle('workspace-pipeline', isPipeline);
     appEl.classList.toggle('workspace-stage', isStage);
 
@@ -311,6 +403,14 @@ async function boot(): Promise<void> {
     }
     for (const btn of labPillsNav.querySelectorAll<HTMLButtonElement>('[data-lab-id]')) {
       btn.classList.toggle('active', activeLab !== null && btn.dataset.labId === activeLab.id);
+    }
+
+    if (isStory) {
+      const slot = dockedSlotEl ?? storyView.getSlotElement(activeStoryChapter);
+      dockStageInto(slot);
+      syncStoryState();
+    } else {
+      dockStageInto(null);
     }
   };
 
@@ -368,13 +468,6 @@ async function boot(): Promise<void> {
     syncUi(true);
   };
 
-  const lab0View = new Lab0PipelineView(lab0Layer, {
-    adapter: gpu.adapter,
-    onLaunchPatcher: (labId) => {
-      enterLab(labId ?? 'lab1');
-    },
-  });
-
   const syncSourceMode = async (kind: SourceKind): Promise<void> => {
     try {
       if (kind === 'synth') {
@@ -392,21 +485,27 @@ async function boot(): Promise<void> {
         graph = updateNodeParams(graph, srcNode.id, { sourceKind: source.kind });
       }
       inspector.updateStatus(modelState);
+      syncStoryState();
       syncUi();
     } catch (err) {
       showError(`Source error: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
+  const getActiveDepthIoMode = (): IoMode =>
+    workspace === 'story' ? storyDepthIoMode : plan.config.ioMode;
+
   const loadDepthFromUrl = async (url: string): Promise<void> => {
     modelState.depthLoading = true;
     inspector.updateStatus(modelState);
+    syncStoryState();
     try {
       const onStatus = (msg: string) => {
         modelState.depthStatus = msg;
         inspector.updateStatus(modelState);
+        syncStoryState();
       };
-      if (plan.config.ioMode === 'worker-isolated') {
+      if (getActiveDepthIoMode() === 'worker-isolated') {
         await workerClient.loadFromUrl(url, onStatus);
       } else {
         await depthEngine.loadFromUrl(url, onStatus);
@@ -420,6 +519,7 @@ async function boot(): Promise<void> {
     } finally {
       modelState.depthLoading = false;
       inspector.updateStatus(modelState);
+      syncStoryState();
     }
   };
 
@@ -427,12 +527,14 @@ async function boot(): Promise<void> {
     modelState.depthLoading = true;
     if (label) modelState.depthStatus = `Loading ${label}...`;
     inspector.updateStatus(modelState);
+    syncStoryState();
     try {
       const onStatus = (msg: string) => {
         modelState.depthStatus = msg;
         inspector.updateStatus(modelState);
+        syncStoryState();
       };
-      if (plan.config.ioMode === 'worker-isolated') {
+      if (getActiveDepthIoMode() === 'worker-isolated') {
         await workerClient.loadFromBytes(bytes, onStatus);
       } else {
         await depthEngine.loadFromBytes(bytes, onStatus);
@@ -445,16 +547,29 @@ async function boot(): Promise<void> {
     } finally {
       modelState.depthLoading = false;
       inspector.updateStatus(modelState);
+      syncStoryState();
+    }
+  };
+
+  const hotSwapDepthBackendIfNeeded = (nextMode: IoMode): void => {
+    const cached = getCachedDepthBytes();
+    if (!cached) return;
+    if (nextMode === 'worker-isolated' && !workerClient.isReady) {
+      void loadDepthFromBytes(cached, 'cached model into Worker');
+    } else if (nextMode !== 'worker-isolated' && !depthEngine.isReady) {
+      void loadDepthFromBytes(cached, 'cached model into Main GPU');
     }
   };
 
   const loadMask = async (): Promise<void> => {
     modelState.maskLoading = true;
     inspector.updateStatus(modelState);
+    syncStoryState();
     try {
       await maskClient.loadFromUrl(MODNET_URL, (msg) => {
         modelState.maskStatus = msg;
         inspector.updateStatus(modelState);
+        syncStoryState();
       });
       modelState.maskReady = true;
       pipeline.resetStats();
@@ -465,6 +580,7 @@ async function boot(): Promise<void> {
     } finally {
       modelState.maskLoading = false;
       inspector.updateStatus(modelState);
+      syncStoryState();
     }
   };
 
@@ -491,10 +607,12 @@ async function boot(): Promise<void> {
   const loadDetectUrl = async (url: string): Promise<void> => {
     modelState.detectLoading = true;
     inspector.updateStatus(modelState);
+    syncStoryState();
     try {
       await detectClient.loadFromUrl(url, (msg) => {
         modelState.detectStatus = msg;
         inspector.updateStatus(modelState);
+        syncStoryState();
       });
       modelState.detectReady = true;
       pipeline.resetStats();
@@ -505,8 +623,85 @@ async function boot(): Promise<void> {
     } finally {
       modelState.detectLoading = false;
       inspector.updateStatus(modelState);
+      syncStoryState();
     }
   };
+
+  const storyView = new StoryView(storyLayer, gpu.adapter, {
+    onActiveStageSlot: (chapter, slotEl) => {
+      activeStoryChapter = chapter;
+      if (workspace === 'story') {
+        dockStageInto(slotEl);
+      }
+    },
+    onSelectSource: (kind) => {
+      void syncSourceMode(kind);
+    },
+    onTogglePause: () => {
+      modelState.paused = source.togglePause();
+      inspector.updateStatus(modelState);
+      syncStoryState();
+    },
+    onLoadDepth: () => {
+      void loadDepthFromUrl(DEFAULT_DEPTH_URL);
+    },
+    onSetDepthSize: (size) => {
+      storyDepthSize = size;
+      pipeline.resetStats();
+      syncStoryState();
+    },
+    onSetDepthIoMode: (mode) => {
+      storyDepthIoMode = mode;
+      pipeline.resetStats();
+      hotSwapDepthBackendIfNeeded(mode);
+      syncStoryState();
+    },
+    onSetWarpEnabled: (enabled) => {
+      storyWarpEnabled = enabled;
+      syncStoryState();
+    },
+    onLoadMask: () => {
+      void loadMask();
+    },
+    onSetCh4View: (view) => {
+      storyCh4View = view;
+      syncStoryState();
+    },
+    onSetIntensity: (val) => {
+      storyIntensity = val;
+    },
+    onLoadDetect: () => {
+      void loadDetectUrl(YOLOV8N_URL);
+    },
+    onSetClassFilter: (classId) => {
+      storyClassFilter = classId;
+      syncStoryState();
+    },
+    onOpenWorkbench: (presetId) => {
+      const preset = getPresetById(presetId ?? 'full-studio') ?? PATCH_PRESETS[0];
+      graph = preset.create();
+      selectPreset.value = preset.id;
+      workspace = 'patcher';
+      activeLab = KINOFORM_LABS[5];
+      missionDismissed = true;
+      peekNodeId = null;
+      selectedEdgeId = null;
+      selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
+      syncUi(true);
+    },
+    onOpenReference: () => {
+      workspace = 'pipeline';
+      activeLab = KINOFORM_LABS[0];
+      syncWorkspaceDom();
+    },
+  });
+
+  const lab0View = new Lab0PipelineView(lab0Layer, {
+    adapter: gpu.adapter,
+    onLaunchPatcher: (labId) => {
+      enterLab(labId ?? 'lab1');
+    },
+  });
 
   const patchCanvas = new PatchCanvas(patchLayer, {
     onSelectNode: (nodeId) => {
@@ -560,15 +755,7 @@ async function boot(): Promise<void> {
 
       if (patch.ioMode && patch.ioMode !== prevIoMode) {
         pipeline.resetStats();
-        const nextMode = patch.ioMode as IoMode;
-        const cached = getCachedDepthBytes();
-        if (cached) {
-          if (nextMode === 'worker-isolated' && !workerClient.isReady) {
-            void loadDepthFromBytes(cached, 'cached model into Worker');
-          } else if (nextMode !== 'worker-isolated' && !depthEngine.isReady) {
-            void loadDepthFromBytes(cached, 'cached model into Main GPU');
-          }
-        }
+        hotSwapDepthBackendIfNeeded(patch.ioMode as IoMode);
       }
       if (patch.modelSize) {
         pipeline.resetStats();
@@ -606,14 +793,13 @@ async function boot(): Promise<void> {
     },
   });
 
-  // Topbar workspace & lab navigation
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-workspace]')) {
     btn.addEventListener('click', () => {
       const next = btn.dataset.workspace as WorkspaceMode;
       workspace = next;
       if (next === 'pipeline') {
         activeLab = KINOFORM_LABS[0];
-      } else if (activeLab?.id === 'lab0') {
+      } else if (next === 'patcher' && (!activeLab || activeLab.id === 'lab0')) {
         activeLab = KINOFORM_LABS[1];
       }
       syncUi(next === 'patcher');
@@ -708,6 +894,7 @@ async function boot(): Promise<void> {
       btnQuickWebcam.classList.remove('active');
       btnQuickWebcam.textContent = 'Webcam';
       inspector.updateStatus(modelState);
+      syncStoryState();
       showToast(`Loaded video: ${file.name}`);
     } catch (err) {
       showError(`Could not load video: ${err instanceof Error ? err.message : String(err)}`);
@@ -745,6 +932,7 @@ async function boot(): Promise<void> {
       await source.useFile(file);
       modelState.sourceKind = 'file';
       inspector.updateStatus(modelState);
+      syncStoryState();
       showToast(`Loaded video: ${file.name}`);
     }
   });
@@ -788,13 +976,13 @@ async function boot(): Promise<void> {
 
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-    if (e.key === 'Tab') {
+    if (e.key === 'Tab' && (workspace === 'patcher' || workspace === 'stage')) {
       e.preventDefault();
       workspace = workspace === 'stage' ? 'patcher' : 'stage';
       syncUi(workspace === 'patcher');
-    } else if (e.key === 'h' || e.key === 'H') {
+    } else if ((e.key === 'h' || e.key === 'H') && workspace === 'patcher') {
       sidebar.classList.toggle('collapsed');
-    } else if (e.key === ' ') {
+    } else if (e.key === ' ' && workspace !== 'story' && workspace !== 'pipeline') {
       e.preventDefault();
       modelState.paused = source.togglePause();
       inspector.updateStatus(modelState);
@@ -802,7 +990,7 @@ async function boot(): Promise<void> {
       peekNodeId = null;
       selectedEdgeId = null;
       syncUi();
-    } else if (keyViewMap[e.key] && workspace !== 'pipeline') {
+    } else if (keyViewMap[e.key] && (workspace === 'patcher' || workspace === 'stage')) {
       peekNodeId = null;
       const outNode = graph.nodes.find((n) => n.kind === 'outputStage');
       if (outNode) {
@@ -812,7 +1000,6 @@ async function boot(): Promise<void> {
     }
   });
 
-  // Initial sync
   syncUi(true);
 
   let lastHudUpdate = 0;
@@ -902,10 +1089,56 @@ async function boot(): Promise<void> {
     return badges;
   };
 
+  const getStoryStepArgs = (): { config: PipelineConfig; flags: GraphExecutionFlags } => {
+    const viewMode: ViewMode =
+      activeStoryChapter === 'ch2'
+        ? 'depth'
+        : activeStoryChapter === 'ch3'
+          ? 'split'
+          : activeStoryChapter === 'ch4'
+            ? storyCh4View
+            : 'detect';
+
+    const config: PipelineConfig = {
+      viewMode,
+      ioMode: storyDepthIoMode,
+      modelSize: storyDepthSize,
+      maskSize: 256,
+      cadence: activeStoryChapter === 'ch3' ? 8 : 3,
+      warpEnabled: activeStoryChapter === 'ch3' ? storyWarpEnabled : true,
+      intensity: storyIntensity,
+      advectGain: 0.85,
+      trailDecay: 0.93,
+      detectConfThreshold: 0.35,
+      detectClassFilter: storyClassFilter,
+      roiPadding: 0.08,
+    };
+
+    const flags: GraphExecutionFlags = {
+      useFlow: true,
+      useDepth: activeStoryChapter !== 'ch5',
+      useDepthWarp: activeStoryChapter === 'ch3' ? storyWarpEnabled : true,
+      useMask: activeStoryChapter === 'ch4',
+      useMaskWarp: activeStoryChapter === 'ch4',
+      usePose: false,
+      useDetect: activeStoryChapter === 'ch5',
+      useRoi: activeStoryChapter === 'ch5',
+      useFeedback: activeStoryChapter === 'ch4' && storyCh4View === 'trails',
+      depthFromSynth: false,
+    };
+
+    return { config, flags };
+  };
+
   const updateHud = (snap: TelemetrySnapshot, now: number): void => {
     latestSnap = snap;
+    dtRing.push(snap.dtMs);
+    if (dtRing.length > 90) dtRing.shift();
+
     maxReadbacksWindow = Math.max(maxReadbacksWindow, snap.readbacksPerFrame);
-    sparkline.push(snap.dtMs, snap.slowTickJustRan);
+    if (workspace === 'patcher') {
+      sparkline.push(snap.dtMs, snap.slowTickJustRan);
+    }
 
     if (benchmark.isRecording) {
       const report = benchmark.record({
@@ -929,6 +1162,7 @@ async function boot(): Promise<void> {
 
     if (snap.effectiveModelSize && snap.effectiveModelSize !== lastForcedNotified) {
       lastForcedNotified = snap.effectiveModelSize;
+      storyDepthSize = snap.effectiveModelSize;
       const depthNode = graph.nodes.find((n) => n.kind === 'depthModel');
       if (depthNode) {
         graph = updateNodeParams(graph, depthNode.id, { modelSize: snap.effectiveModelSize });
@@ -941,6 +1175,12 @@ async function boot(): Promise<void> {
     lastHudUpdate = now;
 
     modelState.detectedBoxes = snap.detectedBoxes;
+
+    if (workspace === 'story') {
+      storyView.updateLiveState(buildStoryLiveState());
+      return;
+    }
+
     if (selectedNodeId && workspace === 'patcher') {
       inspector.updateStatus(modelState);
     }
@@ -966,19 +1206,29 @@ async function boot(): Promise<void> {
   };
 
   const loop = (now: number): void => {
-    const snap = pipeline.step(now, plan.config, stage, {
-      useFlow: plan.useFlow,
-      useDepth: plan.useDepth,
-      useDepthWarp: plan.useDepthWarp,
-      useMask: plan.useMask,
-      useMaskWarp: plan.useMaskWarp,
-      usePose: plan.usePose,
-      useDetect: plan.useDetect,
-      useRoi: plan.useRoi,
-      useFeedback: plan.useFeedback,
-      depthFromSynth: plan.depthFromSynth,
-    });
-    updateHud(snap, now);
+    // Pause GPU rendering only while viewing the static Reference schematic
+    if (workspace !== 'pipeline') {
+      const args =
+        workspace === 'story'
+          ? getStoryStepArgs()
+          : {
+              config: plan.config,
+              flags: {
+                useFlow: plan.useFlow,
+                useDepth: plan.useDepth,
+                useDepthWarp: plan.useDepthWarp,
+                useMask: plan.useMask,
+                useMaskWarp: plan.useMaskWarp,
+                usePose: plan.usePose,
+                useDetect: plan.useDetect,
+                useRoi: plan.useRoi,
+                useFeedback: plan.useFeedback,
+                depthFromSynth: plan.depthFromSynth,
+              },
+            };
+      const snap = pipeline.step(now, args.config, stage, args.flags);
+      updateHud(snap, now);
+    }
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);

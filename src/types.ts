@@ -4,7 +4,7 @@ import type { DetectedBox } from './ml/detectWorkerClient';
 
 export type SourceKind = 'synth' | 'webcam' | 'file';
 
-export type WorkspaceMode = 'pipeline' | 'patcher' | 'stage';
+export type WorkspaceMode = 'story' | 'pipeline' | 'patcher' | 'stage';
 
 export type ViewMode =
   | 'refract'
