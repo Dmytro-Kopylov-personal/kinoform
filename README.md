@@ -2,10 +2,19 @@
 
 Experimental WebGPU video AI & WGSL shader workbench where vision models act as **real-time GPU signal fields** (`DepthField`, `VectorField`) driving 60–120 fps reactive shaders.
 
-Spike 0 intentionally skips node-editor UI chrome to prove and measure the underlying dual-lane WebGPU runtime first:
+Spike 0 intentionally skips node-editor UI chrome to prove and stabilize the underlying dual-lane WebGPU runtime first:
 
-- **Fast Lane (60–120 fps):** `GPUExternalTexture` zero-copy video ingestion (or built-in procedural GPU synth), WGSL dense Lucas-Kanade optical flow (`RG16F`), backward optical-flow warping of the depth field, and expressive WGSL shaders (`Refract`, `Contours`, `Kaleido`) + debug views (`Depth`, `Flow`, `Source`).
-- **Slow Lane (configurable cadence):** Quantized **Depth Anything V2 Small** via `onnxruntime-web/webgpu` sharing the same `GPUDevice`, with **zero-copy GPU IO-binding** (`Tensor.fromGpuBuffer` + GPU-only atomic min/max normalization) and a live toggle against a **Naive CPU Readback** path for honest A/B measurement.
+- **Fast Lane (60–120 fps):**
+  - Zero-copy `GPUExternalTexture` video ingest (or built-in procedural GPU synth)
+  - 3-level coarse-to-fine Gaussian-pyramid Lucas-Kanade optical flow (`L2 64×36 → L1 128×72 → L0 256×144`)
+  - Dual optical-flow accumulators (`inFlightAccum` + `sinceAnchorAccum`) for **lag-compensated catch-up warping** of stale slow-lane depth and **single-hop non-recursive anchor projection** with smooth temporal crossfade
+  - Expressive WGSL visual patches (`Refract` with 3×3 Sobel depth normals, `Contours` with major/minor isolines, `Kaleido`) + diagnostics (`Depth`, `Flow`, `Source`, `Split Alignment`)
+- **Slow Lane (Depth Anything V2 Small):**
+  - **Worker Isolated (default):** Runs ONNX Runtime WebGPU on a dedicated Web Worker with its own `GPUDevice`, transferring compact `ImageBitmap` in and normalized `Float32Array` out so the 60 fps main loop stays unblocked.
+  - **Zero-Copy (Main):** Shared `GPUDevice` + `Tensor.fromGpuBuffer` + GPU-only atomic min/max normalization (`0` CPU data readbacks/frame).
+  - **Naive CPU:** Deliberate `getImageData` + `getData` compare path (`2` readbacks/frame).
+  - **Selectable ViT resolution** (`224` / `252` [default] / `280` / `336` / `392` / `518`, auto-falls back to `518` if an ONNX export has fixed spatial dims).
+- **Benchmarking:** Built-in 5-second recorder (`p50`, `p95`, `p99`, jitter `σ`, dropped frames, slow-lane ms) with one-click JSON export.
 
 ## Quickstart
 
@@ -16,17 +25,8 @@ npm run dev
 
 Open `http://localhost:5173` in Chrome/Edge (WebGPU enabled).
 
-- **Works immediately on frame 1** with the built-in GPU procedural synth + optical flow + synthetic depth warp.
-- Click **Webcam** or drag-and-drop any `.mp4` / `.webm` onto the canvas.
-- Click **Load Model** to fetch `onnx-community/depth-anything-v2-small` (`fp16` / `q4f16` / `fp32`) directly into the browser, or drop a local `.onnx` file onto the canvas.
-
 ### Controls
-- `1`–`6`: Switch visual/debug modes (`Refract`, `Contours`, `Kaleido`, `Depth`, `Flow`, `Source`)
+- `1`–`7`: Switch modes (`Refract`, `Contours`, `Kaleido`, `Depth`, `Flow`, `Source`, `Split Alignment`)
 - `Space`: Pause / resume motion
 - `H`: Toggle HUD
-
-## Spike 0 Hypotheses Under Test
-
-1. **Zero-copy handoff:** Toggle between `Zero-Copy GPU IO-Binding` (`0` data readbacks/frame) and `Naive CPU Readback` (`2` readbacks/frame) and compare frame pacing & slow-lane latency.
-2. **Single-queue contention:** Watch the frame-time sparkline (amber bars mark slow-lane depth ticks; red bars mark `> 24 ms` stalls) across cadences (`1`–`12` frames).
-3. **Temporal smoothness:** Switch to `Depth` (`4`) or `Contours` (`2`), set cadence to `6`–`10` frames, and toggle **Optical-flow depth warp** on/off to inspect motion smoothness vs. disocclusion halos.
+- **Bench 5s / Export JSON**: Record a 5-second frame-pacing report to compare `Worker Isolated` vs. `Zero-Copy (Main)` vs. `Naive CPU` and resolutions (`224px`–`518px`).

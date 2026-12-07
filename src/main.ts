@@ -1,7 +1,9 @@
 import './style.css';
 import { initWebGPU } from './gpu/device';
 import { KinoformPipeline } from './gpu/pipeline';
-import { DepthEngine } from './ml/depthEngine';
+import { BenchmarkRecorder, downloadBenchmarkJson, type BenchmarkReport } from './gpu/benchmark';
+import { DEFAULT_MODEL_SIZE, DepthEngine, type DepthModelSize } from './ml/depthEngine';
+import { DepthWorkerClient } from './ml/depthWorkerClient';
 import { VideoSourceManager } from './media/videoSource';
 import type { IoMode, PipelineConfig, TelemetrySnapshot, ViewMode } from './types';
 
@@ -74,9 +76,10 @@ async function boot(): Promise<void> {
   const btnLocalOnnx = must<HTMLButtonElement>('#btn-local-onnx');
   const inputOnnx = must<HTMLInputElement>('#input-onnx');
 
+  const selectIoMode = must<HTMLSelectElement>('#select-io-mode');
+  const selectModelSize = must<HTMLSelectElement>('#select-model-size');
   const rangeCadence = must<HTMLInputElement>('#range-cadence');
   const valCadence = must<HTMLElement>('#val-cadence');
-  const selectIoMode = must<HTMLSelectElement>('#select-io-mode');
   const checkWarp = must<HTMLInputElement>('#check-warp');
 
   const viewButtons = must<HTMLElement>('#view-buttons');
@@ -93,6 +96,10 @@ async function boot(): Promise<void> {
   const mDrops = must<HTMLElement>('#m-drops');
   const mTimers = must<HTMLElement>('#m-timers');
   const sparkline = new Sparkline(must<HTMLCanvasElement>('#sparkline'));
+
+  const btnBench = must<HTMLButtonElement>('#btn-bench');
+  const btnExportBench = must<HTMLButtonElement>('#btn-export-bench');
+  const benchSummary = must<HTMLElement>('#bench-summary');
 
   const showError = (msg: string): void => {
     errorBanner.textContent = msg;
@@ -116,12 +123,16 @@ async function boot(): Promise<void> {
   }
 
   const depthEngine = new DepthEngine();
+  const workerClient = new DepthWorkerClient();
   const source = new VideoSourceManager();
-  const pipeline = new KinoformPipeline(gpu, depthEngine, source);
+  const pipeline = new KinoformPipeline(gpu, depthEngine, workerClient, source);
+  const benchmark = new BenchmarkRecorder();
+  let lastReport: BenchmarkReport | null = null;
 
   const config: PipelineConfig = {
     viewMode: 'refract',
-    ioMode: 'zero-copy',
+    ioMode: selectIoMode.value as IoMode,
+    modelSize: (Number(selectModelSize.value) as DepthModelSize) || DEFAULT_MODEL_SIZE,
     cadence: Number(rangeCadence.value),
     warpEnabled: checkWarp.checked,
     intensity: Number(rangeIntensity.value),
@@ -138,6 +149,55 @@ async function boot(): Promise<void> {
     config.viewMode = mode;
     for (const btn of viewButtons.querySelectorAll<HTMLButtonElement>('button[data-view]')) {
       btn.classList.toggle('active', btn.dataset.view === mode);
+    }
+  };
+
+  const setModelButtonsDisabled = (disabled: boolean): void => {
+    btnLoadModel.disabled = disabled;
+    btnLocalOnnx.disabled = disabled;
+  };
+
+  const getCachedModelBytes = (): Uint8Array | null =>
+    workerClient.getCachedModelBytes() ?? depthEngine.getCachedModelBytes();
+
+  const loadIntoActiveBackendFromUrl = async (url: string): Promise<void> => {
+    setModelButtonsDisabled(true);
+    try {
+      const onStatus = (msg: string) => {
+        modelStatus.textContent = msg;
+      };
+      if (config.ioMode === 'worker-isolated') {
+        await workerClient.loadFromUrl(url, onStatus);
+      } else {
+        await depthEngine.loadFromUrl(url, onStatus);
+      }
+      pipeline.resetStats();
+      statusDot.classList.add('live');
+    } catch (err) {
+      modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      setModelButtonsDisabled(false);
+    }
+  };
+
+  const loadIntoActiveBackendFromBytes = async (bytes: Uint8Array, label?: string): Promise<void> => {
+    setModelButtonsDisabled(true);
+    try {
+      if (label) modelStatus.textContent = `Loading ${label}...`;
+      const onStatus = (msg: string) => {
+        modelStatus.textContent = msg;
+      };
+      if (config.ioMode === 'worker-isolated') {
+        await workerClient.loadFromBytes(bytes, onStatus);
+      } else {
+        await depthEngine.loadFromBytes(bytes, onStatus);
+      }
+      pipeline.resetStats();
+      statusDot.classList.add('live');
+    } catch (err) {
+      modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      setModelButtonsDisabled(false);
     }
   };
 
@@ -174,63 +234,49 @@ async function boot(): Promise<void> {
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
     if (file.name.toLowerCase().endsWith('.onnx')) {
-      await loadLocalOnnx(file);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await loadIntoActiveBackendFromBytes(bytes, file.name);
     } else if (file.type.startsWith('video/')) {
       await source.useFile(file);
       setActiveSourceBtn(btnFile);
     }
   });
 
-  const loadLocalOnnx = async (file: File): Promise<void> => {
-    btnLoadModel.disabled = true;
-    btnLocalOnnx.disabled = true;
-    try {
-      modelStatus.textContent = `Reading ${file.name}...`;
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      await depthEngine.loadFromBytes(bytes, (msg) => {
-        modelStatus.textContent = msg;
-      });
-      pipeline.resetStats();
-      statusDot.classList.add('live');
-    } catch (err) {
-      modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
-    } finally {
-      btnLoadModel.disabled = false;
-      btnLocalOnnx.disabled = false;
-    }
-  };
-
   btnLoadModel.addEventListener('click', async () => {
-    btnLoadModel.disabled = true;
-    btnLocalOnnx.disabled = true;
-    try {
-      await depthEngine.loadFromUrl(selectModelUrl.value, (msg) => {
-        modelStatus.textContent = msg;
-      });
-      pipeline.resetStats();
-      statusDot.classList.add('live');
-    } catch (err) {
-      modelStatus.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
-    } finally {
-      btnLoadModel.disabled = false;
-      btnLocalOnnx.disabled = false;
-    }
+    await loadIntoActiveBackendFromUrl(selectModelUrl.value);
   });
 
   btnLocalOnnx.addEventListener('click', () => inputOnnx.click());
   inputOnnx.addEventListener('change', async () => {
     const file = inputOnnx.files?.[0];
-    if (file) await loadLocalOnnx(file);
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await loadIntoActiveBackendFromBytes(bytes, file.name);
+  });
+
+  selectIoMode.addEventListener('change', async () => {
+    const nextMode = selectIoMode.value as IoMode;
+    config.ioMode = nextMode;
+    pipeline.resetStats();
+
+    // Hot-swap cached model bytes into the newly selected backend without re-downloading
+    const cached = getCachedModelBytes();
+    if (!cached) return;
+    if (nextMode === 'worker-isolated' && !workerClient.isReady) {
+      await loadIntoActiveBackendFromBytes(cached, 'cached model into Worker');
+    } else if (nextMode !== 'worker-isolated' && !depthEngine.isReady) {
+      await loadIntoActiveBackendFromBytes(cached, 'cached model into Main GPU');
+    }
+  });
+
+  selectModelSize.addEventListener('change', () => {
+    config.modelSize = Number(selectModelSize.value) as DepthModelSize;
+    pipeline.resetStats();
   });
 
   rangeCadence.addEventListener('input', () => {
     config.cadence = Number(rangeCadence.value);
     valCadence.textContent = config.cadence === 1 ? 'Every frame' : `Every ${config.cadence} frames`;
-  });
-
-  selectIoMode.addEventListener('change', () => {
-    config.ioMode = selectIoMode.value as IoMode;
-    pipeline.resetStats();
   });
 
   checkWarp.addEventListener('change', () => {
@@ -254,6 +300,26 @@ async function boot(): Promise<void> {
     }
   });
 
+  btnBench.addEventListener('click', () => {
+    if (benchmark.isRecording) return;
+    pipeline.resetStats();
+    btnBench.disabled = true;
+    btnBench.textContent = 'Recording 5s...';
+    benchSummary.textContent = 'Capturing 5.0s frame pacing...';
+    benchmark.start(5000, {
+      source: source.kind,
+      ioMode: config.ioMode,
+      modelSize: config.modelSize,
+      cadence: config.cadence,
+      warpEnabled: config.warpEnabled,
+      viewMode: config.viewMode,
+    });
+  });
+
+  btnExportBench.addEventListener('click', () => {
+    if (lastReport) downloadBenchmarkJson(lastReport);
+  });
+
   toggleHudBtn.addEventListener('click', () => hud.classList.toggle('collapsed'));
 
   const keyViewMap: Record<string, ViewMode> = {
@@ -263,6 +329,7 @@ async function boot(): Promise<void> {
     '4': 'depth',
     '5': 'flow',
     '6': 'source',
+    '7': 'split',
   };
 
   window.addEventListener('keydown', (e) => {
@@ -279,10 +346,38 @@ async function boot(): Promise<void> {
 
   let lastHudUpdate = 0;
   let maxReadbacksWindow = 0;
+  let lastForcedNotified: DepthModelSize | null = null;
 
   const updateHud = (snap: TelemetrySnapshot, now: number): void => {
     maxReadbacksWindow = Math.max(maxReadbacksWindow, snap.readbacksPerFrame);
-    sparkline.push(snap.frameMs, snap.slowTickJustRan);
+    sparkline.push(snap.dtMs, snap.slowTickJustRan);
+
+    if (benchmark.isRecording) {
+      const report = benchmark.record({
+        dtMs: snap.dtMs,
+        fastLaneGpuMs: snap.fastLaneGpuMs,
+        slowLaneMs: snap.slowLaneMs,
+        slowTickJustRan: snap.slowTickJustRan,
+        readbacks: snap.readbacksPerFrame,
+      });
+      if (report) {
+        lastReport = report;
+        btnBench.disabled = false;
+        btnBench.textContent = 'Bench 5s';
+        btnExportBench.disabled = false;
+        benchSummary.textContent = report.summaryText;
+        console.info('[Kinoform Benchmark]', report);
+      } else {
+        btnBench.textContent = `Bench ${Math.round(benchmark.progress * 100)}%`;
+      }
+    }
+
+    if (snap.effectiveModelSize && snap.effectiveModelSize !== lastForcedNotified) {
+      lastForcedNotified = snap.effectiveModelSize;
+      selectModelSize.value = String(snap.effectiveModelSize);
+      config.modelSize = snap.effectiveModelSize;
+      modelStatus.textContent = `Fixed-shape ONNX export detected — locked to ${snap.effectiveModelSize}px`;
+    }
 
     if (now - lastHudUpdate < 120) return;
     lastHudUpdate = now;

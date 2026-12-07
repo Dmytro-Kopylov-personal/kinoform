@@ -44,7 +44,30 @@
             <button id="btn-local-onnx">Local .onnx</button>
             <input id="input-onnx" type="file" accept=".onnx" hidden />
           </div>
-          <div id="model-status" class="status-line">Model idle — running synthetic depth + live WGSL flow</div>
+          <div id="model-status" class="status-line">Model idle — running synthetic depth + 3-level WGSL flow</div>
+
+          <div class="two-col">
+            <label class="control">
+              <span>IO path</span>
+              <select id="select-io-mode">
+                <option value="worker-isolated" selected>Worker Isolated</option>
+                <option value="zero-copy">Zero-Copy (Main)</option>
+                <option value="naive-cpu">Naive CPU</option>
+              </select>
+            </label>
+
+            <label class="control">
+              <span>ViT Size</span>
+              <select id="select-model-size">
+                <option value="224">224px (fast)</option>
+                <option value="252" selected>252px (balanced)</option>
+                <option value="280">280px</option>
+                <option value="336">336px</option>
+                <option value="392">392px</option>
+                <option value="518">518px (native)</option>
+              </select>
+            </label>
+          </div>
 
           <label class="control">
             <span>Slow-lane cadence</span>
@@ -52,17 +75,9 @@
             <input id="range-cadence" type="range" min="1" max="12" step="1" value="4" />
           </label>
 
-          <label class="control">
-            <span>IO path</span>
-            <select id="select-io-mode">
-              <option value="zero-copy">Zero-Copy GPU IO-Binding</option>
-              <option value="naive-cpu">Naive CPU Readback (Compare)</option>
-            </select>
-          </label>
-
           <label class="control inline-check">
             <input id="check-warp" type="checkbox" checked />
-            <span>Optical-flow depth warp between slow ticks</span>
+            <span>Lag-compensated optical-flow warp</span>
           </label>
         </section>
 
@@ -75,23 +90,24 @@
             <button data-view="depth">Depth</button>
             <button data-view="flow">Flow</button>
             <button data-view="source">Source</button>
+            <button data-view="split" class="span-3">Split Alignment (7)</button>
           </div>
 
           <label class="control">
-            <span>Refraction / Warp Gain</span>
+            <span>Refraction / Effect Gain</span>
             <span class="val" id="val-intensity">0.65</span>
             <input id="range-intensity" type="range" min="0" max="1.5" step="0.05" value="0.65" />
           </label>
 
           <label class="control">
-            <span>Flow Advection Blend</span>
+            <span>Flow Advection Gain</span>
             <span class="val" id="val-advect">0.85</span>
             <input id="range-advect" type="range" min="0" max="1" step="0.05" value="0.85" />
           </label>
         </section>
 
         <section class="panel telemetry">
-          <h2>Telemetry</h2>
+          <h2>Telemetry & Benchmark</h2>
           <div class="metrics-grid">
             <div class="metric">
               <span class="k">Display FPS</span>
@@ -119,6 +135,11 @@
             </div>
           </div>
           <canvas id="sparkline" width="268" height="44"></canvas>
+          <div class="btn-row">
+            <button id="btn-bench" class="primary">Bench 5s</button>
+            <button id="btn-export-bench" disabled>Export JSON</button>
+          </div>
+          <div id="bench-summary" class="status-line">Run a 5s capture for p50 / p95 / p99 jitter stats</div>
         </section>
       </aside>
 

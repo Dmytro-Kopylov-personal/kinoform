@@ -1,3 +1,5 @@
+import type { DepthModelSize } from './ml/depthEngine';
+
 export type SourceKind = 'synth' | 'webcam' | 'file';
 
 export type ViewMode =
@@ -6,9 +8,10 @@ export type ViewMode =
   | 'kaleido'
   | 'depth'
   | 'flow'
-  | 'source';
+  | 'source'
+  | 'split';
 
-export type IoMode = 'zero-copy' | 'naive-cpu';
+export type IoMode = 'worker-isolated' | 'zero-copy' | 'naive-cpu';
 
 export const VIEW_MODE_INDEX: Record<ViewMode, number> = {
   refract: 0,
@@ -17,11 +20,13 @@ export const VIEW_MODE_INDEX: Record<ViewMode, number> = {
   depth: 3,
   flow: 4,
   source: 5,
+  split: 6,
 };
 
 export interface PipelineConfig {
   viewMode: ViewMode;
   ioMode: IoMode;
+  modelSize: DepthModelSize;
   cadence: number;
   warpEnabled: boolean;
   intensity: number;
@@ -30,6 +35,7 @@ export interface PipelineConfig {
 
 export interface TelemetrySnapshot {
   fps: number;
+  dtMs: number;
   frameMs: number;
   fastLaneGpuMs: number | null;
   slowLaneMs: number | null;
@@ -39,4 +45,5 @@ export interface TelemetrySnapshot {
   modelReady: boolean;
   modelBusy: boolean;
   slowTickJustRan: boolean;
+  effectiveModelSize: DepthModelSize | null;
 }
