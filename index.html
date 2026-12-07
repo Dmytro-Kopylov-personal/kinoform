@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kinoform — Spike 0 (Dual-Lane WebGPU Video AI)</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="stage"></canvas>
+
+      <aside id="hud" aria-label="Kinoform Controls & Telemetry">
+        <header class="hud-header">
+          <div class="brand">
+            <span class="brand-dot" id="status-dot"></span>
+            <h1>KINOFORM</h1>
+            <span class="tag">SPIKE 0</span>
+          </div>
+          <button id="toggle-hud" class="ghost-btn" title="Hide controls (H)">H</button>
+        </header>
+
+        <section class="panel">
+          <h2>Source</h2>
+          <div class="btn-row">
+            <button id="btn-synth" class="active">Synth</button>
+            <button id="btn-webcam">Webcam</button>
+            <button id="btn-file">Load Video</button>
+            <input id="input-video" type="file" accept="video/*" hidden />
+          </div>
+          <div class="hint">Drop any MP4/WebM onto the canvas, or press Space to pause.</div>
+        </section>
+
+        <section class="panel">
+          <h2>Slow Lane — Depth Anything V2 Small</h2>
+          <div class="row">
+            <select id="select-model-url" aria-label="Model preset">
+              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx">HF: Depth Anything V2 Small (fp16)</option>
+              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_q4f16.onnx">HF: Depth Anything V2 Small (q4f16)</option>
+              <option value="https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx">HF: Depth Anything V2 Small (fp32)</option>
+            </select>
+          </div>
+          <div class="btn-row">
+            <button id="btn-load-model" class="primary">Load Model</button>
+            <button id="btn-local-onnx">Local .onnx</button>
+            <input id="input-onnx" type="file" accept=".onnx" hidden />
+          </div>
+          <div id="model-status" class="status-line">Model idle — running synthetic depth + live WGSL flow</div>
+
+          <label class="control">
+            <span>Slow-lane cadence</span>
+            <span class="val" id="val-cadence">Every 4 frames</span>
+            <input id="range-cadence" type="range" min="1" max="12" step="1" value="4" />
+          </label>
+
+          <label class="control">
+            <span>IO path</span>
+            <select id="select-io-mode">
+              <option value="zero-copy">Zero-Copy GPU IO-Binding</option>
+              <option value="naive-cpu">Naive CPU Readback (Compare)</option>
+            </select>
+          </label>
+
+          <label class="control inline-check">
+            <input id="check-warp" type="checkbox" checked />
+            <span>Optical-flow depth warp between slow ticks</span>
+          </label>
+        </section>
+
+        <section class="panel">
+          <h2>Visual Patch & Debug View</h2>
+          <div class="btn-grid" id="view-buttons">
+            <button data-view="refract" class="active">Refract</button>
+            <button data-view="contours">Contours</button>
+            <button data-view="kaleido">Kaleido</button>
+            <button data-view="depth">Depth</button>
+            <button data-view="flow">Flow</button>
+            <button data-view="source">Source</button>
+          </div>
+
+          <label class="control">
+            <span>Refraction / Warp Gain</span>
+            <span class="val" id="val-intensity">0.65</span>
+            <input id="range-intensity" type="range" min="0" max="1.5" step="0.05" value="0.65" />
+          </label>
+
+          <label class="control">
+            <span>Flow Advection Blend</span>
+            <span class="val" id="val-advect">0.85</span>
+            <input id="range-advect" type="range" min="0" max="1" step="0.05" value="0.85" />
+          </label>
+        </section>
+
+        <section class="panel telemetry">
+          <h2>Telemetry</h2>
+          <div class="metrics-grid">
+            <div class="metric">
+              <span class="k">Display FPS</span>
+              <span class="v" id="m-fps">--</span>
+            </div>
+            <div class="metric">
+              <span class="k">Fast Lane</span>
+              <span class="v" id="m-fast">-- ms</span>
+            </div>
+            <div class="metric">
+              <span class="k">Slow Depth</span>
+              <span class="v" id="m-slow">-- ms</span>
+            </div>
+            <div class="metric">
+              <span class="k">Readbacks / f</span>
+              <span class="v" id="m-readbacks">0</span>
+            </div>
+            <div class="metric">
+              <span class="k">Frame Drops</span>
+              <span class="v" id="m-drops">0</span>
+            </div>
+            <div class="metric">
+              <span class="k">GPU Timers</span>
+              <span class="v" id="m-timers">--</span>
+            </div>
+          </div>
+          <canvas id="sparkline" width="268" height="44"></canvas>
+        </section>
+      </aside>
+
+      <div id="error-banner" hidden></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
