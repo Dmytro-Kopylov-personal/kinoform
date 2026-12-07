@@ -1,10 +1,6 @@
-import {
-  NODE_CATALOG,
-  PORT_COLORS,
-  type NodeKind,
-  type NodeSpec,
-  type PatchNode,
-} from '../graph/schema';
+import { NODE_CATALOG, PORT_COLORS, type NodeKind, type PatchNode } from '../graph/schema';
+import { NODE_TECH_DOCS, type WireXRayInfo } from '../labs/curriculum';
+import { YOLOV8N_URL, YOLO11N_URL, type DetectedBox } from '../ml/detectWorkerClient';
 import type { IoMode, SourceKind, ViewMode } from '../types';
 
 export interface InspectorModelState {
@@ -19,6 +15,10 @@ export interface InspectorModelState {
   poseStatus: string;
   poseReady: boolean;
   poseLoading: boolean;
+  detectStatus: string;
+  detectReady: boolean;
+  detectLoading: boolean;
+  detectedBoxes: DetectedBox[];
 }
 
 export interface InspectorCallbacks {
@@ -30,10 +30,14 @@ export interface InspectorCallbacks {
   onPickLocalDepthOnnx: () => void;
   onLoadMask: () => void;
   onLoadPose: () => void;
+  onLoadDetectUrl: (url: string) => void;
   onTogglePeek: (nodeId: string) => void;
+  onDisconnectEdge: (edgeId: string) => void;
 }
 
-const DEPTH_MODEL_PRESETS = [
+type InspectorTab = 'controls' | 'hood' | 'wgsl';
+
+const DEPTH_PRESETS = [
   {
     label: 'Depth Anything V2 Small (fp16)',
     url: 'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_fp16.onnx',
@@ -48,837 +52,644 @@ const DEPTH_MODEL_PRESETS = [
   },
 ] as const;
 
-const DEPTH_VIT_SIZES = [224, 252, 280, 336, 392, 518] as const;
-const MASK_MATTE_SIZES = [256, 320, 384, 512] as const;
+const DETECT_PRESETS = [
+  { label: 'YOLOv8n (COCO 80 · 12 MB)', url: YOLOV8N_URL },
+  { label: 'YOLO11n (COCO 80 · 10 MB)', url: YOLO11N_URL },
+] as const;
 
-const OUTPUT_VIEW_MODES: ReadonlyArray<{ mode: ViewMode; label: string; span?: boolean }> = [
+const CLASS_FILTERS = [
+  { id: -1, label: 'All COCO classes' },
+  { id: 0, label: 'person (0)' },
+  { id: 41, label: 'cup (41)' },
+  { id: 39, label: 'bottle (39)' },
+  { id: 67, label: 'cell phone (67)' },
+  { id: 63, label: 'laptop (63)' },
+  { id: 73, label: 'book (73)' },
+  { id: 56, label: 'chair (56)' },
+  { id: 15, label: 'cat (15)' },
+  { id: 16, label: 'dog (16)' },
+] as const;
+
+const STAGE_VIEW_MODES: ReadonlyArray<{ mode: ViewMode; label: string }> = [
   { mode: 'refract', label: '1 Refract' },
   { mode: 'contours', label: '2 Contours' },
   { mode: 'kaleido', label: '3 Kaleido' },
   { mode: 'trails', label: '8 Trails' },
-  { mode: 'posefield', label: '9 PoseField' },
-  { mode: 'mask', label: '0 Mask' },
+  { mode: 'posefield', label: '9 Pose' },
+  { mode: 'detect', label: 'Detect ROI' },
   { mode: 'depth', label: '4 Depth' },
   { mode: 'flow', label: '5 Flow' },
+  { mode: 'mask', label: '0 Mask' },
   { mode: 'source', label: '6 Source' },
-  { mode: 'split', label: '7 Split', span: true },
+  { mode: 'split', label: '7 Split Align' },
 ];
 
-const LANE_LABEL: Record<NodeSpec['lane'], string> = {
+const LANE_LABELS: Record<'source' | 'fast' | 'slow' | 'sink', string> = {
   source: 'SOURCE',
   fast: 'FAST 120Hz',
   slow: 'SLOW WORKER',
   sink: 'STAGE',
 };
 
-function resolveParamKey(
-  node: PatchNode,
-  spec: NodeSpec,
-  candidates: readonly string[],
-): string {
-  for (const key of candidates) {
-    if (key in node.params || key in spec.defaultParams) {
-      return key;
-    }
-  }
-  return candidates[0];
+function escapeHtml(str: string): string {
+  return str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
 }
 
-function getNumParam(
+function getParam<T extends string | number | boolean>(
   node: PatchNode,
-  spec: NodeSpec,
   key: string,
-  fallback: number,
-): number {
-  const raw = node.params[key] ?? spec.defaultParams[key];
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  if (typeof raw === 'string') {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed)) return parsed;
-  }
+  fallback: T,
+): T {
+  const val = node.params[key];
+  if (typeof val === typeof fallback) return val as T;
+  const def = NODE_CATALOG[node.kind].defaultParams[key];
+  if (typeof def === typeof fallback) return def as T;
   return fallback;
-}
-
-function getStrParam(
-  node: PatchNode,
-  spec: NodeSpec,
-  key: string,
-  fallback: string,
-): string {
-  const raw = node.params[key] ?? spec.defaultParams[key];
-  if (typeof raw === 'string' && raw.length > 0) return raw;
-  return fallback;
-}
-
-function formatCadence(n: number): string {
-  return n <= 1 ? 'Every frame' : `Every ${n} frames`;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-interface SliderBinding {
-  key: string;
-  input: HTMLInputElement;
-  valueEl: HTMLElement;
-  format: (v: number) => string;
-}
-
-interface SelectBinding {
-  key: string;
-  select: HTMLSelectElement;
-  numeric: boolean;
-  onSync?: (val: string) => void;
-}
-
-interface LiveRefs {
-  peekBtn?: HTMLButtonElement;
-  sourceBtns?: Partial<Record<SourceKind, HTMLButtonElement>>;
-  pauseBtn?: HTMLButtonElement;
-  depthLoadBtn?: HTMLButtonElement;
-  depthLocalBtn?: HTMLButtonElement;
-  depthStatusEl?: HTMLElement;
-  depthPillEl?: HTMLElement;
-  maskLoadBtn?: HTMLButtonElement;
-  maskStatusEl?: HTMLElement;
-  maskPillEl?: HTMLElement;
-  poseLoadBtn?: HTMLButtonElement;
-  poseStatusEl?: HTMLElement;
-  posePillEl?: HTMLElement;
-  viewBtns?: Map<ViewMode, HTMLButtonElement>;
-  viewModeKey?: string;
-  ioNoteEl?: HTMLElement;
-  sliders: SliderBinding[];
-  selects: SelectBinding[];
 }
 
 export class NodeInspector {
   private readonly container: HTMLElement;
   private readonly callbacks: InspectorCallbacks;
-  private renderedNodeId: string | null = null;
-  private renderedKind: NodeKind | 'empty' | null = null;
-  private selectedDepthUrl: string = DEPTH_MODEL_PRESETS[0].url;
-  private refs: LiveRefs = { sliders: [], selects: [] };
+  private renderedKey = '';
+  private activeTab: InspectorTab = 'controls';
+  private currentNode: PatchNode | null = null;
+  private currentWire: WireXRayInfo | null = null;
+  private currentState: InspectorModelState | null = null;
+  private currentPeeking = false;
 
   constructor(container: HTMLElement, callbacks: InspectorCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
   }
 
-  render(node: PatchNode | null, state: InspectorModelState, isPeeking: boolean): void {
-    const nextId = node ? node.id : null;
-    const nextKind: NodeKind | 'empty' = node ? node.kind : 'empty';
+  render(
+    node: PatchNode | null,
+    state: InspectorModelState,
+    isPeeking: boolean,
+    wireXRay: WireXRayInfo | null = null,
+  ): void {
+    this.currentNode = node;
+    this.currentWire = wireXRay;
+    this.currentState = state;
+    this.currentPeeking = isPeeking;
 
-    if (nextId !== this.renderedNodeId || nextKind !== this.renderedKind) {
-      this.renderedNodeId = nextId;
-      this.renderedKind = nextKind;
-      this.refs = { sliders: [], selects: [] };
-      this.container.replaceChildren();
+    if (wireXRay) {
+      const key = `wire:${wireXRay.edgeId}:${wireXRay.isReadback}`;
+      this.renderedKey = key;
+      this.renderWireXRay(wireXRay);
+      return;
+    }
 
-      if (!node) {
-        this.buildEmptyState(state);
+    if (!node) {
+      const key = 'empty';
+      if (this.renderedKey !== key) {
+        this.renderedKey = key;
+        this.renderEmptyState(state);
       } else {
-        this.buildNodeInspector(node, state, isPeeking);
+        this.updateStatus(state);
       }
       return;
     }
 
-    // Same node (or empty state) is already mounted: patch in place so active sliders keep focus.
-    this.updateStatus(state);
-
-    if (node) {
-      const spec = NODE_CATALOG[node.kind];
-      this.syncPeekState(isPeeking);
-      this.syncNodeValues(node, spec);
+    const key = `node:${node.id}:${node.kind}:${this.activeTab}`;
+    if (this.renderedKey !== key) {
+      this.renderedKey = key;
+      this.renderNodePanel(node, state, isPeeking);
+    } else {
+      this.syncNodeValues(node, state, isPeeking);
     }
   }
 
   updateStatus(state: InspectorModelState): void {
-    const { refs } = this;
+    this.currentState = state;
 
-    if (refs.sourceBtns) {
-      for (const kind of ['synth', 'webcam', 'file'] as const) {
-        refs.sourceBtns[kind]?.classList.toggle('active', state.sourceKind === kind);
-      }
-    }
-
-    if (refs.pauseBtn) {
-      refs.pauseBtn.textContent = state.paused ? 'Resume Playback' : 'Pause Playback';
-      refs.pauseBtn.classList.toggle('active', state.paused);
-    }
-
-    if (refs.depthLoadBtn) {
-      refs.depthLoadBtn.disabled = state.depthLoading;
-      refs.depthLoadBtn.textContent = state.depthLoading
-        ? 'Loading Depth...'
-        : state.depthReady
-          ? 'Reload Depth'
-          : 'Load Depth';
-    }
-    if (refs.depthLocalBtn) {
-      refs.depthLocalBtn.disabled = state.depthLoading;
-    }
-    if (refs.depthStatusEl) {
-      refs.depthStatusEl.textContent = state.depthStatus;
-    }
-    if (refs.depthPillEl) {
-      this.applyModelPill(refs.depthPillEl, state.depthReady, state.depthLoading);
-    }
-
-    if (refs.maskLoadBtn) {
-      refs.maskLoadBtn.disabled = state.maskLoading;
-      refs.maskLoadBtn.textContent = state.maskLoading
-        ? 'Loading MODNet...'
-        : state.maskReady
-          ? 'Reload MODNet'
-          : 'Load MODNet';
-    }
-    if (refs.maskStatusEl) {
-      refs.maskStatusEl.textContent = state.maskStatus;
-    }
-    if (refs.maskPillEl) {
-      this.applyModelPill(refs.maskPillEl, state.maskReady, state.maskLoading);
-    }
-
-    if (refs.poseLoadBtn) {
-      refs.poseLoadBtn.disabled = state.poseLoading;
-      refs.poseLoadBtn.textContent = state.poseLoading
-        ? 'Loading MoveNet...'
-        : state.poseReady
-          ? 'Reload MoveNet'
-          : 'Load MoveNet';
-    }
-    if (refs.poseStatusEl) {
-      refs.poseStatusEl.textContent = state.poseStatus;
-    }
-    if (refs.posePillEl) {
-      this.applyModelPill(refs.posePillEl, state.poseReady, state.poseLoading);
-    }
-  }
-
-  private applyModelPill(pill: HTMLElement, ready: boolean, loading: boolean): void {
-    pill.classList.toggle('live', ready && !loading);
-    pill.classList.toggle('loading', loading);
-    pill.textContent = loading ? 'LOADING' : ready ? 'LIVE' : 'IDLE';
-  }
-
-  private syncPeekState(isPeeking: boolean): void {
-    const btn = this.refs.peekBtn;
-    if (!btn) return;
-    btn.classList.toggle('peeking', isPeeking);
-    btn.classList.toggle('active', isPeeking);
-    btn.textContent = isPeeking ? 'Peeking Field' : 'Peek Field';
-    btn.setAttribute('aria-pressed', String(isPeeking));
-  }
-
-  private syncNodeValues(node: PatchNode, spec: NodeSpec): void {
-    for (const s of this.refs.sliders) {
-      if (document.activeElement === s.input) continue;
-      const val = getNumParam(node, spec, s.key, Number(s.input.value));
-      s.input.value = String(val);
-      s.valueEl.textContent = s.format(val);
-    }
-
-    for (const sel of this.refs.selects) {
-      if (document.activeElement === sel.select) continue;
-      const val = sel.numeric
-        ? String(getNumParam(node, spec, sel.key, Number(sel.select.value)))
-        : getStrParam(node, spec, sel.key, sel.select.value);
-      if (sel.select.value !== val) {
-        sel.select.value = val;
-      }
-      sel.onSync?.(val);
-    }
-
-    if (this.refs.viewBtns && this.refs.viewModeKey) {
-      const currentView = getStrParam(node, spec, this.refs.viewModeKey, 'refract') as ViewMode;
-      for (const [mode, btn] of this.refs.viewBtns) {
-        btn.classList.toggle('active', mode === currentView);
-      }
-    }
-  }
-
-  private buildEmptyState(state: InspectorModelState): void {
-    const wrap = el('div', 'insp-empty');
-
-    const header = el('div', 'insp-empty-head');
-    header.append(
-      el('h2', 'insp-section-title', 'Node Inspector'),
-      el('span', 'insp-lane lane-idle', 'NO SELECTION'),
-    );
-    wrap.append(header);
-
-    wrap.append(
-      el(
-        'p',
-        'insp-empty-copy',
-        'Select a node on the patch canvas to inspect its parameters, load its ONNX model, or solo its GPU field.',
-      ),
-    );
-
-    const quickSection = el('div', 'insp-section');
-    quickSection.append(el('h3', 'insp-section-title', 'Quick Load Models'));
-
-    // Depth quick-load card
-    const depthCard = el('div', 'insp-model-card');
-    const depthTop = el('div', 'insp-model-top');
-    const depthLabel = el('span', 'insp-port-tag', 'DepthField');
-    depthLabel.style.setProperty('--port-color', PORT_COLORS.DepthField);
-    const depthPill = el('span', 'insp-status-pill');
-    const depthBtn = el('button', 'primary', 'Load Depth');
-    depthBtn.type = 'button';
-    depthBtn.addEventListener('click', () => {
-      this.callbacks.onLoadDepthUrl(this.selectedDepthUrl);
-    });
-    depthTop.append(depthLabel, depthPill, depthBtn);
-    const depthStatus = el('div', 'status-line');
-    depthCard.append(depthTop, depthStatus);
-
-    this.refs.depthLoadBtn = depthBtn;
-    this.refs.depthPillEl = depthPill;
-    this.refs.depthStatusEl = depthStatus;
-
-    // Mask quick-load card
-    const maskCard = el('div', 'insp-model-card');
-    const maskTop = el('div', 'insp-model-top');
-    const maskLabel = el('span', 'insp-port-tag', 'MaskField');
-    maskLabel.style.setProperty('--port-color', PORT_COLORS.MaskField);
-    const maskPill = el('span', 'insp-status-pill');
-    const maskBtn = el('button', 'primary', 'Load MODNet');
-    maskBtn.type = 'button';
-    maskBtn.addEventListener('click', () => this.callbacks.onLoadMask());
-    maskTop.append(maskLabel, maskPill, maskBtn);
-    const maskStatus = el('div', 'status-line');
-    maskCard.append(maskTop, maskStatus);
-
-    this.refs.maskLoadBtn = maskBtn;
-    this.refs.maskPillEl = maskPill;
-    this.refs.maskStatusEl = maskStatus;
-
-    // Pose quick-load card
-    const poseCard = el('div', 'insp-model-card');
-    const poseTop = el('div', 'insp-model-top');
-    const poseLabel = el('span', 'insp-port-tag', 'PointBuffer');
-    poseLabel.style.setProperty('--port-color', PORT_COLORS.PointBuffer);
-    const posePill = el('span', 'insp-status-pill');
-    const poseBtn = el('button', 'primary', 'Load MoveNet');
-    poseBtn.type = 'button';
-    poseBtn.addEventListener('click', () => this.callbacks.onLoadPose());
-    poseTop.append(poseLabel, posePill, poseBtn);
-    const poseStatus = el('div', 'status-line');
-    poseCard.append(poseTop, poseStatus);
-
-    this.refs.poseLoadBtn = poseBtn;
-    this.refs.posePillEl = posePill;
-    this.refs.poseStatusEl = poseStatus;
-
-    quickSection.append(depthCard, maskCard, poseCard);
-    wrap.append(quickSection);
-
-    wrap.append(
-      el(
-        'div',
-        'hint',
-        'Shortcuts: Tab toggles patcher · H toggles sidebar · Space pauses video · Keys 1–0 switch views.',
-      ),
-    );
-
-    this.container.append(wrap);
-    this.updateStatus(state);
-  }
-
-  private buildNodeInspector(
-    node: PatchNode,
-    state: InspectorModelState,
-    isPeeking: boolean,
-  ): void {
-    const spec = NODE_CATALOG[node.kind];
-    const root = el('div', 'insp-node');
-
-    // Header
-    const header = el('div', 'insp-header');
-    const titleRow = el('div', 'insp-title-row');
-    titleRow.append(
-      el('h2', 'insp-title', spec.title),
-      el('span', `insp-lane lane-${spec.lane}`, LANE_LABEL[spec.lane]),
-    );
-    header.append(titleRow);
-
-    header.append(el('p', 'insp-desc', spec.description));
-
-    // Port chips + optional Peek Field button
-    const metaRow = el('div', 'insp-meta-row');
-    const portsStrip = el('div', 'insp-ports-strip');
-    for (const out of spec.outputs) {
-      const chip = el('span', 'insp-port-chip', out.type);
-      chip.style.setProperty('--port-color', PORT_COLORS[out.type]);
-      portsStrip.append(chip);
-    }
-    if (spec.outputs.length === 0 && spec.inputs.length > 0) {
-      const chip = el('span', 'insp-port-chip', `${spec.inputs.length} inputs`);
-      chip.style.setProperty('--port-color', '#22d3ee');
-      portsStrip.append(chip);
-    }
-    metaRow.append(portsStrip);
-
-    if (spec.peekView) {
-      const peekBtn = el('button', 'insp-peek-btn', 'Peek Field');
-      peekBtn.type = 'button';
-      peekBtn.title = `Solo ${spec.title} GPU output on stage`;
-      peekBtn.addEventListener('click', () => this.callbacks.onTogglePeek(node.id));
-      this.refs.peekBtn = peekBtn;
-      metaRow.append(peekBtn);
-    }
-
-    header.append(metaRow);
-    root.append(header);
-
-    // Node-specific control section
-    const body = el('div', 'insp-section');
-    this.buildKindControls(body, node, spec);
-    root.append(body);
-
-    this.container.append(root);
-    this.syncPeekState(isPeeking);
-    this.updateStatus(state);
-  }
-
-  private buildKindControls(body: HTMLElement, node: PatchNode, spec: NodeSpec): void {
-    switch (node.kind) {
-      case 'videoSource':
-        this.buildVideoSourceControls(body);
-        break;
-      case 'opticalFlow':
-        this.buildOpticalFlowControls(body, node, spec);
-        break;
-      case 'depthModel':
-        this.buildDepthControls(body, node, spec);
-        break;
-      case 'maskModel':
-        this.buildMaskControls(body, node, spec);
-        break;
-      case 'poseModel':
-        this.buildPoseControls(body, node, spec);
-        break;
-      case 'feedbackTrail':
-        this.buildFeedbackTrailControls(body, node, spec);
-        break;
-      case 'outputStage':
-        this.buildOutputStageControls(body, node, spec);
-        break;
-      default: {
-        const exhaustive: never = node.kind;
-        throw new Error(`Unhandled node kind: ${String(exhaustive)}`);
-      }
-    }
-  }
-
-  private buildVideoSourceControls(body: HTMLElement): void {
-    body.append(el('h3', 'insp-section-title', 'Input Stream'));
-
-    const row = el('div', 'btn-row');
-    const btnSynth = el('button', undefined, 'Synth');
-    btnSynth.type = 'button';
-    btnSynth.addEventListener('click', () => this.callbacks.onSelectSource('synth'));
-
-    const btnWebcam = el('button', undefined, 'Webcam');
-    btnWebcam.type = 'button';
-    btnWebcam.addEventListener('click', () => this.callbacks.onSelectSource('webcam'));
-
-    const btnFile = el('button', undefined, 'Load Video');
-    btnFile.type = 'button';
-    btnFile.addEventListener('click', () => this.callbacks.onPickVideoFile());
-
-    row.append(btnSynth, btnWebcam, btnFile);
-    body.append(row);
-
-    const pauseBtn = el('button', 'insp-full-btn', 'Pause Playback');
-    pauseBtn.type = 'button';
-    pauseBtn.addEventListener('click', () => this.callbacks.onTogglePause());
-    body.append(pauseBtn);
-
-    body.append(
-      el('div', 'hint', 'Drag and drop MP4/WebM anywhere on the stage, or press Space to pause.'),
-    );
-
-    this.refs.sourceBtns = { synth: btnSynth, webcam: btnWebcam, file: btnFile };
-    this.refs.pauseBtn = pauseBtn;
-  }
-
-  private buildOpticalFlowControls(body: HTMLElement, node: PatchNode, spec: NodeSpec): void {
-    body.append(el('h3', 'insp-section-title', 'Fast-Lane Flow Solver'));
-
-    const advectKey = resolveParamKey(node, spec, ['advectGain', 'gain', 'advect']);
-    this.addSlider(body, node, spec, {
-      key: advectKey,
-      label: 'Advection Gain',
-      min: 0,
-      max: 1,
-      step: 0.05,
-      fallback: 0.85,
-      format: (v) => v.toFixed(2),
-    });
-
-    body.append(
-      el(
-        'div',
-        'hint',
-        '3-level coarse-to-fine Lucas-Kanade optical flow runs every frame on WebGPU to advect trails and lag-compensate slow-lane AI fields.',
-      ),
-    );
-  }
-
-  private buildDepthControls(body: HTMLElement, node: PatchNode, spec: NodeSpec): void {
-    body.append(el('h3', 'insp-section-title', 'ONNX Depth Model'));
-
-    const modelCard = el('div', 'insp-model-card');
-    const topRow = el('div', 'insp-model-top');
-    const tag = el('span', 'insp-port-tag', 'DepthField');
-    tag.style.setProperty('--port-color', PORT_COLORS.DepthField);
-    const pill = el('span', 'insp-status-pill');
-    topRow.append(tag, pill);
-    modelCard.append(topRow);
-
-    const urlSelect = el('select');
-    urlSelect.setAttribute('aria-label', 'Depth model preset');
-    for (const preset of DEPTH_MODEL_PRESETS) {
-      const opt = el('option', undefined, preset.label);
-      opt.value = preset.url;
-      urlSelect.append(opt);
-    }
-    const urlKey = resolveParamKey(node, spec, ['modelUrl', 'url']);
-    const savedUrl = getStrParam(node, spec, urlKey, this.selectedDepthUrl);
-    if (DEPTH_MODEL_PRESETS.some((p) => p.url === savedUrl)) {
-      urlSelect.value = savedUrl;
-      this.selectedDepthUrl = savedUrl;
-    } else {
-      urlSelect.value = this.selectedDepthUrl;
-    }
-    urlSelect.addEventListener('change', () => {
-      this.selectedDepthUrl = urlSelect.value;
-      if (urlKey in node.params || urlKey in spec.defaultParams) {
-        this.callbacks.onUpdateParams(node.id, { [urlKey]: urlSelect.value });
-      }
-    });
-    modelCard.append(urlSelect);
-
-    const btnRow = el('div', 'btn-row');
-    const btnLoad = el('button', 'primary', 'Load Depth');
-    btnLoad.type = 'button';
-    btnLoad.addEventListener('click', () => {
-      this.selectedDepthUrl = urlSelect.value;
-      this.callbacks.onLoadDepthUrl(urlSelect.value);
-    });
-
-    const btnLocal = el('button', undefined, 'Local .onnx');
-    btnLocal.type = 'button';
-    btnLocal.addEventListener('click', () => this.callbacks.onPickLocalDepthOnnx());
-
-    btnRow.append(btnLoad, btnLocal);
-    modelCard.append(btnRow);
-
-    const statusLine = el('div', 'status-line');
-    modelCard.append(statusLine);
-    body.append(modelCard);
-
-    this.refs.depthLoadBtn = btnLoad;
-    this.refs.depthLocalBtn = btnLocal;
-    this.refs.depthPillEl = pill;
-    this.refs.depthStatusEl = statusLine;
-
-    // IO Path + ViT Size
-    const twoCol = el('div', 'two-col');
-    const ioKey = resolveParamKey(node, spec, ['ioMode', 'io']);
-    const ioNote = el(
-      'div',
-      'insp-io-note',
-      'Naive CPU triggers GPU→CPU readbacks and highlights the outgoing wire crimson.',
-    );
-    this.refs.ioNoteEl = ioNote;
-
-    const syncIoNote = (mode: string): void => {
-      const isNaive = mode === 'naive-cpu';
-      ioNote.classList.toggle('warn', isNaive);
-      ioNote.textContent = isNaive
-        ? 'Warning: Naive CPU readback active — outgoing wire is pulsing crimson due to GPU→CPU stalls.'
-        : 'Tip: Selecting Naive CPU forces GPU→CPU readbacks and turns the outgoing wire red.';
+    const patchText = (sel: string, text: string) => {
+      const el = this.container.querySelector<HTMLElement>(sel);
+      if (el && el.textContent !== text) el.textContent = text;
+    };
+    const patchDisabled = (sel: string, disabled: boolean) => {
+      const el = this.container.querySelector<HTMLButtonElement>(sel);
+      if (el) el.disabled = disabled;
+    };
+    const patchLive = (sel: string, live: boolean) => {
+      const el = this.container.querySelector<HTMLElement>(sel);
+      if (el) el.classList.toggle('live', live);
     };
 
-    const ioMode = getStrParam(node, spec, ioKey, 'worker-isolated') as IoMode;
-    this.addSelect(twoCol, node, spec, {
-      key: ioKey,
-      label: 'IO Path',
-      numeric: false,
-      fallback: ioMode,
-      options: [
-        { value: 'worker-isolated', label: 'Worker Isolated' },
-        { value: 'zero-copy', label: 'Zero-Copy' },
-        { value: 'naive-cpu', label: 'Naive CPU' },
-      ],
-      onSync: syncIoNote,
+    patchText('[data-status="depth"]', state.depthStatus);
+    patchText('[data-status="mask"]', state.maskStatus);
+    patchText('[data-status="pose"]', state.poseStatus);
+    patchText('[data-status="detect"]', state.detectStatus);
+
+    patchDisabled('[data-action="load-depth"]', state.depthLoading);
+    patchDisabled('[data-action="load-local-depth"]', state.depthLoading);
+    patchDisabled('[data-action="load-mask"]', state.maskLoading);
+    patchDisabled('[data-action="load-pose"]', state.poseLoading);
+    patchDisabled('[data-action="load-detect"]', state.detectLoading);
+
+    patchLive('[data-pill="depth"]', state.depthReady);
+    patchLive('[data-pill="mask"]', state.maskReady);
+    patchLive('[data-pill="pose"]', state.poseReady);
+    patchLive('[data-pill="detect"]', state.detectReady);
+
+    const boxesSummary = this.container.querySelector<HTMLElement>('[data-detect-boxes]');
+    if (boxesSummary) {
+      if (state.detectedBoxes.length === 0) {
+        boxesSummary.textContent = state.detectReady ? 'No detections above threshold' : 'Load YOLO to populate BoxBuffer';
+      } else {
+        boxesSummary.textContent = state.detectedBoxes
+          .slice(0, 4)
+          .map((b) => `${b.label} ${Math.round(b.score * 100)}%`)
+          .join(' · ');
+      }
+    }
+
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-src-kind]')) {
+      btn.classList.toggle('active', btn.dataset.srcKind === state.sourceKind);
+    }
+    const pauseBtn = this.container.querySelector<HTMLButtonElement>('[data-action="toggle-pause"]');
+    if (pauseBtn) {
+      pauseBtn.textContent = state.paused ? 'Resume' : 'Pause';
+    }
+  }
+
+  private renderWireXRay(wire: WireXRayInfo): void {
+    const color = PORT_COLORS[wire.portType as keyof typeof PORT_COLORS] ?? '#38bdf8';
+    this.container.innerHTML = `
+      <div class="inspector-section wire-xray-panel ${wire.isReadback ? 'is-readback' : ''}">
+        <div class="xray-header">
+          <div class="xray-title-row">
+            <span class="xray-eyebrow">WIRE X-RAY</span>
+            <span class="xray-dot" style="background:${color}"></span>
+            <span class="xray-port" style="color:${color}">${escapeHtml(wire.portType)}</span>
+          </div>
+          <div class="xray-route">${escapeHtml(wire.fromLabel)} → ${escapeHtml(wire.toLabel)}</div>
+        </div>
+
+        <div class="xray-table">
+          <div class="xray-row"><span class="xk">Format</span><span class="xv">${escapeHtml(wire.format)}</span></div>
+          <div class="xray-row"><span class="xk">Dimensions</span><span class="xv">${escapeHtml(wire.dimensions)}</span></div>
+          <div class="xray-row"><span class="xk">Footprint</span><span class="xv">${wire.vramKB >= 1 ? `${wire.vramKB.toFixed(0)} KB VRAM` : `${Math.round(wire.vramKB * 1024)} B VRAM`}</span></div>
+          <div class="xray-row"><span class="xk">Tick Rate</span><span class="xv">${escapeHtml(wire.cadenceHz)}</span></div>
+          <div class="xray-row"><span class="xk">Transfer</span><span class="xv ${wire.isReadback ? 'warn' : ''}">${escapeHtml(wire.transferPath)}</span></div>
+          <div class="xray-row"><span class="xk">Readbacks</span><span class="xv ${wire.isReadback ? 'warn' : 'ok'}">${wire.isReadback ? '2 / tick (STALL)' : '0 / frame'}</span></div>
+        </div>
+
+        <p class="xray-notes">${escapeHtml(wire.notes)}</p>
+
+        <button type="button" class="danger-outline-btn" data-action="disconnect-wire">
+          Disconnect Wire (Del)
+        </button>
+      </div>
+    `;
+
+    this.container
+      .querySelector<HTMLButtonElement>('[data-action="disconnect-wire"]')
+      ?.addEventListener('click', () => {
+        this.callbacks.onDisconnectEdge(wire.edgeId);
+      });
+  }
+
+  private renderEmptyState(state: InspectorModelState): void {
+    this.container.innerHTML = `
+      <div class="inspector-section inspector-empty">
+        <div class="insp-eyebrow">INSPECTOR</div>
+        <p class="insp-desc">
+          Select any <strong>node</strong> to tune parameters or inspect its WGSL shader.
+          Click any <strong>wire</strong> to X-Ray its GPU format, VRAM footprint, and tick rate.
+        </p>
+
+        <div class="quick-workers">
+          <div class="insp-eyebrow">QUICK-LOAD WORKERS</div>
+          <div class="quick-worker-row">
+            <span class="pill ${state.depthReady ? 'live' : ''}" data-pill="depth">Depth</span>
+            <button type="button" data-action="load-depth" ${state.depthLoading ? 'disabled' : ''}>Load Depth V2</button>
+          </div>
+          <div class="status-line" data-status="depth">${escapeHtml(state.depthStatus)}</div>
+
+          <div class="quick-worker-row">
+            <span class="pill ${state.detectReady ? 'live' : ''}" data-pill="detect">YOLO</span>
+            <button type="button" data-action="load-detect" ${state.detectLoading ? 'disabled' : ''}>Load YOLOv8n</button>
+          </div>
+          <div class="status-line" data-status="detect">${escapeHtml(state.detectStatus)}</div>
+
+          <div class="quick-worker-row">
+            <span class="pill ${state.maskReady ? 'live' : ''}" data-pill="mask">Mask</span>
+            <button type="button" data-action="load-mask" ${state.maskLoading ? 'disabled' : ''}>Load MODNet</button>
+          </div>
+          <div class="status-line" data-status="mask">${escapeHtml(state.maskStatus)}</div>
+
+          <div class="quick-worker-row">
+            <span class="pill ${state.poseReady ? 'live' : ''}" data-pill="pose">Pose</span>
+            <button type="button" data-action="load-pose" ${state.poseLoading ? 'disabled' : ''}>Load MoveNet</button>
+          </div>
+          <div class="status-line" data-status="pose">${escapeHtml(state.poseStatus)}</div>
+        </div>
+      </div>
+    `;
+
+    this.container.querySelector('[data-action="load-depth"]')?.addEventListener('click', () => {
+      this.callbacks.onLoadDepthUrl(DEPTH_PRESETS[0].url);
     });
-
-    const sizeKey = resolveParamKey(node, spec, ['modelSize', 'size']);
-    this.addSelect(twoCol, node, spec, {
-      key: sizeKey,
-      label: 'ViT Size',
-      numeric: true,
-      fallback: '252',
-      options: DEPTH_VIT_SIZES.map((s) => ({ value: String(s), label: `${s}px` })),
+    this.container.querySelector('[data-action="load-detect"]')?.addEventListener('click', () => {
+      this.callbacks.onLoadDetectUrl(YOLOV8N_URL);
     });
-
-    body.append(twoCol, ioNote);
-    syncIoNote(ioMode);
-
-    const cadenceKey = resolveParamKey(node, spec, ['cadence']);
-    this.addSlider(body, node, spec, {
-      key: cadenceKey,
-      label: 'Cadence',
-      min: 1,
-      max: 12,
-      step: 1,
-      fallback: 4,
-      format: formatCadence,
+    this.container.querySelector('[data-action="load-mask"]')?.addEventListener('click', () => {
+      this.callbacks.onLoadMask();
+    });
+    this.container.querySelector('[data-action="load-pose"]')?.addEventListener('click', () => {
+      this.callbacks.onLoadPose();
     });
   }
 
-  private buildMaskControls(body: HTMLElement, node: PatchNode, spec: NodeSpec): void {
-    body.append(el('h3', 'insp-section-title', 'Portrait Segmentation'));
+  private renderNodePanel(node: PatchNode, state: InspectorModelState, isPeeking: boolean): void {
+    const spec = NODE_CATALOG[node.kind];
+    const doc = NODE_TECH_DOCS[node.kind];
+    const hasWgsl = Boolean(doc?.wgslSource);
+    if (this.activeTab === 'wgsl' && !hasWgsl) {
+      this.activeTab = 'controls';
+    }
 
-    const card = el('div', 'insp-model-card');
-    const top = el('div', 'insp-model-top');
-    const tag = el('span', 'insp-port-tag', 'MaskField');
-    tag.style.setProperty('--port-color', PORT_COLORS.MaskField);
-    const pill = el('span', 'insp-status-pill');
-    const loadBtn = el('button', 'primary', 'Load MODNet');
-    loadBtn.type = 'button';
-    loadBtn.addEventListener('click', () => this.callbacks.onLoadMask());
-    top.append(tag, pill, loadBtn);
+    const tabsHtml = `
+      <div class="insp-tabs" role="tablist">
+        <button type="button" class="insp-tab ${this.activeTab === 'controls' ? 'active' : ''}" data-tab="controls">Controls</button>
+        <button type="button" class="insp-tab ${this.activeTab === 'hood' ? 'active' : ''}" data-tab="hood">Under the Hood</button>
+        ${hasWgsl ? `<button type="button" class="insp-tab ${this.activeTab === 'wgsl' ? 'active' : ''}" data-tab="wgsl">WGSL</button>` : ''}
+      </div>
+    `;
 
-    const statusLine = el('div', 'status-line');
-    card.append(top, statusLine);
-    body.append(card);
+    const peekBtnHtml = spec.peekView
+      ? `<button type="button" class="peek-toggle-btn ${isPeeking ? 'active' : ''}" data-action="peek">${isPeeking ? 'Peeking' : 'Peek'}</button>`
+      : '';
 
-    this.refs.maskLoadBtn = loadBtn;
-    this.refs.maskPillEl = pill;
-    this.refs.maskStatusEl = statusLine;
+    let bodyHtml = '';
+    if (this.activeTab === 'controls') {
+      bodyHtml = this.buildControlsHtml(node, state);
+    } else if (this.activeTab === 'hood') {
+      bodyHtml = this.buildHoodHtml(node.kind);
+    } else {
+      bodyHtml = this.buildWgslHtml(node.kind);
+    }
 
-    const sizeKey = resolveParamKey(node, spec, ['maskSize', 'size']);
-    this.addSelect(body, node, spec, {
-      key: sizeKey,
-      label: 'Matte Size',
-      numeric: true,
-      fallback: '256',
-      options: MASK_MATTE_SIZES.map((s) => ({ value: String(s), label: `${s}px` })),
-    });
+    this.container.innerHTML = `
+      <div class="inspector-section">
+        <div class="insp-node-head">
+          <div>
+            <div class="insp-eyebrow">${LANE_LABELS[spec.lane]} · ${escapeHtml(doc.memoryDomain)}</div>
+            <h3 class="insp-title">${escapeHtml(spec.title)}</h3>
+          </div>
+          ${peekBtnHtml}
+        </div>
+        ${tabsHtml}
+        <div class="insp-body">${bodyHtml}</div>
+      </div>
+    `;
 
-    const cadenceKey = resolveParamKey(node, spec, ['cadence']);
-    this.addSlider(body, node, spec, {
-      key: cadenceKey,
-      label: 'Cadence',
-      min: 1,
-      max: 12,
-      step: 1,
-      fallback: 4,
-      format: formatCadence,
-    });
-  }
-
-  private buildPoseControls(body: HTMLElement, node: PatchNode, spec: NodeSpec): void {
-    body.append(el('h3', 'insp-section-title', '17-Keypoint Pose Worker'));
-
-    const card = el('div', 'insp-model-card');
-    const top = el('div', 'insp-model-top');
-    const tag = el('span', 'insp-port-tag', 'PointBuffer');
-    tag.style.setProperty('--port-color', PORT_COLORS.PointBuffer);
-    const pill = el('span', 'insp-status-pill');
-    const loadBtn = el('button', 'primary', 'Load MoveNet');
-    loadBtn.type = 'button';
-    loadBtn.addEventListener('click', () => this.callbacks.onLoadPose());
-    top.append(tag, pill, loadBtn);
-
-    const statusLine = el('div', 'status-line');
-    card.append(top, statusLine);
-    body.append(card);
-
-    this.refs.poseLoadBtn = loadBtn;
-    this.refs.posePillEl = pill;
-    this.refs.poseStatusEl = statusLine;
-
-    const cadenceKey = resolveParamKey(node, spec, ['cadence']);
-    this.addSlider(body, node, spec, {
-      key: cadenceKey,
-      label: 'Cadence',
-      min: 1,
-      max: 8,
-      step: 1,
-      fallback: 2,
-      format: formatCadence,
-    });
-  }
-
-  private buildFeedbackTrailControls(body: HTMLElement, node: PatchNode, spec: NodeSpec): void {
-    body.append(el('h3', 'insp-section-title', 'Temporal Feedback Loop'));
-
-    const decayKey = resolveParamKey(node, spec, ['trailDecay', 'decay', 'persistence']);
-    this.addSlider(body, node, spec, {
-      key: decayKey,
-      label: 'Trail Persistence',
-      min: 0.75,
-      max: 0.98,
-      step: 0.01,
-      fallback: 0.93,
-      format: (v) => v.toFixed(2),
-    });
-
-    const gainKey = resolveParamKey(node, spec, ['trailGain', 'gain', 'intensity']);
-    this.addSlider(body, node, spec, {
-      key: gainKey,
-      label: 'Trail Gain',
-      min: 0,
-      max: 1.5,
-      step: 0.05,
-      fallback: 1.0,
-      format: (v) => v.toFixed(2),
-    });
-  }
-
-  private buildOutputStageControls(body: HTMLElement, node: PatchNode, spec: NodeSpec): void {
-    body.append(el('h3', 'insp-section-title', 'Stage Output Mode'));
-
-    const viewModeKey = resolveParamKey(node, spec, ['viewMode', 'mode']);
-    const activeView = getStrParam(node, spec, viewModeKey, 'refract') as ViewMode;
-    const grid = el('div', 'btn-grid');
-    const viewBtns = new Map<ViewMode, HTMLButtonElement>();
-
-    for (const item of OUTPUT_VIEW_MODES) {
-      const btn = el('button', item.span ? 'span-3' : undefined, item.label);
-      btn.type = 'button';
-      btn.dataset.view = item.mode;
-      btn.classList.toggle('active', item.mode === activeView);
-      btn.addEventListener('click', () => {
-        for (const [m, b] of viewBtns) {
-          b.classList.toggle('active', m === item.mode);
+    // Bind tabs
+    for (const tabBtn of this.container.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
+      tabBtn.addEventListener('click', () => {
+        const nextTab = tabBtn.dataset.tab as InspectorTab;
+        if (nextTab !== this.activeTab) {
+          this.activeTab = nextTab;
+          if (this.currentNode && this.currentState) {
+            this.renderedKey = '';
+            this.render(this.currentNode, this.currentState, this.currentPeeking, this.currentWire);
+          }
         }
-        this.callbacks.onUpdateParams(node.id, { [viewModeKey]: item.mode });
       });
-      viewBtns.set(item.mode, btn);
-      grid.append(btn);
     }
 
-    body.append(grid);
-    this.refs.viewBtns = viewBtns;
-    this.refs.viewModeKey = viewModeKey;
+    this.container.querySelector('[data-action="peek"]')?.addEventListener('click', () => {
+      this.callbacks.onTogglePeek(node.id);
+    });
 
-    const gainKey = resolveParamKey(node, spec, ['intensity', 'effectGain', 'gain']);
-    this.addSlider(body, node, spec, {
-      key: gainKey,
-      label: 'Effect Gain',
-      min: 0,
-      max: 1.5,
-      step: 0.05,
-      fallback: 0.7,
-      format: (v) => v.toFixed(2),
+    if (this.activeTab === 'controls') {
+      this.bindControlsEvents(node);
+    }
+  }
+
+  private buildHoodHtml(kind: NodeKind): string {
+    const doc = NODE_TECH_DOCS[kind];
+    const spec = NODE_CATALOG[kind];
+    return `
+      <div class="hood-block">
+        <p class="insp-desc">${escapeHtml(spec.description)}</p>
+        <div class="hood-contract">
+          <span class="xk">GPU CONTRACT</span>
+          <code>${escapeHtml(doc.contract)}</code>
+        </div>
+        <ul class="hood-list">
+          ${doc.mechanics.map((m) => `<li>${escapeHtml(m)}</li>`).join('')}
+        </ul>
+      </div>
+    `;
+  }
+
+  private buildWgslHtml(kind: NodeKind): string {
+    const doc = NODE_TECH_DOCS[kind];
+    return `
+      <div class="wgsl-block">
+        <div class="wgsl-meta">
+          <span>${escapeHtml(doc.wgslFile ?? 'shader.wgsl')}</span>
+          <span class="muted">READ-ONLY</span>
+        </div>
+        <pre class="wgsl-pre"><code>${escapeHtml(doc.wgslSource ?? '')}</code></pre>
+      </div>
+    `;
+  }
+
+  private buildControlsHtml(node: PatchNode, state: InspectorModelState): string {
+    switch (node.kind) {
+      case 'videoSource':
+        return `
+          <div class="btn-row">
+            <button type="button" data-src-kind="synth" class="${state.sourceKind === 'synth' ? 'active' : ''}">Synth</button>
+            <button type="button" data-src-kind="webcam" class="${state.sourceKind === 'webcam' ? 'active' : ''}">Webcam</button>
+            <button type="button" data-action="pick-video" class="${state.sourceKind === 'file' ? 'active' : ''}">Video File</button>
+          </div>
+          <button type="button" data-action="toggle-pause">${state.paused ? 'Resume' : 'Pause'}</button>
+          <p class="hint">Drop any MP4/WebM directly onto the stage canvas.</p>
+        `;
+
+      case 'opticalFlow': {
+        const gain = getParam<number>(node, 'advectGain', 0.85);
+        return `
+          <label class="control">
+            <span>Advection Gain</span>
+            <span class="val" data-val="advectGain">${gain.toFixed(2)}</span>
+            <input type="range" data-param="advectGain" min="0" max="1" step="0.05" value="${gain}" />
+          </label>
+          <p class="hint">3-level Gaussian pyramid (64×36 → 128×72 → 256×144) running every display frame.</p>
+        `;
+      }
+
+      case 'depthModel': {
+        const modelUrl = getParam<string>(node, 'modelUrl', DEPTH_PRESETS[0].url);
+        const ioMode = getParam<string>(node, 'ioMode', 'worker-isolated') as IoMode;
+        const modelSize = getParam<number>(node, 'modelSize', 252);
+        const cadence = getParam<number>(node, 'cadence', 4);
+        const tokens = Math.round((modelSize / 14) ** 2);
+        return `
+          <select data-param="modelUrl" aria-label="Depth model preset">
+            ${DEPTH_PRESETS.map(
+              (p) => `<option value="${escapeHtml(p.url)}" ${p.url === modelUrl ? 'selected' : ''}>${escapeHtml(p.label)}</option>`,
+            ).join('')}
+          </select>
+          <div class="btn-row">
+            <button type="button" class="primary" data-action="load-depth" ${state.depthLoading ? 'disabled' : ''}>Load Depth</button>
+            <button type="button" data-action="load-local-depth" ${state.depthLoading ? 'disabled' : ''}>Local .onnx</button>
+          </div>
+          <div class="status-line" data-status="depth">${escapeHtml(state.depthStatus)}</div>
+
+          <div class="two-col">
+            <label class="control">
+              <span>IO Path</span>
+              <select data-param="ioMode">
+                <option value="worker-isolated" ${ioMode === 'worker-isolated' ? 'selected' : ''}>Worker Isolated</option>
+                <option value="zero-copy" ${ioMode === 'zero-copy' ? 'selected' : ''}>Zero-Copy (Main)</option>
+                <option value="naive-cpu" ${ioMode === 'naive-cpu' ? 'selected' : ''}>Naive CPU</option>
+              </select>
+            </label>
+            <label class="control">
+              <span>ViT Size</span>
+              <select data-param="modelSize" data-num="true">
+                ${[224, 252, 280, 336, 392, 518]
+                  .map((sz) => `<option value="${sz}" ${sz === modelSize ? 'selected' : ''}>${sz}px</option>`)
+                  .join('')}
+              </select>
+            </label>
+          </div>
+          <div class="hint mono-hint">Tokens: <strong data-val="vitTokens">${tokens}</strong> patches · Attention O(N²): <strong data-val="vitFlops">${((tokens * tokens) / 1000).toFixed(0)}k</strong></div>
+
+          ${ioMode === 'naive-cpu' ? '<div class="warn-callout">Naive CPU forces 2 blocking readbacks per tick — outgoing wire turns crimson.</div>' : ''}
+
+          <label class="control">
+            <span>Cadence</span>
+            <span class="val" data-val="cadence">${cadence === 1 ? 'Every frame' : `Every ${cadence} frames`}</span>
+            <input type="range" data-param="cadence" min="1" max="12" step="1" value="${cadence}" />
+          </label>
+        `;
+      }
+
+      case 'maskModel': {
+        const maskSize = getParam<number>(node, 'maskSize', 256);
+        const cadence = getParam<number>(node, 'cadence', 4);
+        return `
+          <button type="button" class="primary" data-action="load-mask" ${state.maskLoading ? 'disabled' : ''}>Load MODNet (25 MB)</button>
+          <div class="status-line" data-status="mask">${escapeHtml(state.maskStatus)}</div>
+          <label class="control">
+            <span>Matte Resolution</span>
+            <select data-param="maskSize" data-num="true">
+              ${[256, 320, 384, 512]
+                .map((sz) => `<option value="${sz}" ${sz === maskSize ? 'selected' : ''}>${sz}px</option>`)
+                .join('')}
+            </select>
+          </label>
+          <label class="control">
+            <span>Cadence</span>
+            <span class="val" data-val="cadence">Every ${cadence} frames</span>
+            <input type="range" data-param="cadence" min="1" max="12" step="1" value="${cadence}" />
+          </label>
+        `;
+      }
+
+      case 'poseModel': {
+        const cadence = getParam<number>(node, 'cadence', 2);
+        return `
+          <button type="button" class="primary" data-action="load-pose" ${state.poseLoading ? 'disabled' : ''}>Load MoveNet Lightning (9 MB)</button>
+          <div class="status-line" data-status="pose">${escapeHtml(state.poseStatus)}</div>
+          <label class="control">
+            <span>Cadence</span>
+            <span class="val" data-val="cadence">Every ${cadence} frames</span>
+            <input type="range" data-param="cadence" min="1" max="8" step="1" value="${cadence}" />
+          </label>
+        `;
+      }
+
+      case 'detectModel': {
+        const modelUrl = getParam<string>(node, 'modelUrl', YOLOV8N_URL);
+        const conf = getParam<number>(node, 'confThreshold', 0.35);
+        const classFilter = getParam<number>(node, 'classFilter', -1);
+        const cadence = getParam<number>(node, 'cadence', 3);
+        const boxesText =
+          state.detectedBoxes.length > 0
+            ? state.detectedBoxes
+                .slice(0, 4)
+                .map((b) => `${b.label} ${Math.round(b.score * 100)}%`)
+                .join(' · ')
+            : state.detectReady
+              ? 'No detections above threshold'
+              : 'Load YOLO to populate BoxBuffer';
+
+        return `
+          <select data-param="modelUrl" aria-label="YOLO model preset">
+            ${DETECT_PRESETS.map(
+              (p) => `<option value="${escapeHtml(p.url)}" ${p.url === modelUrl ? 'selected' : ''}>${escapeHtml(p.label)}</option>`,
+            ).join('')}
+          </select>
+          <button type="button" class="primary" data-action="load-detect" ${state.detectLoading ? 'disabled' : ''}>Load YOLO Detector</button>
+          <div class="status-line" data-status="detect">${escapeHtml(state.detectStatus)}</div>
+          <div class="status-line mono-accent" data-detect-boxes>${escapeHtml(boxesText)}</div>
+
+          <label class="control">
+            <span>Class Filter</span>
+            <select data-param="classFilter" data-num="true">
+              ${CLASS_FILTERS.map(
+                (c) => `<option value="${c.id}" ${c.id === classFilter ? 'selected' : ''}>${escapeHtml(c.label)}</option>`,
+              ).join('')}
+            </select>
+          </label>
+
+          <label class="control">
+            <span>Confidence Threshold</span>
+            <span class="val" data-val="confThreshold">${conf.toFixed(2)}</span>
+            <input type="range" data-param="confThreshold" min="0.1" max="0.85" step="0.05" value="${conf}" />
+          </label>
+
+          <label class="control">
+            <span>Cadence</span>
+            <span class="val" data-val="cadence">Every ${cadence} frames</span>
+            <input type="range" data-param="cadence" min="1" max="12" step="1" value="${cadence}" />
+          </label>
+        `;
+      }
+
+      case 'roiCrop': {
+        const padding = getParam<number>(node, 'padding', 0.08);
+        return `
+          <label class="control">
+            <span>ROI Margin Padding</span>
+            <span class="val" data-val="padding">${Math.round(padding * 100)}%</span>
+            <input type="range" data-param="padding" min="0" max="0.35" step="0.01" value="${padding}" />
+          </label>
+          <p class="hint">Samples primary BoxBuffer coordinates directly on GPU into a 320×320 rgba8unorm texture (zero CPU slice).</p>
+        `;
+      }
+
+      case 'feedbackTrail': {
+        const decay = getParam<number>(node, 'decay', 0.93);
+        const intensity = getParam<number>(node, 'intensity', 0.75);
+        return `
+          <label class="control">
+            <span>Trail Persistence</span>
+            <span class="val" data-val="decay">${decay.toFixed(2)}</span>
+            <input type="range" data-param="decay" min="0.75" max="0.98" step="0.01" value="${decay}" />
+          </label>
+          <label class="control">
+            <span>Injection Gain</span>
+            <span class="val" data-val="intensity">${intensity.toFixed(2)}</span>
+            <input type="range" data-param="intensity" min="0" max="1.5" step="0.05" value="${intensity}" />
+          </label>
+        `;
+      }
+
+      case 'outputStage': {
+        const viewMode = getParam<string>(node, 'viewMode', 'refract') as ViewMode;
+        const intensity = getParam<number>(node, 'intensity', 0.7);
+        return `
+          <div class="btn-grid">
+            ${STAGE_VIEW_MODES.map(
+              (m) =>
+                `<button type="button" data-view-mode="${m.mode}" class="${m.mode === viewMode ? 'active' : ''}">${escapeHtml(m.label)}</button>`,
+            ).join('')}
+          </div>
+          <label class="control">
+            <span>Effect / Field Gain</span>
+            <span class="val" data-val="intensity">${intensity.toFixed(2)}</span>
+            <input type="range" data-param="intensity" min="0" max="1.5" step="0.05" value="${intensity}" />
+          </label>
+        `;
+      }
+    }
+  }
+
+  private bindControlsEvents(node: PatchNode): void {
+    for (const input of this.container.querySelectorAll<HTMLInputElement>('input[type="range"][data-param]')) {
+      input.addEventListener('input', () => {
+        const key = input.dataset.param!;
+        const num = Number(input.value);
+        const valEl = this.container.querySelector<HTMLElement>(`[data-val="${key}"]`);
+        if (valEl) {
+          if (key === 'cadence') valEl.textContent = num === 1 ? 'Every frame' : `Every ${num} frames`;
+          else if (key === 'padding') valEl.textContent = `${Math.round(num * 100)}%`;
+          else valEl.textContent = num.toFixed(2);
+        }
+        this.callbacks.onUpdateParams(node.id, { [key]: num });
+      });
+    }
+
+    for (const select of this.container.querySelectorAll<HTMLSelectElement>('select[data-param]')) {
+      select.addEventListener('change', () => {
+        const key = select.dataset.param!;
+        const val = select.dataset.num === 'true' ? Number(select.value) : select.value;
+        this.callbacks.onUpdateParams(node.id, { [key]: val });
+        if (key === 'ioMode' || key === 'modelSize') {
+          if (this.currentNode && this.currentState) {
+            this.currentNode = { ...this.currentNode, params: { ...this.currentNode.params, [key]: val } };
+            this.renderedKey = '';
+            this.render(this.currentNode, this.currentState, this.currentPeeking, this.currentWire);
+          }
+        }
+      });
+    }
+
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-src-kind]')) {
+      btn.addEventListener('click', () => {
+        this.callbacks.onSelectSource(btn.dataset.srcKind as SourceKind);
+      });
+    }
+
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-view-mode]')) {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.viewMode as ViewMode;
+        for (const b of this.container.querySelectorAll<HTMLButtonElement>('[data-view-mode]')) {
+          b.classList.toggle('active', b === btn);
+        }
+        this.callbacks.onUpdateParams(node.id, { viewMode: mode });
+      });
+    }
+
+    this.container.querySelector('[data-action="pick-video"]')?.addEventListener('click', () => {
+      this.callbacks.onPickVideoFile();
+    });
+    this.container.querySelector('[data-action="toggle-pause"]')?.addEventListener('click', () => {
+      this.callbacks.onTogglePause();
+    });
+    this.container.querySelector('[data-action="load-depth"]')?.addEventListener('click', () => {
+      const sel = this.container.querySelector<HTMLSelectElement>('select[data-param="modelUrl"]');
+      this.callbacks.onLoadDepthUrl(sel?.value ?? DEPTH_PRESETS[0].url);
+    });
+    this.container.querySelector('[data-action="load-local-depth"]')?.addEventListener('click', () => {
+      this.callbacks.onPickLocalDepthOnnx();
+    });
+    this.container.querySelector('[data-action="load-mask"]')?.addEventListener('click', () => {
+      this.callbacks.onLoadMask();
+    });
+    this.container.querySelector('[data-action="load-pose"]')?.addEventListener('click', () => {
+      this.callbacks.onLoadPose();
+    });
+    this.container.querySelector('[data-action="load-detect"]')?.addEventListener('click', () => {
+      const sel = this.container.querySelector<HTMLSelectElement>('select[data-param="modelUrl"]');
+      this.callbacks.onLoadDetectUrl(sel?.value ?? YOLOV8N_URL);
     });
   }
 
-  private addSlider(
-    parent: HTMLElement,
-    node: PatchNode,
-    spec: NodeSpec,
-    opts: {
-      key: string;
-      label: string;
-      min: number;
-      max: number;
-      step: number;
-      fallback: number;
-      format: (v: number) => string;
-    },
-  ): void {
-    const current = getNumParam(node, spec, opts.key, opts.fallback);
-    const labelEl = el('label', 'control insp-slider-control');
-    const head = el('div', 'control-head');
-    const nameEl = el('span', undefined, opts.label);
-    const valueEl = el('span', 'val', opts.format(current));
-    head.append(nameEl, valueEl);
-
-    const input = el('input');
-    input.type = 'range';
-    input.min = String(opts.min);
-    input.max = String(opts.max);
-    input.step = String(opts.step);
-    input.value = String(current);
-
-    input.addEventListener('input', () => {
-      const num = Number(input.value);
-      valueEl.textContent = opts.format(num);
-      this.callbacks.onUpdateParams(node.id, { [opts.key]: num });
-    });
-
-    labelEl.append(head, input);
-    parent.append(labelEl);
-
-    this.refs.sliders.push({
-      key: opts.key,
-      input,
-      valueEl,
-      format: opts.format,
-    });
-  }
-
-  private addSelect(
-    parent: HTMLElement,
-    node: PatchNode,
-    spec: NodeSpec,
-    opts: {
-      key: string;
-      label: string;
-      numeric: boolean;
-      fallback: string;
-      options: ReadonlyArray<{ value: string; label: string }>;
-      onSync?: (val: string) => void;
-    },
-  ): void {
-    const labelEl = el('label', 'control');
-    labelEl.append(el('span', undefined, opts.label));
-
-    const select = el('select');
-    for (const opt of opts.options) {
-      const optionEl = el('option', undefined, opt.label);
-      optionEl.value = opt.value;
-      select.append(optionEl);
+  private syncNodeValues(node: PatchNode, state: InspectorModelState, isPeeking: boolean): void {
+    const peekBtn = this.container.querySelector<HTMLButtonElement>('[data-action="peek"]');
+    if (peekBtn) {
+      peekBtn.classList.toggle('active', isPeeking);
+      peekBtn.textContent = isPeeking ? 'Peeking' : 'Peek';
     }
-
-    const current = opts.numeric
-      ? String(getNumParam(node, spec, opts.key, Number(opts.fallback)))
-      : getStrParam(node, spec, opts.key, opts.fallback);
-    select.value = current;
-
-    select.addEventListener('change', () => {
-      const raw = select.value;
-      opts.onSync?.(raw);
-      this.callbacks.onUpdateParams(node.id, {
-        [opts.key]: opts.numeric ? Number(raw) : raw,
-      });
-    });
-
-    labelEl.append(select);
-    parent.append(labelEl);
-
-    this.refs.selects.push({
-      key: opts.key,
-      select,
-      numeric: opts.numeric,
-      onSync: opts.onSync,
-    });
+    this.updateStatus(state);
+    if (node.kind === 'outputStage') {
+      const mode = getParam<string>(node, 'viewMode', 'refract');
+      for (const b of this.container.querySelectorAll<HTMLButtonElement>('[data-view-mode]')) {
+        b.classList.toggle('active', b.dataset.viewMode === mode);
+      }
+    }
   }
 }

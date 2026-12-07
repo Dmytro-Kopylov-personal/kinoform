@@ -168,6 +168,37 @@ export const PATCH_PRESETS: readonly PatchPreset[] = [
     create: createPoseDipolePreset,
   },
   {
+    id: 'yolo-cascade',
+    label: 'Cascade ROI (Lab 04)',
+    description: '2-stage vision DAG: YOLOv8n BoxBuffer drives a zero-copy WGSL GPU ROI crop + selective refraction.',
+    create: () => ({
+      version: 1,
+      name: 'Cascade ROI',
+      nodes: [
+        makeNode('src-1', 'videoSource', 40, 185, { sourceKind: 'synth' }),
+        makeNode('flow-1', 'opticalFlow', 310, 80, { advectGain: 0.85 }),
+        makeNode('detect-1', 'detectModel', 310, 265, {
+          modelUrl: 'https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx',
+          confThreshold: 0.35,
+          classFilter: -1,
+          cadence: 3,
+        }),
+        makeNode('roi-1', 'roiCrop', 595, 185, { padding: 0.08 }),
+        makeNode('out-1', 'outputStage', 855, 155, { viewMode: 'detect', intensity: 0.72 }),
+      ],
+      edges: [
+        makeEdge('src-1', 'frame', 'flow-1', 'frame'),
+        makeEdge('src-1', 'frame', 'detect-1', 'frame'),
+        makeEdge('src-1', 'frame', 'roi-1', 'frame'),
+        makeEdge('detect-1', 'boxes', 'roi-1', 'boxes'),
+        makeEdge('src-1', 'frame', 'out-1', 'frame'),
+        makeEdge('flow-1', 'flow', 'out-1', 'flow'),
+        makeEdge('detect-1', 'boxes', 'out-1', 'boxes'),
+        makeEdge('roi-1', 'roi', 'out-1', 'roi'),
+      ],
+    }),
+  },
+  {
     id: 'full-studio',
     label: 'Full 3-Model Studio',
     description: 'All 7 GPU & neural stages wired concurrently: flow, depth, matte, pose, and feedback.',

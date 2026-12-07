@@ -1,7 +1,10 @@
 import type { DepthModelSize } from './ml/depthEngine';
 import type { MaskModelSize } from './ml/maskWorkerClient';
+import type { DetectedBox } from './ml/detectWorkerClient';
 
 export type SourceKind = 'synth' | 'webcam' | 'file';
+
+export type WorkspaceMode = 'pipeline' | 'patcher' | 'stage';
 
 export type ViewMode =
   | 'refract'
@@ -13,7 +16,8 @@ export type ViewMode =
   | 'split'
   | 'trails'
   | 'posefield'
-  | 'mask';
+  | 'mask'
+  | 'detect';
 
 export type IoMode = 'worker-isolated' | 'zero-copy' | 'naive-cpu';
 
@@ -28,6 +32,7 @@ export const VIEW_MODE_INDEX: Record<ViewMode, number> = {
   trails: 7,
   posefield: 8,
   mask: 9,
+  detect: 10,
 };
 
 export interface PipelineConfig {
@@ -40,6 +45,9 @@ export interface PipelineConfig {
   intensity: number;
   advectGain: number;
   trailDecay: number;
+  detectConfThreshold: number;
+  detectClassFilter: number;
+  roiPadding: number;
 }
 
 export interface GraphExecutionFlags {
@@ -49,6 +57,8 @@ export interface GraphExecutionFlags {
   useMask: boolean;
   useMaskWarp: boolean;
   usePose: boolean;
+  useDetect: boolean;
+  useRoi: boolean;
   useFeedback: boolean;
   depthFromSynth: boolean;
 }
@@ -61,13 +71,16 @@ export interface TelemetrySnapshot {
   slowLaneMs: number | null;
   maskMs: number | null;
   poseMs: number | null;
+  detectMs: number | null;
   activeKeypoints: number;
+  detectedBoxes: DetectedBox[];
   readbacksPerFrame: number;
   droppedFrames: number;
   gpuTimersSupported: boolean;
   modelReady: boolean;
   maskReady: boolean;
   poseReady: boolean;
+  detectReady: boolean;
   modelBusy: boolean;
   slowTickJustRan: boolean;
   effectiveModelSize: DepthModelSize | null;

@@ -2,13 +2,13 @@
 
 struct RenderUniforms {
   time: f32,
-  viewMode: u32,     // 0=refract, 1=contours, 2=kaleido, 3=depth, 4=flow, 5=source, 6=split, 7=trails, 8=posefield, 9=mask
+  viewMode: u32,     // 0=refract, 1=contours, 2=kaleido, 3=depth, 4=flow, 5=source, 6=split, 7=trails, 8=posefield, 9=mask, 10=detect
   intensity: f32,
   aspect: f32,
   hasMask: f32,
   hasPose: f32,
-  _pad0: f32,
-  _pad1: f32,
+  hasBoxes: f32,
+  hasRoi: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: RenderUniforms;
@@ -19,6 +19,8 @@ struct RenderUniforms {
 @group(0) @binding(5) var maskTex: texture_2d<f32>;
 @group(0) @binding(6) var feedbackTex: texture_2d<f32>;
 @group(0) @binding(7) var<storage, read> posePoints: array<vec4<f32>, 17>;
+@group(0) @binding(8) var<storage, read> boxes: array<vec4<f32>, 16>; // box i: rect = boxes[i*2] (x0,y0,x1,y1), meta = boxes[i*2+1] (score,classId,0,0)
+@group(0) @binding(9) var roiTex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -564,6 +566,157 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
       var col = mix(bgCol, srcRgb, alpha);
       let magenta = vec3<f32>(1.0, 0.18, 0.74);
       col = mix(col, magenta, contour * 0.95);
+      return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+
+    // Mode 10: Cascade Detect + Live GPU ROI PiP & Selective Box Refraction
+    case 10u: {
+      // All textureSample() and fwidth() calls execute in strict WGSL uniform control flow up front.
+      let fwUv = max(fwidth(uv), vec2<f32>(1e-5));
+      let srcRgb = textureSample(frameTex, linearSampler, uv).rgb;
+      let grad = sobelDepthGradient(uv);
+      let gradMag = length(grad);
+
+      let normal = normalize(vec3<f32>(-grad.x * 4.5, -grad.y * 4.5, 0.42));
+      let lensOffset = normal.xy * (0.022 * u.intensity);
+      let rawFlowOffset = flow * (0.24 * u.intensity);
+      let flowLen = length(rawFlowOffset);
+      let maxFlowOffset = 0.010 * u.intensity;
+      let flowOffset = select(
+        rawFlowOffset,
+        rawFlowOffset * (maxFlowOffset / max(flowLen, 1e-5)),
+        flowLen > maxFlowOffset,
+      );
+      let baseOffset = lensOffset + flowOffset;
+
+      let edgeMask = smoothstep(0.012, 0.075, gradMag);
+      let dispDir = normal.xy * (0.0075 * u.intensity * edgeMask);
+      let uvR = clamp(uv + baseOffset + dispDir, vec2<f32>(0.0), vec2<f32>(1.0));
+      let uvG = clamp(uv + baseOffset,           vec2<f32>(0.0), vec2<f32>(1.0));
+      let uvB = clamp(uv + baseOffset - dispDir, vec2<f32>(0.0), vec2<f32>(1.0));
+
+      let refrRgb = vec3<f32>(
+        textureSample(frameTex, linearSampler, uvR).r,
+        textureSample(frameTex, linearSampler, uvG).g,
+        textureSample(frameTex, linearSampler, uvB).b,
+      );
+
+      // Compute aspect-correct bottom-left square PiP (~22% screen height, 18px inset) and sample roiTex unconditionally
+      let pipH = 0.22;
+      let pipW = pipH / max(u.aspect, 0.001);
+      let padUv = clamp(fwUv * 18.0, vec2<f32>(0.008), vec2<f32>(0.06));
+      let pipMin = vec2<f32>(padUv.x, 1.0 - padUv.y - pipH);
+      let pipMax = vec2<f32>(padUv.x + pipW, 1.0 - padUv.y);
+      let pipUv = clamp((uv - pipMin) / max(pipMax - pipMin, vec2<f32>(1e-5)), vec2<f32>(0.0), vec2<f32>(1.0));
+      let roiRgb = textureSample(roiTex, linearSampler, pipUv).rgb;
+
+      var col = srcRgb;
+      let primaryCyan = vec3<f32>(0.220, 0.741, 0.973);   // #38bdf8
+      let secondaryAmber = vec3<f32>(0.984, 0.749, 0.141); // #fbbf24
+
+      // Selective optical glass refraction + delicate cyan tint strictly inside primary box boxes[0]
+      if (u.hasBoxes > 0.5) {
+        let b0Rect = boxes[0];
+        let b0Score = boxes[1].x;
+        let b0W = b0Rect.z - b0Rect.x;
+        let b0H = b0Rect.w - b0Rect.y;
+        if (b0Score > 0.05 && b0W > 0.005 && b0H > 0.005) {
+          let dxIn = min(uv.x - b0Rect.x, b0Rect.z - uv.x) / fwUv.x;
+          let dyIn = min(uv.y - b0Rect.y, b0Rect.w - uv.y) / fwUv.y;
+          let insidePx = min(dxIn, dyIn);
+          let inBoxMask = smoothstep(-0.5, 0.75, insidePx);
+
+          let ndotv = clamp(normal.z, 0.0, 1.0);
+          let fresnel = pow(max(1.0 - ndotv, 0.0001), 2.4) * edgeMask;
+          let refrMix = clamp(0.48 + 0.48 * u.intensity, 0.0, 0.96);
+          let boxCol = mix(srcRgb, refrRgb, refrMix)
+            + primaryCyan * (0.045 + fresnel * 0.30 * u.intensity);
+          col = mix(col, boxCol, inBoxMask);
+        }
+
+        // Render up to 8 detected boxes with crisp 1.5px corner L-brackets & top-edge confidence bars
+        for (var i: u32 = 0u; i < 8u; i = i + 1u) {
+          let rect = boxes[i * 2u];
+          let meta = boxes[i * 2u + 1u];
+          let score = clamp(meta.x, 0.0, 1.0);
+          let boxW = rect.z - rect.x;
+          let boxH = rect.w - rect.y;
+
+          if (score > 0.05 && boxW > 0.005 && boxH > 0.005) {
+            let dLeft = (uv.x - rect.x) / fwUv.x;
+            let dRight = (rect.z - uv.x) / fwUv.x;
+            let dTop = (uv.y - rect.y) / fwUv.y;
+            let dBottom = (rect.w - uv.y) / fwUv.y;
+
+            let minX = min(dLeft, dRight);
+            let minY = min(dTop, dBottom);
+            let boxWpx = boxW / fwUv.x;
+            let boxHpx = boxH / fwUv.y;
+
+            let armLen = clamp(min(boxWpx, boxHpx) * 0.18, 8.0, 24.0);
+            let strokeHalf = 0.75; // 1.5px crisp bracket stroke
+
+            // Subtle 1px perimeter hairline
+            let onVertHair = (1.0 - smoothstep(0.25, 0.95, abs(minX))) * step(-0.5, minY);
+            let onHorizHair = (1.0 - smoothstep(0.25, 0.95, abs(minY))) * step(-0.5, minX);
+            let hairline = max(onVertHair, onHorizHair);
+
+            // Crisp 1.5px corner L-brackets
+            let inCornerX = step(-strokeHalf, minX) * (1.0 - smoothstep(armLen - 0.5, armLen + 0.5, minX));
+            let inCornerY = step(-strokeHalf, minY) * (1.0 - smoothstep(armLen - 0.5, armLen + 0.5, minY));
+            let horizBracket = (1.0 - smoothstep(strokeHalf - 0.35, strokeHalf + 0.65, abs(minY))) * inCornerX;
+            let vertBracket = (1.0 - smoothstep(strokeHalf - 0.35, strokeHalf + 0.65, abs(minX))) * inCornerY;
+            let bracket = max(horizBracket, vertBracket);
+
+            // Crisp confidence progress bar along top edge of each box
+            let barYOffset = select(-4.0, 4.0, rect.y < fwUv.y * 10.0);
+            let dBarY = abs(dTop - barYOffset);
+            let inBarTrack = (1.0 - smoothstep(0.55, 1.35, dBarY))
+              * step(0.0, dLeft) * step(0.0, dRight);
+            let fillFrac = clamp(dLeft / max(boxWpx, 1.0), 0.0, 1.0);
+            let inBarFill = inBarTrack * (1.0 - smoothstep(score - 0.008, score + 0.008, fillFrac));
+
+            let accent = select(secondaryAmber, primaryCyan, i == 0u);
+            col = mix(col, vec3<f32>(0.03, 0.04, 0.06), inBarTrack * 0.62);
+            col = mix(col, accent, hairline * select(0.18, 0.28, i == 0u));
+            col = mix(col, accent, inBarFill * 0.92);
+            col = mix(col, accent, bracket * select(0.86, 0.96, i == 0u));
+          }
+        }
+      }
+
+      // Bottom-left framed GPU ROI PiP inset with crisp 1px cyan technical border
+      if (u.hasRoi > 0.5) {
+        let pLeft = (uv.x - pipMin.x) / fwUv.x;
+        let pRight = (pipMax.x - uv.x) / fwUv.x;
+        let pTop = (uv.y - pipMin.y) / fwUv.y;
+        let pBottom = (pipMax.y - uv.y) / fwUv.y;
+        let pipInsidePx = min(min(pLeft, pRight), min(pTop, pBottom));
+
+        // Subtle outer drop shadow for clean separation over bright video
+        let shadowMask = smoothstep(-5.0, -1.0, pipInsidePx) * (1.0 - smoothstep(-1.0, 0.0, pipInsidePx));
+        col = mix(col, col * 0.42, shadowMask);
+
+        // Live roiTex pixels from roiCrop.wgsl
+        let inPipMask = smoothstep(-0.5, 0.5, pipInsidePx);
+        col = mix(col, roiRgb, inPipMask);
+
+        // Crisp 1px cyan technical frame border
+        let pipBorder = 1.0 - smoothstep(0.35, 1.15, abs(pipInsidePx));
+        col = mix(col, primaryCyan, pipBorder * 0.92);
+
+        // Subtle 6px corner reticle ticks on the PiP frame
+        let pMinX = min(pLeft, pRight);
+        let pMinY = min(pTop, pBottom);
+        let tickX = step(-0.75, pMinX) * (1.0 - smoothstep(5.5, 6.5, pMinX));
+        let tickY = step(-0.75, pMinY) * (1.0 - smoothstep(5.5, 6.5, pMinY));
+        let pipTick = max(
+          (1.0 - smoothstep(0.5, 1.35, abs(pMinY))) * tickX,
+          (1.0 - smoothstep(0.5, 1.35, abs(pMinX))) * tickY,
+        );
+        col = mix(col, vec3<f32>(0.84, 0.96, 1.0), pipTick * 0.85);
+      }
+
       return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
 

@@ -10,6 +10,7 @@ import unpackDepthWgsl from '../shaders/unpackDepth.wgsl?raw';
 import unpackMaskWgsl from '../shaders/unpackMask.wgsl?raw';
 import warpDepthWgsl from '../shaders/warpDepth.wgsl?raw';
 import feedbackWgsl from '../shaders/feedback.wgsl?raw';
+import roiCropWgsl from '../shaders/roiCrop.wgsl?raw';
 import renderWgsl from '../shaders/render.wgsl?raw';
 
 import type { GpuContext } from './device';
@@ -24,6 +25,12 @@ import {
 import type { DepthWorkerClient, WorkerDepthResult } from '../ml/depthWorkerClient';
 import { MAX_MASK_SIZE, type MaskWorkerClient, type MaskWorkerResult } from '../ml/maskWorkerClient';
 import { POSE_KEYPOINT_COUNT, type PoseWorkerClient, type PoseWorkerResult } from '../ml/poseWorkerClient';
+import {
+  MAX_BOXES,
+  type DetectWorkerClient,
+  type DetectWorkerResult,
+  type DetectedBox,
+} from '../ml/detectWorkerClient';
 import type { VideoSourceManager } from '../media/videoSource';
 import {
   VIEW_MODE_INDEX,
@@ -46,6 +53,7 @@ const FIELD_W = 320;
 const FIELD_H = 180;
 const FEEDBACK_W = 480;
 const FEEDBACK_H = 270;
+const ROI_SIZE = 320;
 
 function ceilDiv(a: number, b: number): number {
   return Math.ceil(a / b);
@@ -58,6 +66,7 @@ export class KinoformPipeline {
   private readonly workerClient: DepthWorkerClient;
   private readonly maskClient: MaskWorkerClient;
   private readonly poseClient: PoseWorkerClient;
+  private readonly detectClient: DetectWorkerClient;
   private readonly source: VideoSourceManager;
 
   // Compute & Render Pipelines
@@ -76,6 +85,7 @@ export class KinoformPipeline {
   private catchUpAnchorPipeline: GPUComputePipeline;
   private projectDepthPipeline: GPUComputePipeline;
   private feedbackPipeline: GPUComputePipeline;
+  private roiCropPipeline: GPUComputePipeline;
   private renderPipeline: GPURenderPipeline;
 
   private sampler: GPUSampler;
@@ -110,14 +120,16 @@ export class KinoformPipeline {
   private anchorMaskTex: GPUTexture;
   private displayMask: [GPUTexture, GPUTexture];
 
-  // Feedback trail ping-pong textures
+  // Feedback trail ping-pong textures + GPU ROI crop output texture
   private feedbackTex: [GPUTexture, GPUTexture];
+  private roiTex: GPUTexture;
 
   // Persistent GPU Buffers
   private modelInputBuf: GPUBuffer;
   private uploadDepthBuf: GPUBuffer;
   private uploadMaskBuf: GPUBuffer;
   private posePointsBuf: GPUBuffer;
+  private boxesBuf: GPUBuffer;
   private boundsBuf: GPUBuffer;
   private unitBoundsBuf: GPUBuffer;
 
@@ -141,6 +153,7 @@ export class KinoformPipeline {
   private projectUniformBuf: GPUBuffer;
   private projectMaskUniformBuf: GPUBuffer;
   private feedbackUniformBuf: GPUBuffer;
+  private roiUniformBuf: GPUBuffer;
   private renderUniformBuf: GPUBuffer;
 
   // Ping-pong & cadence state
@@ -160,6 +173,7 @@ export class KinoformPipeline {
   private hasAnchor = false;
   private hasMaskData = false;
   private hasPoseData = false;
+  private hasBoxData = false;
   private pendingInFlightReset = false;
 
   // Staged slow-lane results
@@ -168,10 +182,13 @@ export class KinoformPipeline {
   private pendingWorker: WorkerDepthResult | null = null;
   private pendingMask: MaskWorkerResult | null = null;
   private pendingPose: PoseWorkerResult | null = null;
+  private pendingDetect: DetectWorkerResult | null = null;
   private lastSlowLaneMs: number | null = null;
   private lastMaskMs: number | null = null;
   private lastPoseMs: number | null = null;
+  private lastDetectMs: number | null = null;
   private lastActiveKeypoints = 0;
+  private lastDetectedBoxes: DetectedBox[] = [];
   private lastSlowErrorLogged = false;
 
   // Frame pacing telemetry
@@ -185,6 +202,7 @@ export class KinoformPipeline {
     workerClient: DepthWorkerClient,
     maskClient: MaskWorkerClient,
     poseClient: PoseWorkerClient,
+    detectClient: DetectWorkerClient,
     source: VideoSourceManager,
   ) {
     this.gpu = gpu;
@@ -192,6 +210,7 @@ export class KinoformPipeline {
     this.workerClient = workerClient;
     this.maskClient = maskClient;
     this.poseClient = poseClient;
+    this.detectClient = detectClient;
     this.source = source;
     this.timer = new GpuPassTimer(gpu.device, gpu.hasTimestampQuery);
 
@@ -270,6 +289,10 @@ export class KinoformPipeline {
       layout: 'auto',
       compute: { module: device.createShaderModule({ code: feedbackWgsl }), entryPoint: 'stepFeedback' },
     });
+    this.roiCropPipeline = device.createComputePipeline({
+      layout: 'auto',
+      compute: { module: device.createShaderModule({ code: roiCropWgsl }), entryPoint: 'cropRoi' },
+    });
 
     const renderModule = device.createShaderModule({ code: renderWgsl });
     this.renderPipeline = device.createRenderPipeline({
@@ -333,6 +356,7 @@ export class KinoformPipeline {
       makeTex(FEEDBACK_W, FEEDBACK_H, 'rgba16float'),
       makeTex(FEEDBACK_W, FEEDBACK_H, 'rgba16float'),
     ];
+    this.roiTex = makeTex(ROI_SIZE, ROI_SIZE, 'rgba8unorm');
 
     this.modelInputBuf = device.createBuffer({
       size: 3 * DEPTH_MODEL_SIZE * DEPTH_MODEL_SIZE * 4,
@@ -348,6 +372,10 @@ export class KinoformPipeline {
     });
     this.posePointsBuf = device.createBuffer({
       size: POSE_KEYPOINT_COUNT * 4 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.boxesBuf = device.createBuffer({
+      size: MAX_BOXES * 8 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.boundsBuf = device.createBuffer({
@@ -386,6 +414,7 @@ export class KinoformPipeline {
     this.projectUniformBuf = makeUniform(16);
     this.projectMaskUniformBuf = makeUniform(16);
     this.feedbackUniformBuf = makeUniform(32);
+    this.roiUniformBuf = makeUniform(16);
     this.renderUniformBuf = makeUniform(32);
 
     device.queue.writeBuffer(this.blitUniformBuf, 0, new Uint32Array([FRAME_W, FRAME_H, 0, 0]));
@@ -444,6 +473,8 @@ export class KinoformPipeline {
       useMask: true,
       useMaskWarp: config.warpEnabled,
       usePose: true,
+      useDetect: true,
+      useRoi: true,
       useFeedback: true,
       depthFromSynth: false,
     };
@@ -925,7 +956,7 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 8. Upload latest Pose PointBuffer (MoveNet 17 keypoints -> GPU storage buffer)
+    // 8. Upload latest Pose PointBuffer + YOLO BoxBuffer & run WGSL GPU ROI Crop
     if (this.pendingPose) {
       const p = this.pendingPose;
       this.pendingPose = null;
@@ -939,6 +970,44 @@ export class KinoformPipeline {
         p.points.byteOffset,
         p.points.byteLength,
       );
+    }
+
+    if (this.pendingDetect) {
+      const d = this.pendingDetect;
+      this.pendingDetect = null;
+      this.lastDetectMs = d.inferenceMs;
+      this.lastDetectedBoxes = d.boxes;
+      this.hasBoxData = d.boxes.length > 0;
+      device.queue.writeBuffer(
+        this.boxesBuf,
+        0,
+        d.boxBuffer.buffer,
+        d.boxBuffer.byteOffset,
+        d.boxBuffer.byteLength,
+      );
+    }
+
+    if (f.useRoi) {
+      const roiAb = new ArrayBuffer(16);
+      new Uint32Array(roiAb, 0, 2).set([ROI_SIZE, ROI_SIZE]);
+      new Float32Array(roiAb, 8, 2).set([config.roiPadding, f.useDetect && this.hasBoxData ? 1.0 : 0.0]);
+      device.queue.writeBuffer(this.roiUniformBuf, 0, roiAb);
+
+      const roiBg = device.createBindGroup({
+        layout: this.roiCropPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.roiUniformBuf } },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: this.frameTex.createView() },
+          { binding: 3, resource: { buffer: this.boxesBuf } },
+          { binding: 4, resource: this.roiTex.createView() },
+        ],
+      });
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(this.roiCropPipeline);
+      pass.setBindGroup(0, roiBg);
+      pass.dispatchWorkgroups(ceilDiv(ROI_SIZE, 8), ceilDiv(ROI_SIZE, 8));
+      pass.end();
     }
 
     // 9. Step 60-120fps Flow-Advected Feedback / Trail buffer
@@ -999,6 +1068,11 @@ export class KinoformPipeline {
       this.poseClient.isReady &&
       !this.poseClient.isBusy &&
       (this.frameCounter + 2) % poseCadence === 0;
+    const shouldLaunchDetect =
+      f.useDetect &&
+      this.detectClient.isReady &&
+      !this.detectClient.isBusy &&
+      (this.frameCounter + 3) % config.cadence === 0;
 
     if (shouldLaunchDepth && config.ioMode === 'zero-copy') {
       device.queue.writeBuffer(
@@ -1024,7 +1098,10 @@ export class KinoformPipeline {
 
     const needsSynthSnap =
       !useVideo &&
-      ((shouldLaunchDepth && config.ioMode === 'worker-isolated') || shouldLaunchMask || shouldLaunchPose);
+      ((shouldLaunchDepth && config.ioMode === 'worker-isolated') ||
+        shouldLaunchMask ||
+        shouldLaunchPose ||
+        shouldLaunchDetect);
 
     if (needsSynthSnap && this.synthSnapCtx) {
       const snapBg = device.createBindGroup({
@@ -1038,6 +1115,8 @@ export class KinoformPipeline {
           { binding: 5, resource: this.displayMask[currMaskDispIdx].createView() },
           { binding: 6, resource: this.feedbackTex[currFbIdx].createView() },
           { binding: 7, resource: { buffer: this.posePointsBuf } },
+          { binding: 8, resource: { buffer: this.boxesBuf } },
+          { binding: 9, resource: this.roiTex.createView() },
         ],
       });
       const snapPass = encoder.beginRenderPass({
@@ -1066,8 +1145,8 @@ export class KinoformPipeline {
       aspect,
       f.useMask && this.hasMaskData ? 1.0 : 0.0,
       f.usePose && this.hasPoseData ? 1.0 : 0.0,
-      0.0,
-      0.0,
+      f.useDetect && this.hasBoxData ? 1.0 : 0.0,
+      f.useRoi ? 1.0 : 0.0,
     ]);
     device.queue.writeBuffer(this.renderUniformBuf, 0, renderAb);
 
@@ -1082,6 +1161,8 @@ export class KinoformPipeline {
         { binding: 5, resource: this.displayMask[currMaskDispIdx].createView() },
         { binding: 6, resource: this.feedbackTex[currFbIdx].createView() },
         { binding: 7, resource: { buffer: this.posePointsBuf } },
+        { binding: 8, resource: { buffer: this.boxesBuf } },
+        { binding: 9, resource: this.roiTex.createView() },
       ],
     });
 
@@ -1200,6 +1281,25 @@ export class KinoformPipeline {
         });
     }
 
+    if (shouldLaunchDetect) {
+      const seqId = ++this.inferSeq;
+      void createImageBitmap(bitmapSource)
+        .then((bitmap) =>
+          this.detectClient.inferFromBitmap(
+            bitmap,
+            seqId,
+            config.detectConfThreshold,
+            config.detectClassFilter,
+          ),
+        )
+        .then((res) => {
+          if (res) this.pendingDetect = res;
+        })
+        .catch((err) => {
+          console.error('[Kinoform] YOLO worker error:', err);
+        });
+    }
+
     this.frameCounter += 1;
 
     return {
@@ -1210,13 +1310,16 @@ export class KinoformPipeline {
       slowLaneMs: this.lastSlowLaneMs,
       maskMs: this.lastMaskMs,
       poseMs: this.lastPoseMs,
+      detectMs: this.lastDetectMs,
       activeKeypoints: this.lastActiveKeypoints,
+      detectedBoxes: this.lastDetectedBoxes,
       readbacksPerFrame: readbacksThisFrame,
       droppedFrames: this.droppedFrames,
       gpuTimersSupported: this.timer.supported,
       modelReady,
       maskReady: this.maskClient.isReady,
       poseReady: this.poseClient.isReady,
+      detectReady: this.detectClient.isReady,
       modelBusy: this.isModelBusy(config),
       slowTickJustRan,
       effectiveModelSize:
@@ -1246,10 +1349,12 @@ export class KinoformPipeline {
     this.anchorMaskTex.destroy();
     this.displayMask.forEach((t) => t.destroy());
     this.feedbackTex.forEach((t) => t.destroy());
+    this.roiTex.destroy();
     this.modelInputBuf.destroy();
     this.uploadDepthBuf.destroy();
     this.uploadMaskBuf.destroy();
     this.posePointsBuf.destroy();
+    this.boxesBuf.destroy();
     this.boundsBuf.destroy();
     this.unitBoundsBuf.destroy();
   }

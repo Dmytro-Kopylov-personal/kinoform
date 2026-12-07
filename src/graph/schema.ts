@@ -6,6 +6,7 @@ export type PortType =
   | 'DepthField'
   | 'MaskField'
   | 'PointBuffer'
+  | 'BoxBuffer'
   | 'FeedbackField';
 
 export const PORT_COLORS: Record<PortType, string> = {
@@ -14,6 +15,7 @@ export const PORT_COLORS: Record<PortType, string> = {
   DepthField: '#f59e0b',
   MaskField: '#fb7185',
   PointBuffer: '#a78bfa',
+  BoxBuffer: '#22d3ee',
   FeedbackField: '#e879f9',
 };
 
@@ -23,6 +25,8 @@ export type NodeKind =
   | 'depthModel'
   | 'maskModel'
   | 'poseModel'
+  | 'detectModel'
+  | 'roiCrop'
   | 'feedbackTrail'
   | 'outputStage';
 
@@ -119,6 +123,36 @@ export const NODE_CATALOG: Record<NodeKind, NodeSpec> = {
     },
     peekView: 'posefield',
   },
+  detectModel: {
+    kind: 'detectModel',
+    title: 'YOLOv8n Detect',
+    lane: 'slow',
+    description: 'Off-main-thread YOLO object detector emitting GPU BoxBuffer (top 8 NMS detections).',
+    inputs: [{ id: 'frame', label: 'Frame', type: 'Texture2D' }],
+    outputs: [{ id: 'boxes', label: 'Boxes', type: 'BoxBuffer' }],
+    defaultParams: {
+      modelUrl: 'https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx',
+      confThreshold: 0.35,
+      classFilter: -1,
+      cadence: 3,
+    },
+    peekView: 'detect',
+  },
+  roiCrop: {
+    kind: 'roiCrop',
+    title: 'WGSL ROI Crop',
+    lane: 'fast',
+    description: 'Zero-copy GPU affine crop of the primary BoxBuffer region (320×320 rgba8unorm).',
+    inputs: [
+      { id: 'frame', label: 'Frame', type: 'Texture2D' },
+      { id: 'boxes', label: 'Boxes', type: 'BoxBuffer', optional: true },
+    ],
+    outputs: [{ id: 'roi', label: 'ROI Crop', type: 'Texture2D' }],
+    defaultParams: {
+      padding: 0.08,
+    },
+    peekView: 'detect',
+  },
   feedbackTrail: {
     kind: 'feedbackTrail',
     title: 'Feedback Trail',
@@ -150,6 +184,8 @@ export const NODE_CATALOG: Record<NodeKind, NodeSpec> = {
       { id: 'mask', label: 'Mask', type: 'MaskField', optional: true },
       { id: 'trails', label: 'Trails', type: 'FeedbackField', optional: true },
       { id: 'pose', label: 'Pose', type: 'PointBuffer', optional: true },
+      { id: 'boxes', label: 'Boxes', type: 'BoxBuffer', optional: true },
+      { id: 'roi', label: 'ROI Crop', type: 'Texture2D', optional: true },
     ],
     outputs: [],
     defaultParams: {

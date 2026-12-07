@@ -1148,3 +1148,1119 @@ input[type='range'] {
 #error-banner[hidden] {
   display: none;
 }
+
+
+/* ============================================================================
+   Kinoform Optical Flair — Fresnel Phase-Ring Emblem & Diffraction Hairlines
+   ============================================================================ */
+
+.kinoform-mark {
+  flex-shrink: 0;
+  color: var(--amber);
+  transition: color 240ms ease;
+}
+
+.kinoform-mark .kf-core {
+  fill: currentColor;
+  filter: drop-shadow(0 0 5px currentColor);
+}
+
+.kinoform-mark .kf-ring {
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  opacity: 0.72;
+  transform-origin: 12px 12px;
+}
+
+.kinoform-mark.live {
+  color: var(--ok);
+}
+
+.kinoform-mark.live .kf-r1 {
+  animation: kfPhaseSpin 14s linear infinite;
+}
+
+.kinoform-mark.live .kf-r2 {
+  animation: kfPhaseSpin 24s linear infinite reverse;
+}
+
+.kinoform-mark.live .kf-r3 {
+  stroke: var(--accent);
+  opacity: 0.65;
+}
+
+@keyframes kfPhaseSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Segmented 3-workspace switcher + lab pills */
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  gap: 2px;
+}
+
+.mode-btn {
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--muted) !important;
+  font-family: var(--mono);
+  font-size: 10px !important;
+  letter-spacing: 0.1em;
+  padding: 4px 9px !important;
+  border-radius: 5px !important;
+}
+
+.mode-btn:hover {
+  color: var(--text) !important;
+}
+
+.mode-btn.active {
+  background: rgba(56, 189, 248, 0.14) !important;
+  border-color: rgba(56, 189, 248, 0.42) !important;
+  color: var(--text-bright) !important;
+}
+
+.lab-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lab-pill {
+  font-family: var(--mono);
+  font-size: 10px !important;
+  padding: 4px 8px !important;
+  border-radius: 5px !important;
+  background: rgba(15, 23, 42, 0.55) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--muted) !important;
+  letter-spacing: 0.05em;
+}
+
+.lab-pill:hover {
+  color: var(--text-bright) !important;
+  border-color: var(--border-strong) !important;
+}
+
+.lab-pill.active {
+  background: rgba(248, 250, 252, 0.92) !important;
+  border-color: #f8fafc !important;
+  color: #07080c !important;
+  font-weight: 700;
+}
+
+/* Slim 1-line Lab Mission Strip */
+#lab-mission-bar {
+  position: fixed;
+  top: var(--topbar-h);
+  left: 0;
+  right: var(--sidebar-w);
+  height: 32px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+  background: rgba(9, 12, 19, 0.88);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+
+#app.sidebar-collapsed #lab-mission-bar,
+#app:has(#studio-sidebar.collapsed) #lab-mission-bar,
+#app.workspace-pipeline #lab-mission-bar,
+#app.workspace-stage #lab-mission-bar {
+  right: 0;
+}
+
+#lab-mission-bar[hidden] {
+  display: none;
+}
+
+.lab-mission-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.lab-mission-code {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+.lab-mission-title {
+  font-weight: 600;
+  color: var(--text-bright);
+  letter-spacing: 0.02em;
+}
+
+.lab-mission-sep {
+  color: var(--muted);
+}
+
+.lab-mission-text {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lab-mission-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Adjust patch-layer top when mission bar is visible */
+#app.has-mission-bar #patch-layer {
+  top: calc(var(--topbar-h) + 32px);
+}
+
+/* Subtle prismatic kinoform hairline on selected nodes and wires */
+.patch-node.selected {
+  box-shadow:
+    0 0 0 1px rgba(56, 189, 248, 0.55),
+    0 -1px 0 0 rgba(52, 211, 153, 0.35),
+    0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+.patch-wire.wire-selected {
+  stroke-width: 3.1;
+  stroke: #38bdf8;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.72));
+}
+
+/* ============================================================================
+   Inspector Precision Tabs, Wire X-Ray & WGSL Viewer
+   ============================================================================ */
+
+.inspector-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.insp-node-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.insp-eyebrow,
+.xray-eyebrow {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.insp-title {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text-bright);
+}
+
+.insp-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.insp-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  gap: 4px;
+}
+
+.insp-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 6px 8px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.insp-tab:hover {
+  color: var(--text);
+}
+
+.insp-tab.active {
+  color: var(--text-bright);
+  border-bottom-color: var(--accent);
+}
+
+.insp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.peek-toggle-btn {
+  padding: 4px 8px;
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.peek-toggle-btn.active {
+  background: var(--amber-dim);
+  border-color: var(--amber);
+  color: #fef3c7;
+}
+
+.mono-hint {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.mono-hint strong {
+  color: var(--text-bright);
+}
+
+.mono-accent {
+  color: var(--cyan);
+}
+
+.warn-callout {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #fecdd3;
+  background: rgba(136, 19, 55, 0.35);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+
+/* Wire X-Ray Panel */
+.wire-xray-panel {
+  border-top: 2px solid var(--accent);
+  padding-top: 8px;
+}
+
+.wire-xray-panel.is-readback {
+  border-top-color: var(--warn);
+}
+
+.xray-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.xray-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.xray-port {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.xray-route {
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-bright);
+}
+
+.xray-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.xray-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.xk {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.xv {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-bright);
+  text-align: right;
+}
+
+.xv.warn {
+  color: var(--warn);
+}
+
+.xv.ok {
+  color: var(--ok);
+}
+
+.xray-notes {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.danger-outline-btn {
+  width: 100%;
+  background: rgba(127, 29, 29, 0.22);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 7px 10px;
+  border-radius: 6px;
+}
+
+.danger-outline-btn:hover {
+  background: rgba(159, 18, 57, 0.42);
+  border-color: var(--warn);
+}
+
+/* Under the Hood & WGSL viewer */
+.hood-contract {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.hood-contract code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--cyan);
+  word-break: break-word;
+}
+
+.hood-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.wgsl-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--accent);
+}
+
+.wgsl-pre {
+  margin: 0;
+  max-height: 290px;
+  overflow: auto;
+  background: rgba(4, 6, 10, 0.9);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 9px;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  white-space: pre;
+}
+
+.quick-workers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.quick-worker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quick-worker-row button {
+  flex: 1;
+}
+
+/* ============================================================================
+   Workspace 1: Lab 00 — Browser Video Pipeline Swiss Technical Reference
+   ============================================================================ */
+
+#lab0-layer {
+  position: fixed;
+  top: var(--topbar-h);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  background:
+    radial-gradient(circle at 32% 44%, rgba(56, 189, 248, 0.045) 0%, transparent 46%),
+    repeating-radial-gradient(
+      circle at 32% 44%,
+      transparent 0px,
+      transparent 44px,
+      rgba(148, 163, 184, 0.03) 44px,
+      rgba(148, 163, 184, 0.03) 45px
+    ),
+    #07080c;
+  overflow: auto;
+}
+
+#lab0-layer[hidden] {
+  display: none;
+}
+
+.lab0-shell {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.lab0-shell.is-hidden {
+  display: none;
+}
+
+.lab0-header {
+  padding: 14px 20px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(8, 10, 16, 0.85);
+}
+
+.lab0-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.lab0-title {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.14em;
+  color: var(--text-bright);
+}
+
+.lab0-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.lab0-launch-btn {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: var(--text-bright);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 7px 14px;
+  border-radius: 6px;
+}
+
+.lab0-launch-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+.lab0-tracks-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.lab0-tracks {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lab0-track-pill {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.lab0-track-pill.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent);
+  color: var(--text-bright);
+}
+
+.lab0-track-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Live Hardware & Codec Audit Strip */
+.lab0-probe-strip {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 8px 20px;
+  background: rgba(11, 14, 22, 0.9);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.lab0-probe-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lab0-probe-label {
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.lab0-probe-item,
+.lab0-probe-codec {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.lab0-probe-k {
+  color: var(--muted);
+}
+
+.lab0-probe-v {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+
+.lab0-probe-v.is-ok {
+  color: var(--ok);
+}
+
+.lab0-probe-v.is-no {
+  color: var(--warn);
+}
+
+.lab0-probe-v.is-na {
+  color: var(--muted);
+}
+
+/* Main 2-column body */
+.lab0-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(320px, 1fr);
+  min-height: 0;
+}
+
+.lab0-left {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-right: 1px solid var(--border);
+}
+
+.lab0-schematic-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lab0-domain-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.lab0-domain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.lab0-domain-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.lab0-col-headers {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.lab0-col-header {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+  display: flex;
+  gap: 6px;
+}
+
+.lab0-col-idx {
+  color: var(--accent);
+}
+
+.lab0-schematic {
+  position: relative;
+}
+
+.lab0-edges-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.lab0-edge {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.35);
+  stroke-width: 1.4;
+  transition: opacity 150ms ease, stroke 150ms ease;
+}
+
+.lab0-edge.is-connected {
+  stroke: var(--accent);
+  stroke-width: 1.9;
+}
+
+.lab0-edge.is-warn {
+  stroke: rgba(251, 113, 133, 0.72);
+  stroke-dasharray: 4 3;
+}
+
+.lab0-edge.is-dimmed {
+  opacity: 0.14;
+}
+
+.lab0-edge-label {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.lab0-edge-label.is-warn {
+  fill: var(--warn);
+}
+
+.lab0-schematic-grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-rows: repeat(4, auto);
+  gap: 14px 12px;
+}
+
+.lab0-stage {
+  text-align: left;
+  background: rgba(11, 14, 22, 0.92);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--domain-color, var(--accent));
+  border-radius: 6px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease, opacity 150ms ease;
+}
+
+.lab0-stage:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.lab0-stage.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45), 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+.lab0-stage.is-trap {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: rgba(69, 10, 26, 0.42);
+}
+
+.lab0-stage.is-dimmed {
+  opacity: 0.24;
+}
+
+.lab0-stage-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.lab0-stage-domain {
+  color: var(--domain-color, var(--accent));
+}
+
+.lab0-stage-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-bright);
+}
+
+.lab0-stage-sub {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.lab0-stage-api {
+  margin-top: 2px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Bandwidth Calculator */
+.lab0-calc {
+  background: rgba(11, 14, 22, 0.88);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lab0-calc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lab0-calc-title {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-bright);
+}
+
+.lab0-calc-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lab0-calc-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lab0-calc-group {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.lab0-calc-btn {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 4px 8px;
+}
+
+.lab0-calc-btn.is-active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text-bright);
+}
+
+.lab0-calc-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.lab0-calc-kpi {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 9px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.lab0-calc-kpi-k {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+.lab0-calc-kpi-v {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.lab0-calc-kpi-v.is-warn {
+  color: var(--warn);
+}
+
+.lab0-calc-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.lab0-calc-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lab0-calc-row-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.lab0-calc-row-label {
+  color: var(--text);
+}
+
+.lab0-calc-row-note {
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+.lab0-calc-row-val {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+
+.lab0-calc-track {
+  height: 7px;
+  background: rgba(15, 23, 42, 0.85);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.lab0-calc-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 180ms ease;
+}
+
+/* Technical Spec Sheet Sidebar */
+.lab0-spec {
+  padding: 18px 20px;
+  background: rgba(9, 12, 19, 0.94);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.lab0-spec-eyebrow {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.lab0-spec-title {
+  margin: 4px 0 2px;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--text-bright);
+}
+
+.lab0-spec-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.lab0-spec-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.lab0-badge-domain,
+.lab0-badge-api,
+.lab0-badge-thread {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text);
+}
+
+.lab0-badge-thread.is-trap {
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fecdd3;
+}
+
+.lab0-spec-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lab0-spec-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.lab0-spec-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.lab0-support-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.lab0-support-table th,
+.lab0-support-table td {
+  border: 1px solid var(--border);
+  padding: 5px 8px;
+  text-align: center;
+}
+
+.lab0-support-table th {
+  color: var(--muted);
+  background: rgba(15, 23, 42, 0.65);
+  font-weight: 500;
+}
+
+.lab0-gotchas {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.lab0-code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.lab0-copy-btn {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 2px 7px;
+}
+
+.lab0-code {
+  margin: 0;
+  padding: 10px 12px;
+  background: rgba(4, 6, 10, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+  overflow-x: auto;
+}
+
+.lab0-colophon {
+  padding: 8px 20px;
+  border-top: 1px solid var(--border);
+  background: rgba(7, 9, 14, 0.95);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  color: rgba(139, 155, 180, 0.65);
+  text-align: center;
+}

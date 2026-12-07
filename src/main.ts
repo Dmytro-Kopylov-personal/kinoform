@@ -6,6 +6,7 @@ import { DepthEngine, type DepthModelSize } from './ml/depthEngine';
 import { DepthWorkerClient } from './ml/depthWorkerClient';
 import { MaskWorkerClient } from './ml/maskWorkerClient';
 import { PoseWorkerClient } from './ml/poseWorkerClient';
+import { DetectWorkerClient } from './ml/detectWorkerClient';
 import { VideoSourceManager } from './media/videoSource';
 import {
   NODE_CATALOG,
@@ -24,9 +25,11 @@ import {
 } from './graph/schema';
 import { PATCH_PRESETS, getPresetById } from './graph/presets';
 import { compilePatchGraph, type CompiledPatchPlan } from './graph/compiler';
+import { Lab0PipelineView } from './lab0/pipelineView';
+import { KINOFORM_LABS, buildWireXRay, type LabStep, type WireXRayInfo } from './labs/curriculum';
 import { PatchCanvas, type NodeRuntimeBadge } from './ui/patchCanvas';
 import { NodeInspector, type InspectorModelState } from './ui/inspector';
-import type { IoMode, SourceKind, TelemetrySnapshot, ViewMode } from './types';
+import type { IoMode, SourceKind, TelemetrySnapshot, ViewMode, WorkspaceMode } from './types';
 
 const MODNET_URL = 'https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx';
 const MOVENET_URL = 'https://huggingface.co/onnx-community/movenet-lightning-web/resolve/main/onnx/model.onnx';
@@ -63,7 +66,7 @@ class Sparkline {
     const { ctx, w, h } = this;
     ctx.clearRect(0, 0, w, h);
 
-    // 16.67ms (60fps) guide line
+    // 16.67ms (60fps) & 8.33ms (120fps) guide lines
     const y60 = h - (16.67 / 40) * h;
     ctx.strokeStyle = 'rgba(110, 231, 183, 0.25)';
     ctx.lineWidth = 1;
@@ -86,17 +89,25 @@ class Sparkline {
 async function boot(): Promise<void> {
   const appEl = must<HTMLElement>('#app');
   const stage = must<HTMLCanvasElement>('#stage');
+  const lab0Layer = must<HTMLElement>('#lab0-layer');
   const patchLayer = must<HTMLElement>('#patch-layer');
   const sidebar = must<HTMLElement>('#studio-sidebar');
   const inspectorRoot = must<HTMLElement>('#inspector-root');
-  const statusDot = must<HTMLElement>('#status-dot');
+  const kinoformMark = must<HTMLElement>('#kinoform-mark');
   const toastEl = must<HTMLElement>('#toast');
   const errorBanner = must<HTMLElement>('#error-banner');
 
-  const selectPreset = must<HTMLSelectElement>('#select-preset');
-  const btnTogglePatcher = must<HTMLButtonElement>('#btn-toggle-patcher');
-  const btnQuickWebcam = must<HTMLButtonElement>('#btn-quick-webcam');
+  const labPillsNav = must<HTMLElement>('#lab-pills');
+  const missionBar = must<HTMLElement>('#lab-mission-bar');
+  const missionCode = must<HTMLElement>('#lab-mission-code');
+  const missionTitle = must<HTMLElement>('#lab-mission-title');
+  const missionText = must<HTMLElement>('#lab-mission-text');
+  const btnNextLab = must<HTMLButtonElement>('#btn-next-lab');
+  const btnDismissLab = must<HTMLButtonElement>('#btn-dismiss-lab');
   const peekPill = must<HTMLElement>('#peek-pill');
+
+  const selectPreset = must<HTMLSelectElement>('#select-preset');
+  const btnQuickWebcam = must<HTMLButtonElement>('#btn-quick-webcam');
   const btnShareUrl = must<HTMLButtonElement>('#btn-share-url');
   const btnExportJson = must<HTMLButtonElement>('#btn-export-json');
   const btnImportJson = must<HTMLButtonElement>('#btn-import-json');
@@ -154,8 +165,17 @@ async function boot(): Promise<void> {
   const workerClient = new DepthWorkerClient();
   const maskClient = new MaskWorkerClient();
   const poseClient = new PoseWorkerClient();
+  const detectClient = new DetectWorkerClient();
   const source = new VideoSourceManager();
-  const pipeline = new KinoformPipeline(gpu, depthEngine, workerClient, maskClient, poseClient, source);
+  const pipeline = new KinoformPipeline(
+    gpu,
+    depthEngine,
+    workerClient,
+    maskClient,
+    poseClient,
+    detectClient,
+    source,
+  );
   const benchmark = new BenchmarkRecorder();
   let lastReport: BenchmarkReport | null = null;
 
@@ -166,19 +186,33 @@ async function boot(): Promise<void> {
     opt.textContent = `Preset: ${preset.label}`;
     selectPreset.appendChild(opt);
   }
-  selectPreset.value = 'full-studio';
 
-  // Restore patch from URL hash if present, else load Full 3-Model Studio preset
+  // Build Lab 00..05 pills in topbar
+  for (const lab of KINOFORM_LABS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'lab-pill';
+    btn.dataset.labId = lab.id;
+    btn.textContent = lab.number;
+    btn.title = `Lab ${lab.number}: ${lab.title}`;
+    labPillsNav.appendChild(btn);
+  }
+
   const hashGraph = decodeGraphFromHash(window.location.hash);
-  let graph: PatchGraph = hashGraph ?? PATCH_PRESETS[3].create();
+  let graph: PatchGraph = hashGraph ?? PATCH_PRESETS[0].create();
+  let workspace: WorkspaceMode = hashGraph ? 'patcher' : 'pipeline';
+  let activeLab: LabStep | null = hashGraph ? null : KINOFORM_LABS[0];
+  let missionDismissed = false;
+
   if (hashGraph) {
     showToast(`Loaded shared patch "${hashGraph.name}"`);
   }
 
   let selectedNodeId: string | null = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
+  let selectedEdgeId: string | null = null;
   let peekNodeId: string | null = null;
-  let patcherVisible = true;
   let plan: CompiledPatchPlan = compilePatchGraph(graph, null);
+  let latestSnap: TelemetrySnapshot | null = null;
 
   const modelState: InspectorModelState = {
     sourceKind: 'synth',
@@ -192,6 +226,10 @@ async function boot(): Promise<void> {
     poseStatus: 'Idle — 17 COCO keypoints (MoveNet 192px)',
     poseReady: false,
     poseLoading: false,
+    detectStatus: 'Idle — YOLOv8n / YOLO11n object detector (640px)',
+    detectReady: false,
+    detectLoading: false,
+    detectedBoxes: [],
   };
 
   const getPeekView = (): ViewMode | null => {
@@ -201,13 +239,80 @@ async function boot(): Promise<void> {
     return NODE_CATALOG[node.kind].peekView ?? null;
   };
 
-  const updateLiveDot = (): void => {
-    const anyLive = workerClient.isReady || depthEngine.isReady || maskClient.isReady || poseClient.isReady;
-    statusDot.classList.toggle('live', anyLive);
+  const updateLiveMark = (): void => {
+    const anyLive =
+      workerClient.isReady ||
+      depthEngine.isReady ||
+      maskClient.isReady ||
+      poseClient.isReady ||
+      detectClient.isReady;
+    kinoformMark.classList.toggle('live', anyLive);
   };
 
   const getCachedDepthBytes = (): Uint8Array | null =>
     workerClient.getCachedModelBytes() ?? depthEngine.getCachedModelBytes();
+
+  const buildSelectedWireXRay = (): WireXRayInfo | null => {
+    if (!selectedEdgeId) return null;
+    const edge = graph.edges.find((e) => e.id === selectedEdgeId);
+    if (!edge) return null;
+    const fromNode = graph.nodes.find((n) => n.id === edge.fromNode);
+    const toNode = graph.nodes.find((n) => n.id === edge.toNode);
+    if (!fromNode || !toNode) return null;
+    const outPort = NODE_CATALOG[fromNode.kind].outputs.find((p) => p.id === edge.fromPort);
+    return buildWireXRay({
+      edgeId: edge.id,
+      fromKind: fromNode.kind,
+      fromPort: edge.fromPort,
+      toKind: toNode.kind,
+      toPort: edge.toPort,
+      portType: outPort?.type ?? 'Texture2D',
+      isReadback: plan.readbackEdgeIds.has(edge.id),
+      displayFps: latestSnap?.fps ?? 60,
+      slowDepthMs: latestSnap?.slowLaneMs ?? null,
+      maskMs: latestSnap?.maskMs ?? null,
+      poseMs: latestSnap?.poseMs ?? null,
+      detectMs: latestSnap?.detectMs ?? null,
+      modelSize: plan.config.modelSize,
+      maskSize: plan.config.maskSize,
+      ioMode: plan.config.ioMode,
+    });
+  };
+
+  const syncWorkspaceDom = (): void => {
+    const isPipeline = workspace === 'pipeline';
+    const isPatcher = workspace === 'patcher';
+    const isStage = workspace === 'stage';
+
+    lab0Layer.hidden = !isPipeline;
+    lab0View.setVisible(isPipeline);
+
+    patchLayer.classList.toggle('hidden', !isPatcher);
+    patchCanvas.setVisible(isPatcher);
+
+    sidebar.hidden = isPipeline || isStage;
+    appEl.classList.toggle('stage-only', isStage);
+    appEl.classList.toggle('workspace-pipeline', isPipeline);
+    appEl.classList.toggle('workspace-stage', isStage);
+
+    const showMission = isPatcher && activeLab !== null && activeLab.id !== 'lab0' && !missionDismissed;
+    missionBar.hidden = !showMission;
+    appEl.classList.toggle('has-mission-bar', showMission);
+
+    if (showMission && activeLab) {
+      missionCode.textContent = `LAB ${activeLab.number}`;
+      missionTitle.textContent = activeLab.shortTitle.toUpperCase();
+      missionText.textContent = `${activeLab.experiment} → ${activeLab.observe}`;
+      btnNextLab.hidden = !activeLab.nextLabId;
+    }
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-workspace]')) {
+      btn.classList.toggle('active', btn.dataset.workspace === workspace);
+    }
+    for (const btn of labPillsNav.querySelectorAll<HTMLButtonElement>('[data-lab-id]')) {
+      btn.classList.toggle('active', activeLab !== null && btn.dataset.labId === activeLab.id);
+    }
+  };
 
   const syncUi = (fit = false): void => {
     const peekView = getPeekView();
@@ -217,14 +322,58 @@ async function boot(): Promise<void> {
       peekPill.textContent = `PEEK: ${peekView.toUpperCase()}`;
     }
 
-    patchCanvas.render(graph, plan, selectedNodeId, peekNodeId);
+    patchCanvas.render(graph, plan, selectedNodeId, peekNodeId, selectedEdgeId);
     if (fit) {
       patchCanvas.fitView(graph);
     }
 
     const selectedNode = selectedNodeId ? graph.nodes.find((n) => n.id === selectedNodeId) ?? null : null;
-    inspector.render(selectedNode, modelState, Boolean(selectedNode && peekNodeId === selectedNode.id));
+    const wireXRay = buildSelectedWireXRay();
+    inspector.render(selectedNode, modelState, Boolean(selectedNode && peekNodeId === selectedNode.id), wireXRay);
+    syncWorkspaceDom();
   };
+
+  const enterLab = (labId: string): void => {
+    const lab = KINOFORM_LABS.find((l) => l.id === labId);
+    if (!lab) return;
+    activeLab = lab;
+    missionDismissed = false;
+
+    if (lab.workspace === 'pipeline') {
+      workspace = 'pipeline';
+      syncWorkspaceDom();
+      return;
+    }
+
+    workspace = 'patcher';
+    if (lab.presetId) {
+      const preset = getPresetById(lab.presetId);
+      if (preset) {
+        graph = preset.create();
+        selectPreset.value = preset.id;
+      }
+    }
+    if (lab.initialViewMode) {
+      const outNode = graph.nodes.find((n) => n.kind === 'outputStage');
+      if (outNode) {
+        graph = updateNodeParams(graph, outNode.id, { viewMode: lab.initialViewMode });
+      }
+    }
+    peekNodeId = null;
+    selectedEdgeId = null;
+    selectedNodeId =
+      (lab.focusNodeKind ? graph.nodes.find((n) => n.kind === lab.focusNodeKind)?.id : null) ??
+      graph.nodes.find((n) => n.kind === 'outputStage')?.id ??
+      null;
+    syncUi(true);
+  };
+
+  const lab0View = new Lab0PipelineView(lab0Layer, {
+    adapter: gpu.adapter,
+    onLaunchPatcher: (labId) => {
+      enterLab(labId ?? 'lab1');
+    },
+  });
 
   const syncSourceMode = async (kind: SourceKind): Promise<void> => {
     try {
@@ -264,7 +413,7 @@ async function boot(): Promise<void> {
       }
       modelState.depthReady = true;
       pipeline.resetStats();
-      updateLiveDot();
+      updateLiveMark();
       showToast('Depth Anything V2 loaded');
     } catch (err) {
       modelState.depthStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -290,7 +439,7 @@ async function boot(): Promise<void> {
       }
       modelState.depthReady = true;
       pipeline.resetStats();
-      updateLiveDot();
+      updateLiveMark();
     } catch (err) {
       modelState.depthStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
@@ -309,7 +458,7 @@ async function boot(): Promise<void> {
       });
       modelState.maskReady = true;
       pipeline.resetStats();
-      updateLiveDot();
+      updateLiveMark();
       showToast('MODNet MaskField loaded');
     } catch (err) {
       modelState.maskStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -329,7 +478,7 @@ async function boot(): Promise<void> {
       });
       modelState.poseReady = true;
       pipeline.resetStats();
-      updateLiveDot();
+      updateLiveMark();
       showToast('MoveNet Pose PointBuffer loaded');
     } catch (err) {
       modelState.poseStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -339,9 +488,35 @@ async function boot(): Promise<void> {
     }
   };
 
+  const loadDetectUrl = async (url: string): Promise<void> => {
+    modelState.detectLoading = true;
+    inspector.updateStatus(modelState);
+    try {
+      await detectClient.loadFromUrl(url, (msg) => {
+        modelState.detectStatus = msg;
+        inspector.updateStatus(modelState);
+      });
+      modelState.detectReady = true;
+      pipeline.resetStats();
+      updateLiveMark();
+      showToast('YOLO BoxBuffer detector loaded');
+    } catch (err) {
+      modelState.detectStatus = `Error: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      modelState.detectLoading = false;
+      inspector.updateStatus(modelState);
+    }
+  };
+
   const patchCanvas = new PatchCanvas(patchLayer, {
     onSelectNode: (nodeId) => {
       selectedNodeId = nodeId;
+      selectedEdgeId = null;
+      syncUi();
+    },
+    onSelectEdge: (edgeId) => {
+      selectedEdgeId = edgeId;
+      selectedNodeId = null;
       syncUi();
     },
     onMoveNode: (nodeId, x, y) => {
@@ -353,12 +528,14 @@ async function boot(): Promise<void> {
     },
     onDisconnect: (edgeId) => {
       graph = disconnectEdge(graph, edgeId);
+      if (selectedEdgeId === edgeId) selectedEdgeId = null;
       syncUi();
     },
     onAddNode: (kind: NodeKind, x: number, y: number) => {
       const added = addNode(graph, kind, x, y);
       graph = added.graph;
       selectedNodeId = added.node.id;
+      selectedEdgeId = null;
       syncUi();
     },
     onRemoveNode: (nodeId) => {
@@ -379,9 +556,8 @@ async function boot(): Promise<void> {
       graph = updateNodeParams(graph, nodeId, patch);
       const nextPlan = compilePatchGraph(graph, getPeekView());
       plan = nextPlan;
-      patchCanvas.render(graph, plan, selectedNodeId, peekNodeId);
+      patchCanvas.render(graph, plan, selectedNodeId, peekNodeId, selectedEdgeId);
 
-      // Hot-swap cached Depth model bytes if IO path changed
       if (patch.ioMode && patch.ioMode !== prevIoMode) {
         pipeline.resetStats();
         const nextMode = patch.ioMode as IoMode;
@@ -416,24 +592,51 @@ async function boot(): Promise<void> {
     onLoadPose: () => {
       void loadPose();
     },
+    onLoadDetectUrl: (url) => {
+      void loadDetectUrl(url);
+    },
     onTogglePeek: (nodeId) => {
       peekNodeId = peekNodeId === nodeId ? null : nodeId;
       syncUi();
     },
+    onDisconnectEdge: (edgeId) => {
+      graph = disconnectEdge(graph, edgeId);
+      if (selectedEdgeId === edgeId) selectedEdgeId = null;
+      syncUi();
+    },
   });
 
-  // Initial render & center graph nicely
-  syncUi(true);
+  // Topbar workspace & lab navigation
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-workspace]')) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.workspace as WorkspaceMode;
+      workspace = next;
+      if (next === 'pipeline') {
+        activeLab = KINOFORM_LABS[0];
+      } else if (activeLab?.id === 'lab0') {
+        activeLab = KINOFORM_LABS[1];
+      }
+      syncUi(next === 'patcher');
+    });
+  }
 
-  const togglePatcher = (): void => {
-    patcherVisible = !patcherVisible;
-    patchCanvas.setVisible(patcherVisible);
-    patchLayer.classList.toggle('hidden', !patcherVisible);
-    appEl.classList.toggle('stage-only', !patcherVisible);
-    btnTogglePatcher.classList.toggle('active', patcherVisible);
-  };
+  labPillsNav.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-lab-id]');
+    if (btn?.dataset.labId) {
+      enterLab(btn.dataset.labId);
+    }
+  });
 
-  btnTogglePatcher.addEventListener('click', togglePatcher);
+  btnNextLab.addEventListener('click', () => {
+    if (activeLab?.nextLabId) {
+      enterLab(activeLab.nextLabId);
+    }
+  });
+
+  btnDismissLab.addEventListener('click', () => {
+    missionDismissed = true;
+    syncWorkspaceDom();
+  });
 
   btnQuickWebcam.addEventListener('click', () => {
     void syncSourceMode(source.kind === 'webcam' ? 'synth' : 'webcam');
@@ -443,7 +646,9 @@ async function boot(): Promise<void> {
     const preset = getPresetById(selectPreset.value);
     if (!preset) return;
     graph = preset.create();
+    workspace = 'patcher';
     peekNodeId = null;
+    selectedEdgeId = null;
     selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
     syncUi(true);
     showToast(`Switched to "${preset.label}"`);
@@ -452,10 +657,9 @@ async function boot(): Promise<void> {
   btnShareUrl.addEventListener('click', async () => {
     const hash = encodeGraphToHash(graph);
     window.history.replaceState(null, '', hash);
-    const fullUrl = window.location.href;
     try {
-      await navigator.clipboard.writeText(fullUrl);
-      showToast('Shareable patch URL copied!');
+      await navigator.clipboard.writeText(window.location.href);
+      showToast('Shareable patch URL copied');
     } catch {
       showToast('Updated URL hash — copy from address bar');
     }
@@ -478,9 +682,10 @@ async function boot(): Promise<void> {
     const file = inputPatchJson.files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
-      graph = deserializeGraph(text);
+      graph = deserializeGraph(await file.text());
+      workspace = 'patcher';
       peekNodeId = null;
+      selectedEdgeId = null;
       selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
       syncUi(true);
       showToast(`Imported "${graph.name}"`);
@@ -528,7 +733,9 @@ async function boot(): Promise<void> {
     } else if (name.endsWith('.json')) {
       try {
         graph = deserializeGraph(await file.text());
+        workspace = 'patcher';
         peekNodeId = null;
+        selectedEdgeId = null;
         syncUi(true);
         showToast(`Loaded patch "${graph.name}"`);
       } catch (err) {
@@ -558,6 +765,7 @@ async function boot(): Promise<void> {
       viewMode: plan.config.viewMode,
       maskActive: plan.useMask && maskClient.isReady,
       poseActive: plan.usePose && poseClient.isReady,
+      detectActive: plan.useDetect && detectClient.isReady,
     });
   });
 
@@ -582,17 +790,19 @@ async function boot(): Promise<void> {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     if (e.key === 'Tab') {
       e.preventDefault();
-      togglePatcher();
+      workspace = workspace === 'stage' ? 'patcher' : 'stage';
+      syncUi(workspace === 'patcher');
     } else if (e.key === 'h' || e.key === 'H') {
       sidebar.classList.toggle('collapsed');
     } else if (e.key === ' ') {
       e.preventDefault();
       modelState.paused = source.togglePause();
       inspector.updateStatus(modelState);
-    } else if (e.key === 'Escape' && peekNodeId) {
+    } else if (e.key === 'Escape' && (peekNodeId || selectedEdgeId)) {
       peekNodeId = null;
+      selectedEdgeId = null;
       syncUi();
-    } else if (keyViewMap[e.key]) {
+    } else if (keyViewMap[e.key] && workspace !== 'pipeline') {
       peekNodeId = null;
       const outNode = graph.nodes.find((n) => n.kind === 'outputStage');
       if (outNode) {
@@ -601,6 +811,9 @@ async function boot(): Promise<void> {
       }
     }
   });
+
+  // Initial sync
+  syncUi(true);
 
   let lastHudUpdate = 0;
   let maxReadbacksWindow = 0;
@@ -612,7 +825,7 @@ async function boot(): Promise<void> {
       switch (node.kind) {
         case 'videoSource':
           badges[node.id] = {
-            text: source.paused ? 'PAUSED' : `${source.kind.toUpperCase()}`,
+            text: source.paused ? 'PAUSED' : source.kind.toUpperCase(),
             state: source.paused ? 'idle' : 'fast',
           };
           break;
@@ -655,6 +868,23 @@ async function boot(): Promise<void> {
               }
             : { text: modelState.poseLoading ? 'LOADING' : 'IDLE', state: 'idle' };
           break;
+        case 'detectModel':
+          badges[node.id] = snap.detectReady
+            ? {
+                text:
+                  snap.detectMs !== null
+                    ? `${snap.detectedBoxes.length} box · ${snap.detectMs.toFixed(0)}ms`
+                    : 'LIVE',
+                state: 'live',
+              }
+            : { text: modelState.detectLoading ? 'LOADING' : 'IDLE', state: 'idle' };
+          break;
+        case 'roiCrop':
+          badges[node.id] = {
+            text: plan.useRoi ? 'GPU 320px' : 'UNWIRED',
+            state: plan.useRoi ? 'fast' : 'idle',
+          };
+          break;
         case 'feedbackTrail':
           badges[node.id] = {
             text: plan.useFeedback ? 'FAST 120Hz' : 'UNWIRED',
@@ -673,6 +903,7 @@ async function boot(): Promise<void> {
   };
 
   const updateHud = (snap: TelemetrySnapshot, now: number): void => {
+    latestSnap = snap;
     maxReadbacksWindow = Math.max(maxReadbacksWindow, snap.readbacksPerFrame);
     sparkline.push(snap.dtMs, snap.slowTickJustRan);
 
@@ -709,10 +940,17 @@ async function boot(): Promise<void> {
     if (now - lastHudUpdate < 125) return;
     lastHudUpdate = now;
 
+    modelState.detectedBoxes = snap.detectedBoxes;
+    if (selectedNodeId && workspace === 'patcher') {
+      inspector.updateStatus(modelState);
+    }
+
     mFps.textContent = snap.fps.toFixed(1);
     mFast.textContent =
       snap.fastLaneGpuMs !== null ? `${snap.fastLaneGpuMs.toFixed(2)} ms` : `${snap.frameMs.toFixed(1)} ms`;
-    mSlow.textContent = snap.slowLaneMs !== null ? `${snap.slowLaneMs.toFixed(1)} ms` : '-- ms';
+    const depthStr = snap.slowLaneMs !== null ? `${snap.slowLaneMs.toFixed(0)}ms` : '--';
+    const detStr = snap.detectMs !== null ? `${snap.detectMs.toFixed(0)}ms` : '--';
+    mSlow.textContent = `${depthStr} / ${detStr}`;
     const maskStr = snap.maskMs !== null ? `${snap.maskMs.toFixed(0)}ms` : '--';
     const poseStr = snap.poseMs !== null ? `${snap.poseMs.toFixed(0)}ms` : '--';
     mExtra.textContent = `${maskStr} / ${poseStr}`;
@@ -722,7 +960,7 @@ async function boot(): Promise<void> {
     mDrops.classList.toggle('warn', snap.droppedFrames > 0);
     maxReadbacksWindow = 0;
 
-    if (patcherVisible) {
+    if (workspace === 'patcher') {
       patchCanvas.updateBadges(buildNodeBadges(snap));
     }
   };
@@ -735,6 +973,8 @@ async function boot(): Promise<void> {
       useMask: plan.useMask,
       useMaskWarp: plan.useMaskWarp,
       usePose: plan.usePose,
+      useDetect: plan.useDetect,
+      useRoi: plan.useRoi,
       useFeedback: plan.useFeedback,
       depthFromSynth: plan.depthFromSynth,
     });

@@ -19,6 +19,7 @@ export interface NodeRuntimeBadge {
 
 export interface PatchCanvasCallbacks {
   onSelectNode: (nodeId: string | null) => void;
+  onSelectEdge: (edgeId: string | null) => void;
   onMoveNode: (nodeId: string, x: number, y: number) => void;
   onConnect: (fromNode: string, fromPort: string, toNode: string, toPort: string) => void;
   onDisconnect: (edgeId: string) => void;
@@ -98,6 +99,8 @@ const LANE_COLORS: Record<NodeSpec['lane'], string> = {
 const PALETTE_ITEMS: ReadonlyArray<{ kind: NodeKind; label: string; lane: NodeSpec['lane'] }> = [
   { kind: 'opticalFlow', label: '+ Flow', lane: 'fast' },
   { kind: 'depthModel', label: '+ Depth', lane: 'slow' },
+  { kind: 'detectModel', label: '+ YOLO', lane: 'slow' },
+  { kind: 'roiCrop', label: '+ ROI Crop', lane: 'fast' },
   { kind: 'maskModel', label: '+ Mask', lane: 'slow' },
   { kind: 'poseModel', label: '+ Pose', lane: 'slow' },
   { kind: 'feedbackTrail', label: '+ Feedback', lane: 'fast' },
@@ -165,6 +168,7 @@ export class PatchCanvas {
 
   private graph: PatchGraph | null = null;
   private selectedNodeId: string | null = null;
+  private selectedEdgeId: string | null = null;
   private peekNodeId: string | null = null;
   private visible = true;
 
@@ -228,6 +232,7 @@ export class PatchCanvas {
     this.viewportEl.addEventListener('pointerdown', this.handleViewportPointerDown);
     this.viewportEl.addEventListener('wheel', this.handleWheel, { passive: false });
     this.viewportEl.addEventListener('click', this.handleViewportClick);
+    this.viewportEl.addEventListener('dblclick', this.handleViewportDblClick);
     window.addEventListener('pointermove', this.handleWindowPointerMove);
     window.addEventListener('pointerup', this.handleWindowPointerUp);
     window.addEventListener('pointercancel', this.handleWindowPointerCancel);
@@ -239,11 +244,13 @@ export class PatchCanvas {
     plan: CompiledPatchPlan,
     selectedNodeId: string | null,
     peekNodeId: string | null,
+    selectedEdgeId: string | null = null,
   ): void {
     this.cancelInteractions();
 
     this.graph = graph;
     this.selectedNodeId = selectedNodeId;
+    this.selectedEdgeId = selectedEdgeId;
     this.peekNodeId = peekNodeId;
 
     this.nodeEls.clear();
@@ -368,6 +375,7 @@ export class PatchCanvas {
     this.viewportEl.removeEventListener('pointerdown', this.handleViewportPointerDown);
     this.viewportEl.removeEventListener('wheel', this.handleWheel);
     this.viewportEl.removeEventListener('click', this.handleViewportClick);
+    this.viewportEl.removeEventListener('dblclick', this.handleViewportDblClick);
     window.removeEventListener('pointermove', this.handleWindowPointerMove);
     window.removeEventListener('pointerup', this.handleWindowPointerUp);
     window.removeEventListener('pointercancel', this.handleWindowPointerCancel);
@@ -577,14 +585,15 @@ export class PatchCanvas {
 
     const title = document.createElementNS(SVG_NS, 'title');
     title.textContent = isReadback
-      ? 'CPU READBACK — Click wire to disconnect'
-      : 'Click wire to disconnect';
+      ? 'CPU READBACK — Click to X-Ray · Double-click or Del to disconnect'
+      : 'Click to X-Ray · Double-click or Del to disconnect';
     hitPath.appendChild(title);
 
     const visiblePath = document.createElementNS(SVG_NS, 'path');
     const wireClasses = ['patch-wire'];
     if (isActive) wireClasses.push('wire-active');
     if (isReadback) wireClasses.push('wire-readback');
+    if (this.selectedEdgeId === edge.id) wireClasses.push('wire-selected');
     visiblePath.setAttribute('class', wireClasses.join(' '));
     visiblePath.setAttribute('d', d);
     visiblePath.setAttribute('fill', 'none');
@@ -1088,13 +1097,13 @@ export class PatchCanvas {
       return;
     }
 
-    // Wire disconnect click
+    // Wire click -> select for X-Ray inspection (double-click or Del disconnects)
     const wireHit = target.closest<SVGPathElement>('.patch-wire-hit');
     if (wireHit) {
       e.stopPropagation();
       const edgeId = wireHit.dataset.edgeId;
       if (edgeId) {
-        this.callbacks.onDisconnect(edgeId);
+        this.callbacks.onSelectEdge(edgeId);
       }
       return;
     }
@@ -1169,9 +1178,23 @@ export class PatchCanvas {
     this.applyWorldTransform();
   };
 
+  private readonly handleViewportDblClick = (e: MouseEvent): void => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const wireHit = target.closest<SVGPathElement>('.patch-wire-hit');
+    if (wireHit?.dataset.edgeId) {
+      e.stopPropagation();
+      this.callbacks.onDisconnect(wireHit.dataset.edgeId);
+    }
+  };
+
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     if (e.key === 'Escape' && this.wireSession) {
       this.endWireSession();
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedEdgeId) {
+      e.preventDefault();
+      this.callbacks.onDisconnect(this.selectedEdgeId);
     }
   };
 }

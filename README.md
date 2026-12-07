@@ -1,21 +1,21 @@
 # Kinoform
 
-Browser-native, Cables.gl-inspired **real-time Video AI & WGSL shader patcher** where neural vision models act as **modular GPU signal fields** (`DepthField`, `MaskField`, `VectorField`, `PointBuffer`, `FeedbackField`) driving 60–120 fps shaders.
+**One-stop interactive browser video & edge-AI reference + live 120 fps WebGPU workbench.**
 
-## Architecture
+A dry, precision Swiss-instrument playground designed to make **how browser video and real-time vision AI actually hold together** completely explicit, inspectable, and breakable on your own GPU.
 
-- **Visual Node Patcher (`Tab` to toggle):**
-  - Drag nodes, wire color-coded typed GPU ports, solo-peek any node's live field, and switch between 4 built-in presets (*Optical Glass*, *Ghost Trails*, *Pose Dipole*, *Full 3-Model Studio*).
-  - Live per-node telemetry pills updated at 8 Hz (zero impact on 120 fps GPU pacing) and **pulsing red CPU-readback wires** whenever a node switches to `naive-cpu`.
-  - Shareable URL hashes (`#patch=...`) and JSON import/export.
-- **Fast Lane (60–120 fps, `<0.4 ms` GPU on Apple Silicon):**
-  - Zero-copy `GPUExternalTexture` video ingest (or procedural GPU synth), 3-level coarse-to-fine pyramidal Lucas-Kanade optical flow, dual flow accumulators for lag-compensated depth/mask projection, flow-advected HDR feedback trails, and 10 WGSL render/debug views (`1`–`0`).
-- **Slow Lanes (Staggered Dedicated WebGPU Web Workers):**
-  - **Depth Anything V2 Small** (`DepthField`, selectable `224`–`518px`, `Worker Isolated` / `Zero-Copy Main` / `Naive CPU`)
-  - **MODNet** (`MaskField`, foreground portrait matting)
-  - **MoveNet SinglePose Lightning** (`PointBuffer`, 17 One-Euro velocity-smoothed COCO keypoints)
+## Three Workspaces (`PIPELINE` | `PATCHER` | `STAGE`)
 
-Measured on Apple Silicon ProMotion 120 Hz with all 3 models running concurrently on live webcam: **120.0 fps locked (`p99 = 9.33 ms`, `σ = 0.48 ms`, `0` drops, `0.384 ms` full-span Fast GPU)** — see [docs/spike-0-benchmarks.md](docs/spike-0-benchmarks.md).
+1. **`PIPELINE` (Lab 00 — Browser Video Architecture Reference):**
+   - **Live Browser Hardware & Codec Audit:** Probes your actual browser on load for WebGPU (`timestamp-query`, `shader-f16`), WebCodecs HW decode/encode across **H.264, VP9, AV1, HEVC**, `MediaStreamTrackProcessor`, **WebRTC Encoded Transform (`RTCRtpScriptTransform`)**, `OffscreenCanvas`, `SharedArrayBuffer` (COOP/COEP), and OPFS.
+   - **4-Memory-Domain Interactive Schematic:** Trace frames across `BITSTREAM` → `HW SURFACE` → `GPU VRAM` → `CPU HEAP (Trap)` across 5 filterable tracks (Container/WebCodecs, Camera/Track, WebRTC Encoded Transform, Zero-Copy WebGPU, Encode & Mux) with clickable Technical Spec Sheets, browser support matrices, failure modes, and idiomatic code snippets.
+   - **Live Bus Bandwidth & Frame-Budget Calculator:** Compare `Zero-Copy (0 MB/s)` vs `NV12` vs `RGBA Canvas2D Readback` vs `FP32 CHW Tensor` at `720p / 1080p / 4K` × `30 / 60 / 120 fps`.
+2. **`PATCHER` (Labs 01–05 + Multi-Model Cascade Workbench):**
+   - **Typed GPU Node Graph:** Wire `Texture2D`, `VectorField`, `DepthField`, `MaskField`, `PointBuffer`, `BoxBuffer`, and `FeedbackField` live over a 120 fps WebGPU canvas.
+   - **True 2-Stage Multi-Model Cascading (Lab 04):** `YOLOv8n / YOLO11n` object detector worker (`BoxBuffer`) drives a zero-copy WGSL GPU `ROI Crop` node (`roiCrop.wgsl`, `320×320 rgba8unorm`) rendered in a live Picture-in-Picture inset + selective refraction strictly inside the primary detected object.
+   - **Wire X-Ray & Node Inspector:** Click any wire to inspect its GPU format, VRAM footprint, live Hz, transfer path, and readback warnings (`Del` or double-click disconnects). Every node provides **`Controls | Under the Hood | WGSL`** tabs to read the exact live compute/render shader.
+   - **4 Staggered WebGPU ONNX Workers:** Depth Anything V2 Small (`224–518px`), YOLOv8n/YOLO11n, MODNet, and MoveNet SinglePose Lightning — measured at **120.0 fps locked (`p99 = 9.33 ms`, `σ = 0.48 ms`, `0` drops, `0.384 ms` full-span Fast GPU)** on Apple Silicon ([docs/spike-0-benchmarks.md](docs/spike-0-benchmarks.md)).
+3. **`STAGE` (`Tab`):** Zero-chrome fullscreen 120 fps WebGPU output.
 
 ## Quickstart
 
@@ -27,8 +27,13 @@ npm run dev
 Open `http://localhost:5173` in Chrome/Edge (WebGPU enabled).
 
 ### Shortcuts
-- `Tab`: Toggle visual patcher overlay (`Patcher` ↔ `Stage Only`)
-- `H`: Collapse/expand inspector sidebar
-- `1`–`0`: Switch stage visual/debug modes (`Refract`, `Contours`, `Kaleido`, `Depth`, `Flow`, `Source`, `Split`, `Trails`, `PoseField`, `Mask`)
+- `Tab`: Toggle `PATCHER` ↔ `STAGE`
+- `H`: Collapse/expand right inspector sidebar
+- `1`–`0`: Switch stage visual/debug modes
 - `Space`: Pause / resume motion
-- `Esc`: Exit solo node peek
+- `Del` / `Backspace` or double-click wire: Disconnect selected wire
+- `Esc`: Exit solo node peek / clear wire selection
+
+---
+
+*Kinoform — phase-only diffractive optical element (Lesem, Hirsch & Jordan, IBM 1969): shaping light via phase, not amplitude.*
