@@ -39,8 +39,16 @@ export class GpuPassTimer {
     }
   }
 
-  /** Returns timestampWrites descriptor for a compute/render pass if a ring slot is free. */
-  beginSlot(): { slot: number; timestampWrites?: GPUComputePassTimestampWrites } {
+  /**
+   * Returns split timestampWrites descriptors spanning the ENTIRE fast lane:
+   * - firstPassWrites attaches beginningOfPassWriteIndex to the first compute pass (ingest/synth)
+   * - finalPassWrites attaches endOfPassWriteIndex to the final render pass
+   */
+  beginSlot(): {
+    slot: number;
+    firstPassWrites?: GPUComputePassTimestampWrites;
+    finalPassWrites?: GPURenderPassTimestampWrites;
+  } {
     if (!this.supported || !this.querySet) {
       return { slot: -1 };
     }
@@ -52,9 +60,12 @@ export class GpuPassTimer {
     const base = slot * QUERIES_PER_SLOT;
     return {
       slot,
-      timestampWrites: {
+      firstPassWrites: {
         querySet: this.querySet,
         beginningOfPassWriteIndex: base,
+      },
+      finalPassWrites: {
+        querySet: this.querySet,
         endOfPassWriteIndex: base + 1,
       },
     };

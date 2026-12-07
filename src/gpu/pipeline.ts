@@ -405,7 +405,7 @@ export class KinoformPipeline {
         ],
       });
       const pass = encoder.beginComputePass(
-        timerSlot.timestampWrites ? { timestampWrites: timerSlot.timestampWrites } : undefined,
+        timerSlot.firstPassWrites ? { timestampWrites: timerSlot.firstPassWrites } : undefined,
       );
       pass.setPipeline(this.blitExternalPipeline);
       pass.setBindGroup(0, blitBg);
@@ -426,7 +426,7 @@ export class KinoformPipeline {
         ],
       });
       const pass = encoder.beginComputePass(
-        timerSlot.timestampWrites ? { timestampWrites: timerSlot.timestampWrites } : undefined,
+        timerSlot.firstPassWrites ? { timestampWrites: timerSlot.firstPassWrites } : undefined,
       );
       pass.setPipeline(this.synthPipeline);
       pass.setBindGroup(0, synthBg);
@@ -861,6 +861,7 @@ export class KinoformPipeline {
           storeOp: 'store',
         },
       ],
+      ...(timerSlot.finalPassWrites ? { timestampWrites: timerSlot.finalPassWrites } : {}),
     });
     renderPass.setPipeline(this.renderPipeline);
     renderPass.setBindGroup(0, renderBg);
