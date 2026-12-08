@@ -385,7 +385,8 @@ export class SimTemporalSync {
       ctx.font = `600 9.5px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.crimson;
       ctx.textAlign = 'center';
-      ctx.fillText(this.snapFlash > 0.35 ? 'SNAP BACK!' : 'Depth(T₀)', depthX, midY - radius - 14 + (errPx > 4 ? 0 : -2));
+      // Place label cleanly BELOW the stale circle so it never collides with the top error bracket
+      ctx.fillText(this.snapFlash > 0.35 ? 'SNAP BACK!' : 'Depth(T₀)', depthX, midY + radius + 12);
       ctx.restore();
     } else if (this.mode === 'recursive') {
       // Tracks live position, but blurs/melts with every recursive bilinear hop!
@@ -474,9 +475,10 @@ export class SimTemporalSync {
     ctx.stroke();
     ctx.restore();
 
-    // Bottom band: Dual GPU Accumulator telemetry bars
+    // Bottom band: Dual GPU Accumulator telemetry bars (compact status strings prevent collisions < 760px)
     const barY = stageY + stageH + 16;
-    const halfW = (stageW - 16) * 0.5;
+    const compact = w < 740;
+    const halfW = (stageW - 12) * 0.5;
 
     const drawMeter = (
       x: number,
@@ -495,16 +497,18 @@ export class SimTemporalSync {
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      ctx.font = `600 10.5px ${FONT_MONO}`;
+      ctx.font = `600 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
       ctx.fillStyle = color;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText(title, x + 10, barY + 8);
 
-      ctx.font = `500 10px ${FONT_MONO}`;
-      ctx.fillStyle = PALETTE.muted;
-      ctx.textAlign = 'right';
-      ctx.fillText(status, x + halfW - 10, barY + 8);
+      if (w >= 480) {
+        ctx.font = `500 ${compact ? 9 : 10}px ${FONT_MONO}`;
+        ctx.fillStyle = PALETTE.muted;
+        ctx.textAlign = 'right';
+        ctx.fillText(status, x + halfW - 10, barY + 8.5);
+      }
 
       const trackX = x + 10;
       const trackY = barY + 30;
@@ -527,18 +531,30 @@ export class SimTemporalSync {
 
     drawMeter(
       stageX,
-      'inFlightAccum (T₀ → T₄)',
+      compact ? 'inFlight (T₀→T₄)' : 'inFlightAccum (T₀ → T₄)',
       inFlightFrac,
       PALETTE.amber,
-      this.inFlight ? 'Worker thinking · tracking flow' : 'Idle · flushed on arrival',
+      this.inFlight
+        ? compact
+          ? 'tracking flow'
+          : 'Worker thinking · tracking flow'
+        : compact
+          ? 'flushed'
+          : 'Idle · flushed on arrival',
       this.mode !== 'dual',
     );
     drawMeter(
-      stageX + halfW + 16,
-      'sinceAnchorAccum (T₄ → now)',
+      stageX + halfW + 12,
+      compact ? 'sinceAnchor (T₄→now)' : 'sinceAnchorAccum (T₄ → now)',
       sinceAnchorFrac,
       PALETTE.emerald,
-      this.mode === 'dual' ? '1-hop project from anchorDepth' : 'Not used in this mode',
+      this.mode === 'dual'
+        ? compact
+          ? '1-hop project'
+          : '1-hop project from anchor'
+        : compact
+          ? 'unused'
+          : 'Not used in this mode',
       this.mode !== 'dual',
     );
 

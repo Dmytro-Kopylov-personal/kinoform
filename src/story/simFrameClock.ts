@@ -59,113 +59,7 @@ const PALETTE = {
   crimson: '#fb7185',
 } as const;
 
-const FONT_UI = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
 const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-
-const STYLE_ELEMENT_ID = 'kinoform-sim-card-styles';
-
-function ensureSimStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(STYLE_ELEMENT_ID)) return;
-  const style = document.createElement('style');
-  style.id = STYLE_ELEMENT_ID;
-  style.textContent = `
-:where(.sim-card) {
-  background: #07080c;
-  border: 1px solid #1e293b;
-  border-radius: 10px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  color: #e2e8f0;
-  font-family: ${FONT_UI};
-}
-:where(.sim-controls) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  background: #0b101d;
-  border-bottom: 1px solid #1e293b;
-}
-:where(.sim-btn-group) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-:where(.sim-btn) {
-  appearance: none;
-  border: 1px solid #1e293b;
-  background: #0f172a;
-  color: #8b9bb4;
-  font-family: ${FONT_MONO};
-  font-size: 11px;
-  line-height: 1;
-  padding: 6px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-}
-:where(.sim-btn:hover) {
-  color: #e2e8f0;
-  border-color: rgba(148, 163, 184, 0.4);
-  background: #162033;
-}
-:where(.sim-btn.active) {
-  color: #f8fafc;
-  background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.65);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.18) inset;
-}
-:where(.sim-btn.active[data-tone="warn"]) {
-  background: rgba(251, 113, 133, 0.14);
-  border-color: rgba(251, 113, 133, 0.7);
-  box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.18) inset;
-}
-:where(.sim-btn.active[data-tone="amber"]) {
-  background: rgba(251, 191, 36, 0.14);
-  border-color: rgba(251, 191, 36, 0.7);
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.18) inset;
-}
-:where(.sim-btn.active[data-tone="ok"]) {
-  background: rgba(52, 211, 153, 0.14);
-  border-color: rgba(52, 211, 153, 0.65);
-  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.18) inset;
-}
-:where(.sim-canvas-wrap) {
-  position: relative;
-  width: 100%;
-  background: #07080c;
-  line-height: 0;
-}
-:where(.sim-canvas) {
-  display: block;
-  width: 100%;
-}
-:where(.sim-caption) {
-  margin: 0;
-  padding: 9px 14px;
-  background: #090d16;
-  border-top: 1px solid #1e293b;
-  font-family: ${FONT_MONO};
-  font-size: 11px;
-  line-height: 1.45;
-  color: #8b9bb4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-:where(.sim-caption strong) {
-  color: #e2e8f0;
-  font-weight: 600;
-}
-`;
-  document.head.appendChild(style);
-}
 
 function roundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -277,7 +171,6 @@ export class SimFrameClock {
   private dropFlash = 0;
 
   constructor(container: HTMLElement) {
-    ensureSimStyles();
     this.container = container;
 
     this.root = document.createElement('div');
@@ -545,7 +438,7 @@ export class SimFrameClock {
   }
 
   private getExpectedSingleQueueFps(): number {
-    if (this.model.key === '224') return 56;
+    if (this.model.key === '224') return 60;
     if (this.model.key === '392') return 18;
     return 11;
   }
@@ -557,9 +450,10 @@ export class SimFrameClock {
   private updateCaption(): void {
     const ms = this.model.inferenceMs;
     const drops = this.getDropsPerInference();
+    const vsyncWord = drops === 1 ? 'vsync' : 'vsyncs';
     if (this.mode === 'single-queue') {
       const fps = this.getExpectedSingleQueueFps();
-      this.captionEl.innerHTML = `<strong>Single Queue (Main Thread):</strong> each <strong>${ms} ms</strong> inference blocks the 8.3 ms display loop, dropping <strong>${drops} vsyncs</strong> in a row (~${fps} fps). Click <strong>Dual Lane</strong> to decouple.`;
+      this.captionEl.innerHTML = `<strong>Single Queue (Main Thread):</strong> each <strong>${ms} ms</strong> inference blocks the 8.3 ms display loop, dropping <strong>${drops} ${vsyncWord}</strong> in a row (~${fps} fps). Click <strong>Dual Lane</strong> to decouple.`;
     } else {
       this.captionEl.innerHTML = `<strong>Dual Lane (Isolated Worker):</strong> 0.4 ms fast-lane shaders lock cleanly to <strong>120 fps · 0 drops</strong> while <strong>${ms} ms</strong> inference runs off-thread and hands off asynchronously.`;
     }
@@ -1012,12 +906,15 @@ export class SimFrameClock {
 
     ctx.restore();
 
-    // 7. Track header pills (drawn cleanly on top of the fade so always legible)
+    // 7. Track header pills (abbreviate cleanly on narrow viewports so they stay inside timelineRight)
+    const compactTrack = timelineRight - timelineLeft < 340;
     this.drawTrackBadge(
       ctx,
       timelineLeft + 8,
       track1Y + 5,
-      'TRACK 1 · DISPLAY LANE (120 Hz · 8.3ms budget)',
+      compactTrack
+        ? 'TRACK 1 · DISPLAY (120 Hz · 8.3ms)'
+        : 'TRACK 1 · DISPLAY LANE (120 Hz · 8.3ms budget)',
       this.mode === 'dual-lane' ? PALETTE.cyan : PALETTE.crimson,
     );
 
@@ -1026,8 +923,12 @@ export class SimFrameClock {
       timelineLeft + 8,
       track2Y + 6,
       this.mode === 'dual-lane'
-        ? 'TRACK 2 · WORKER LANE (Off-Thread Neural Inference)'
-        : 'TRACK 2 · WORKER LANE (IDLE — Main thread blocked)',
+        ? compactTrack
+          ? 'TRACK 2 · WORKER (Off-Thread ML)'
+          : 'TRACK 2 · WORKER LANE (Off-Thread Neural Inference)'
+        : compactTrack
+          ? 'TRACK 2 · WORKER (IDLE)'
+          : 'TRACK 2 · WORKER LANE (IDLE — Main thread blocked)',
       this.mode === 'dual-lane' ? PALETTE.amber : PALETTE.muted,
     );
 

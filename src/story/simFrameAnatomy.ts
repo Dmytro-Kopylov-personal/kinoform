@@ -612,9 +612,10 @@ export class SimFrameAnatomy {
   }
 
   private renderGop(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    const padX = Math.max(16, Math.min(28, w * 0.032));
+    const padX = Math.max(12, Math.min(28, w * 0.032));
+    const compact = w < 560;
     const usableW = w - padX * 2;
-    const gap = Math.max(6, Math.min(10, usableW * 0.01));
+    const gap = compact ? 4 : Math.max(6, Math.min(10, usableW * 0.01));
     const cardW = (usableW - gap * (GOP_FRAMES.length - 1)) / GOP_FRAMES.length;
     const cardH = 84;
     const cardY = 104;
@@ -624,12 +625,15 @@ export class SimFrameAnatomy {
     const chainSet = new Set(chain);
 
     // Header hint
-    ctx.font = `500 10.5px ${FONT_MONO}`;
+    ctx.font = `500 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.muted;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    const orderTitle =
-      this.orderLerp > 0.5
+    const orderTitle = compact
+      ? this.orderLerp > 0.5
+        ? 'WIRE ORDER (DTS) — P BEFORE B'
+        : 'DISPLAY ORDER (PTS) — TAP A FRAME'
+      : this.orderLerp > 0.5
         ? 'DECODE / WIRE ORDER (DTS) — P-FRAMES ARRIVE BEFORE B-FRAMES'
         : 'DISPLAY / PRESENTATION ORDER (PTS) — CLICK ANY FRAME TO TRACE SEEK DEPENDENCIES';
     ctx.fillText(orderTitle, padX, 14);
@@ -716,35 +720,36 @@ export class SimFrameAnatomy {
       ctx.globalAlpha = inChain || isHover ? 1 : 0.48;
 
       // Frame type letter (I / P / B)
-      ctx.font = `700 ${cardW < 54 ? 17 : 20}px ${FONT_MONO}`;
+      ctx.font = `700 ${cardW < 42 ? 14 : cardW < 54 ? 17 : 20}px ${FONT_MONO}`;
       ctx.fillStyle = col;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(f.kind, cx, cardY + 26);
 
       // PTS / DTS stamps
-      ctx.font = `500 10px ${FONT_MONO}`;
+      ctx.font = `500 ${cardW < 42 ? 8.5 : 10}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.textBright;
-      ctx.fillText(`PTS ${f.pts}`, cx, cardY + 51);
+      ctx.fillText(cardW < 42 ? `P${f.pts}` : `PTS ${f.pts}`, cx, cardY + 51);
 
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.font = `400 ${cardW < 42 ? 8 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = f.pts !== f.dts ? PALETTE.amber : PALETTE.muted;
-      ctx.fillText(`DTS ${f.dts}`, cx, cardY + 67);
+      ctx.fillText(cardW < 42 ? `D${f.dts}` : `DTS ${f.dts}`, cx, cardY + 67);
 
       // Decode step badge if in chain
       if (inChain) {
         const stepNum = chain.indexOf(f.pts) + 1;
-        const badgeR = 8;
+        const badgeR = cardW < 42 ? 6.5 : 8;
+        const bxPos = x + cardW - (cardW < 42 ? 8 : 10);
         ctx.beginPath();
-        ctx.arc(x + cardW - 10, cardY + 10, badgeR, 0, Math.PI * 2);
+        ctx.arc(bxPos, cardY + 10, badgeR, 0, Math.PI * 2);
         ctx.fillStyle = isSelected ? col : PALETTE.cardDeep;
         ctx.fill();
         ctx.strokeStyle = col;
         ctx.lineWidth = 1;
         ctx.stroke();
-        ctx.font = `700 9px ${FONT_MONO}`;
+        ctx.font = `700 ${cardW < 42 ? 8 : 9}px ${FONT_MONO}`;
         ctx.fillStyle = isSelected ? '#07080c' : col;
-        ctx.fillText(String(stepNum), x + cardW - 10, cardY + 10.5);
+        ctx.fillText(String(stepNum), bxPos, cardY + 10.5);
       }
 
       // Compressed byte-size bar below card
@@ -766,24 +771,29 @@ export class SimFrameAnatomy {
       ctx.restore();
     }
 
-    // Legend row at very bottom of canvas
+    // Legend row at very bottom of canvas (compact labels on narrow screens so all 3 fit)
     const legY = h - 16;
-    ctx.font = `500 10px ${FONT_MONO}`;
+    ctx.font = `500 ${compact ? 9 : 10}px ${FONT_MONO}`;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    const items: ReadonlyArray<[string, string]> = [
-      [PALETTE.emerald, 'I = Keyframe (self-contained)'],
-      [PALETTE.cyan, 'P = Forward delta'],
-      [PALETTE.amber, 'B = Past + future delta (reordered)'],
-    ];
+    const items: ReadonlyArray<[string, string]> = compact
+      ? [
+          [PALETTE.emerald, 'I: Keyframe'],
+          [PALETTE.cyan, 'P: Forward'],
+          [PALETTE.amber, 'B: Past+Future'],
+        ]
+      : [
+          [PALETTE.emerald, 'I = Keyframe (self-contained)'],
+          [PALETTE.cyan, 'P = Forward delta'],
+          [PALETTE.amber, 'B = Past + future delta (reordered)'],
+        ];
     let lx = padX;
     for (const [c, label] of items) {
-      if (lx + 165 > w - padX) break;
       ctx.fillStyle = c;
       ctx.fillRect(lx, legY - 3, 7, 7);
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText(label, lx + 11, legY + 0.5);
-      lx += ctx.measureText(label).width + 26;
+      ctx.fillText(label, lx + 10, legY + 0.5);
+      lx += ctx.measureText(label).width + (compact ? 18 : 26);
     }
   }
 
@@ -792,21 +802,24 @@ export class SimFrameAnatomy {
       this.yuvTex = buildYuvTestTextures();
     }
     const tex = this.yuvTex;
-    const padX = Math.max(16, Math.min(26, w * 0.03));
-    const gap = 12;
+    const compact = w < 580;
+    const padX = Math.max(12, Math.min(26, w * 0.03));
+    const gap = compact ? 8 : 12;
     const cols = 4;
     const cardW = (w - padX * 2 - gap * (cols - 1)) / cols;
-    const thumbH = Math.min(118, Math.round(cardW * 0.65));
-    const topY = 38;
+    const thumbH = Math.min(112, Math.max(66, Math.round(cardW * 0.62)));
+    const topY = 34;
 
-    ctx.font = `500 10.5px ${FONT_MONO}`;
+    ctx.font = `500 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.muted;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillText(
-      'HARDWARE DECODER OUTPUT: 1 FULL-RES LUMA PLANE + 2 QUARTER-SAMPLE CHROMA PLANES (NV12 / 4:2:0)',
+      compact
+        ? 'NV12 (4:2:0): FULL Y LUMA + QUARTER-SAMPLE U/V CHROMA'
+        : 'HARDWARE DECODER OUTPUT: 1 FULL-RES LUMA PLANE + 2 QUARTER-SAMPLE CHROMA PLANES (NV12 / 4:2:0)',
       padX,
-      14,
+      12,
     );
 
     const panels: ReadonlyArray<{
@@ -816,26 +829,38 @@ export class SimFrameAnatomy {
       img: HTMLCanvasElement;
     }> = [
       {
-        title: this.rangeMode === 'correct' ? 'Decoded RGB (Matched)' : 'TV 16–235 Bug!',
-        sub: this.rangeMode === 'correct' ? 'BT.709 · True #000' : 'Lifted gray blacks',
+        title: compact
+          ? this.rangeMode === 'correct'
+            ? 'RGB (OK)'
+            : '16–235 Bug'
+          : this.rangeMode === 'correct'
+            ? 'Decoded RGB (Matched)'
+            : 'TV 16–235 Bug!',
+        sub: compact
+          ? this.rangeMode === 'correct'
+            ? 'True #000'
+            : 'Gray black'
+          : this.rangeMode === 'correct'
+            ? 'BT.709 · True #000'
+            : 'Lifted gray blacks',
         accent: this.rangeMode === 'correct' ? PALETTE.emerald : PALETTE.crimson,
         img: this.rangeMode === 'correct' ? tex.rgbClean : tex.rgbMismatched,
       },
       {
-        title: 'Y · Luma (100%)',
-        sub: '1920×1080 · 2.07 MB',
+        title: compact ? 'Y · Luma' : 'Y · Luma (100%)',
+        sub: compact ? '100% · 2.1M' : '1920×1080 · 2.07 MB',
         accent: PALETTE.textBright,
         img: tex.yPlane,
       },
       {
-        title: 'U / Cb · Chroma (25%)',
-        sub: '960×540 · 0.52 MB',
+        title: compact ? 'U · Cb (¼)' : 'U / Cb · Chroma (25%)',
+        sub: compact ? '25% · 0.5M' : '960×540 · 0.52 MB',
         accent: PALETTE.cyan,
         img: tex.uPlane,
       },
       {
-        title: 'V / Cr · Chroma (25%)',
-        sub: '960×540 · 0.52 MB',
+        title: compact ? 'V · Cr (¼)' : 'V / Cr · Chroma (25%)',
+        sub: compact ? '25% · 0.5M' : '960×540 · 0.52 MB',
         accent: PALETTE.crimson,
         img: tex.vPlane,
       },
@@ -845,39 +870,37 @@ export class SimFrameAnatomy {
       const p = panels[i];
       const x = padX + i * (cardW + gap);
 
-      // Frame box
-      roundedRect(ctx, x, topY, cardW, thumbH + 42, 7);
+      roundedRect(ctx, x, topY, cardW, thumbH + 38, 7);
       ctx.fillStyle = PALETTE.cardDeep;
       ctx.fill();
       ctx.strokeStyle = i === 0 && this.rangeMode === 'mismatched' ? PALETTE.crimson : PALETTE.border;
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      // Draw crisp image
       ctx.save();
       roundedRect(ctx, x + 4, topY + 4, cardW - 8, thumbH - 4, 4);
       ctx.clip();
-      ctx.imageSmoothingEnabled = i < 2; // Keep U/V subsampled blocks crisp
+      ctx.imageSmoothingEnabled = i < 2;
       ctx.drawImage(p.img, x + 4, topY + 4, cardW - 8, thumbH - 4);
       ctx.restore();
 
-      // Labels
-      ctx.font = `600 10.5px ${FONT_MONO}`;
+      ctx.font = `600 ${compact ? 9 : 10.5}px ${FONT_MONO}`;
       ctx.fillStyle = p.accent;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(p.title, x + 8, topY + thumbH + 7);
+      ctx.fillText(p.title, x + 6, topY + thumbH + 6);
 
-      ctx.font = `400 10px ${FONT_MONO}`;
+      ctx.font = `400 ${compact ? 8.5 : 10}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText(p.sub, x + 8, topY + thumbH + 23);
+      ctx.fillText(p.sub, x + 6, topY + thumbH + 21);
     }
 
-    // Bottom comparative memory footprint bars (NV12 vs RGBA8)
-    const barSectionY = topY + thumbH + 58;
-    const labelW = Math.min(155, w * 0.24);
+    // Bottom comparative memory footprint bars (right-aligned stats so nothing ever clips at any width)
+    const barSectionY = topY + thumbH + 54;
+    const labelW = compact ? 104 : Math.min(148, w * 0.22);
+    const statReserveW = compact ? 116 : 196;
     const trackX = padX + labelW;
-    const trackW = Math.max(120, w - padX * 2 - labelW);
+    const trackW = Math.max(60, w - padX * 2 - labelW - statReserveW);
 
     const drawBar = (
       y: number,
@@ -886,31 +909,43 @@ export class SimFrameAnatomy {
       color: string,
       stat: string,
     ): void => {
-      ctx.font = `500 10.5px ${FONT_MONO}`;
+      ctx.font = `500 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.text;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, padX, y + 7);
 
-      roundedRect(ctx, trackX, y, trackW, 14, 4);
+      roundedRect(ctx, trackX, y, trackW, 13, 4);
       ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
       ctx.fill();
 
-      const fillW = Math.max(8, Math.round(trackW * frac));
-      roundedRect(ctx, trackX, y, fillW, 14, 4);
+      const fillW = Math.max(8, Math.round(trackW * Math.min(1, frac)));
+      roundedRect(ctx, trackX, y, fillW, 13, 4);
       ctx.fillStyle = color;
       ctx.globalAlpha = 0.85;
       ctx.fill();
       ctx.globalAlpha = 1;
 
-      ctx.font = `600 10px ${FONT_MONO}`;
+      ctx.font = `600 ${compact ? 9 : 10}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.textBright;
-      ctx.textAlign = 'left';
-      ctx.fillText(stat, trackX + fillW + 8, y + 7.5);
+      ctx.textAlign = 'right';
+      ctx.fillText(stat, w - padX, y + 7);
     };
 
-    drawBar(barSectionY, 'NV12 (YUV 4:2:0)', 3.11 / 11.5, PALETTE.emerald, '3.11 MB/f (1.5 B/px)');
-    drawBar(barSectionY + 24, 'RGBA8 (Canvas2D)', 8.29 / 11.5, PALETTE.crimson, '8.29 MB/f (4.0 B/px · 2.67×)');
+    drawBar(
+      barSectionY,
+      compact ? 'NV12 (4:2:0)' : 'NV12 (YUV 4:2:0)',
+      3.11 / 8.29,
+      PALETTE.emerald,
+      compact ? '3.11 MB (1.5 B/px)' : '3.11 MB/f (1.5 B/px)',
+    );
+    drawBar(
+      barSectionY + 24,
+      compact ? 'RGBA8 (2D)' : 'RGBA8 (Canvas2D)',
+      1.0,
+      PALETTE.crimson,
+      compact ? '8.29 MB (2.67×)' : '8.29 MB/f (4.0 B/px · 2.67×)',
+    );
     void h;
   }
 

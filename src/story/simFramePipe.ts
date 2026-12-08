@@ -14,113 +14,7 @@ const PALETTE = {
   crimson: '#fb7185',
 } as const;
 
-const FONT_UI = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
 const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-
-const STYLE_ELEMENT_ID = 'kinoform-sim-card-styles';
-
-function ensureSimStyles(): void {
-  if (typeof document === 'undefined') return;
-  if (document.getElementById(STYLE_ELEMENT_ID)) return;
-  const style = document.createElement('style');
-  style.id = STYLE_ELEMENT_ID;
-  style.textContent = `
-:where(.sim-card) {
-  background: #07080c;
-  border: 1px solid #1e293b;
-  border-radius: 10px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  color: #e2e8f0;
-  font-family: ${FONT_UI};
-}
-:where(.sim-controls) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  background: #0b101d;
-  border-bottom: 1px solid #1e293b;
-}
-:where(.sim-btn-group) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-:where(.sim-btn) {
-  appearance: none;
-  border: 1px solid #1e293b;
-  background: #0f172a;
-  color: #8b9bb4;
-  font-family: ${FONT_MONO};
-  font-size: 11px;
-  line-height: 1;
-  padding: 6px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-}
-:where(.sim-btn:hover) {
-  color: #e2e8f0;
-  border-color: rgba(148, 163, 184, 0.4);
-  background: #162033;
-}
-:where(.sim-btn.active) {
-  color: #f8fafc;
-  background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.65);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.18) inset;
-}
-:where(.sim-btn.active[data-tone="warn"]) {
-  background: rgba(251, 113, 133, 0.14);
-  border-color: rgba(251, 113, 133, 0.7);
-  box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.18) inset;
-}
-:where(.sim-btn.active[data-tone="amber"]) {
-  background: rgba(251, 191, 36, 0.14);
-  border-color: rgba(251, 191, 36, 0.7);
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.18) inset;
-}
-:where(.sim-btn.active[data-tone="ok"]) {
-  background: rgba(52, 211, 153, 0.14);
-  border-color: rgba(52, 211, 153, 0.65);
-  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.18) inset;
-}
-:where(.sim-canvas-wrap) {
-  position: relative;
-  width: 100%;
-  background: #07080c;
-  line-height: 0;
-}
-:where(.sim-canvas) {
-  display: block;
-  width: 100%;
-}
-:where(.sim-caption) {
-  margin: 0;
-  padding: 9px 14px;
-  background: #090d16;
-  border-top: 1px solid #1e293b;
-  font-family: ${FONT_MONO};
-  font-size: 11px;
-  line-height: 1.45;
-  color: #8b9bb4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-:where(.sim-caption strong) {
-  color: #e2e8f0;
-  font-weight: 600;
-}
-`;
-  document.head.appendChild(style);
-}
 
 function roundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -270,7 +164,6 @@ export class SimFramePipe {
   private pulses: PulseEffect[] = [];
 
   constructor(container: HTMLElement) {
-    ensureSimStyles();
     this.container = container;
 
     this.root = document.createElement('div');
@@ -761,24 +654,25 @@ export class SimFramePipe {
         case 'decoding': {
           p.progress += dt * 2.8;
           if (p.progress >= 1) {
-            if (p.slotIndex >= 0 && p.slotIndex < POOL_CAPACITY) {
-              if (this.mode === 'leak') {
-                // Forget VideoFrame.close(): permanently pin the slot!
-                this.slots[p.slotIndex].state = 'leaked';
-                this.slots[p.slotIndex].lockAge = 0;
-                this.updateCaption();
-              } else {
-                // Clean .close() release
-                this.slots[p.slotIndex].state = 'empty';
-                this.slots[p.slotIndex].releaseFlash = 1;
-              }
+            if (this.mode === 'leak' && p.slotIndex >= 0 && p.slotIndex < POOL_CAPACITY) {
+              // Forget VideoFrame.close(): permanently pin the hardware decoder slot!
+              this.slots[p.slotIndex].state = 'leaked';
+              this.slots[p.slotIndex].lockAge = 0;
+              this.updateCaption();
               p.slotIndex = -1;
             }
             if (this.mode === 'readback') {
+              // Readback releases the decoder slot after copying RGBA into CPU RAM
+              if (p.slotIndex >= 0 && p.slotIndex < POOL_CAPACITY) {
+                this.slots[p.slotIndex].state = 'empty';
+                this.slots[p.slotIndex].releaseFlash = 1;
+                p.slotIndex = -1;
+              }
               p.stage = 'detour-down';
               p.progress = 0;
               p.color = PALETTE.crimson;
             } else {
+              // In zero-copy mode, keep the OS surface slot held until GPU import + submit completes!
               p.stage = 'to-gpu';
               p.progress = 0;
               p.color = this.mode === 'zero-copy' ? PALETTE.cyan : PALETTE.amber;
@@ -790,6 +684,12 @@ export class SimFramePipe {
         case 'to-gpu': {
           p.progress += dt * 1.9;
           if (p.progress >= 1) {
+            // Zero-copy importExternalTexture() + queue.submit() finished -> frame.close() frees OS slot
+            if (this.mode === 'zero-copy' && p.slotIndex >= 0 && p.slotIndex < POOL_CAPACITY) {
+              this.slots[p.slotIndex].state = 'empty';
+              this.slots[p.slotIndex].releaseFlash = 1;
+              p.slotIndex = -1;
+            }
             p.stage = 'gpu-process';
             p.progress = 0;
             p.color = this.mode === 'zero-copy' ? PALETTE.emerald : PALETTE.amber;
@@ -1018,11 +918,14 @@ export class SimFramePipe {
     const pillH = 20;
 
     // Left title tag
-    ctx.font = `600 9.5px ${FONT_MONO}`;
-    ctx.fillStyle = PALETTE.muted;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('ZERO-COPY VIDEO PIPELINE', layout.bitstream.x, y + pillH * 0.5);
+    // Hide left title on narrow screens so right status pills never collide with it
+    if (w >= 540) {
+      ctx.font = `600 9.5px ${FONT_MONO}`;
+      ctx.fillStyle = PALETTE.muted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ZERO-COPY VIDEO PIPELINE', layout.bitstream.x, y + pillH * 0.5);
+    }
 
     // Right status pills
     const busColor = busValue > 80 ? PALETTE.crimson : PALETTE.emerald;
@@ -1318,11 +1221,13 @@ export class SimFramePipe {
     ctx.arc(hookX, hookTopY + 2, 2.2, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.font = `500 9px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(139, 155, 180, 0.88)';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('← RTCRtpScriptTransform hooks here', hookX + 5, hookTextY);
+    if (layout.w >= 520) {
+      ctx.font = `500 9px ${FONT_MONO}`;
+      ctx.fillStyle = 'rgba(139, 155, 180, 0.88)';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('← RTCRtpScriptTransform hooks here', hookX + 5, hookTextY);
+    }
     ctx.restore();
   }
 

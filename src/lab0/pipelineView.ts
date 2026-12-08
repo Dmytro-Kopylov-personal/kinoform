@@ -461,6 +461,10 @@ export class Lab0PipelineView {
     const storageText =
       caps.maxStorageBindingMB !== null ? `${caps.maxStorageBindingMB} MB` : 'N/A';
 
+    const isSafari = /Safari/i.test(caps.userAgentShort) && !/Chrome|Edge|Firefox/i.test(caps.userAgentShort);
+    const trackProcCls = caps.mediaStreamTrackProcessor ? 'is-ok' : isSafari ? 'is-na' : 'is-no';
+    const trackProcText = caps.mediaStreamTrackProcessor ? 'YES' : isSafari ? 'WORKER' : 'NO';
+
     this.probeStripEl.innerHTML = `
       <div class="lab0-probe-group">
         <span class="lab0-probe-label">LIVE AUDIT</span>
@@ -495,9 +499,9 @@ export class Lab0PipelineView {
           <span class="lab0-probe-k">ENC XFORM</span>
           <span class="lab0-probe-v ${caps.webrtcEncodedTransform ? 'is-ok' : 'is-no'}">${caps.webrtcEncodedTransform ? 'YES' : 'NO'}</span>
         </span>
-        <span class="lab0-probe-item">
+        <span class="lab0-probe-item" title="${isSafari && !caps.mediaStreamTrackProcessor ? 'Safari 18+ exposes MediaStreamTrackProcessor inside Dedicated Workers only' : 'MediaStreamTrackProcessor'}">
           <span class="lab0-probe-k">TRACK PROC</span>
-          <span class="lab0-probe-v ${caps.mediaStreamTrackProcessor ? 'is-ok' : 'is-no'}">${caps.mediaStreamTrackProcessor ? 'YES' : 'NO'}</span>
+          <span class="lab0-probe-v ${trackProcCls}">${trackProcText}</span>
         </span>
         <span class="lab0-probe-item">
           <span class="lab0-probe-k">COOP/COEP</span>
@@ -808,15 +812,28 @@ export class Lab0PipelineView {
       let textAnchor: 'start' | 'middle' | 'end' = 'middle';
 
       if (edge.from === 'video-frame' && edge.to === 'canvas2d-trap') {
-        // Sweep cleanly down column 2 empty space into the left side of the CPU trap card
-        const x1 = fromRect.cx;
+        // Sweep cleanly down column 2 empty space into the left side of the CPU trap card;
+        // place warning label to the LEFT of the vertical leg so it never overlaps the card!
+        const x1 = fromRect.cx + 12;
         const y1 = fromRect.bottom;
         const x2 = toRect.left;
         const y2 = toRect.cy;
         d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${x1.toFixed(1)} ${y2.toFixed(1)}, ${x1.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-        lx = x1 + 6;
-        ly = y2 - 8;
-        textAnchor = 'start';
+        lx = x1 - 8;
+        ly = y1 + (y2 - y1) * 0.62;
+        textAnchor = 'end';
+      } else if (edge.from === 'camera-track' && edge.to === 'video-frame') {
+        // Route cleanly along row 2 and turn up into the bottom-left of video-frame
+        // so it never crosses rtc-encoded-transform in col 1, row 1!
+        const x1 = fromRect.right;
+        const y1 = fromRect.cy;
+        const x2 = toRect.cx - 12;
+        const y2 = toRect.bottom;
+        const bendR = 16;
+        d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${(x2 - bendR).toFixed(1)} ${y1.toFixed(1)} Q ${x2.toFixed(1)} ${y1.toFixed(1)}, ${x2.toFixed(1)} ${(y1 - bendR).toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        lx = (x1 + x2) * 0.5;
+        ly = y1 - 7;
+        textAnchor = 'middle';
       } else if (fromStage.col === toStage.col) {
         // Vertical connection in same column
         const xOffset = hasReverse ? (toStage.row > fromStage.row ? -18 : 18) : 0;

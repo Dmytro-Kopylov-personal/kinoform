@@ -272,9 +272,10 @@ export class SimWorkerBridge {
     ctx.fillRect(0, 0, w, h);
 
     const spec = BRIDGE_SPECS.find((s) => s.mode === this.mode)!;
-    const padX = Math.max(16, Math.min(26, w * 0.03));
+    const compact = w < 580;
+    const padX = Math.max(12, Math.min(26, w * 0.03));
     const innerW = w - padX * 2;
-    const boxW = Math.min(250, innerW * 0.32);
+    const boxW = compact ? Math.max(118, innerW * 0.36) : Math.min(250, innerW * 0.32);
     const boxH = 128;
     const boxY = 38;
     const leftX = padX;
@@ -283,11 +284,17 @@ export class SimWorkerBridge {
     const midRight = rightX;
     const midY = boxY + boxH * 0.5;
 
-    ctx.font = `500 10.5px ${FONT_MONO}`;
+    ctx.font = `500 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.muted;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText('BROWSER PROCESS MEMORY BOUNDARY — MAIN UI THREAD ↔ DEDICATED WEB WORKER', padX, 12);
+    ctx.fillText(
+      compact
+        ? 'THREAD BOUNDARY — MAIN UI ↔ WEB WORKER'
+        : 'BROWSER PROCESS MEMORY BOUNDARY — MAIN UI THREAD ↔ DEDICATED WEB WORKER',
+      padX,
+      12,
+    );
 
     // Main Thread box
     roundedRect(ctx, leftX, boxY, boxW, boxH, 8);
@@ -297,18 +304,18 @@ export class SimWorkerBridge {
     ctx.lineWidth = this.mode === 'clone' ? 1.5 : 1;
     ctx.stroke();
 
-    ctx.font = `600 11.5px ${FONT_MONO}`;
+    ctx.font = `600 ${compact ? 10 : 11.5}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.textBright;
-    ctx.fillText('Main Thread (UI + DOM)', leftX + 12, boxY + 12);
-    ctx.font = `400 10px ${FONT_MONO}`;
+    ctx.fillText(compact ? 'Main Thread' : 'Main Thread (UI + DOM)', leftX + 10, boxY + 12);
+    ctx.font = `400 ${compact ? 9 : 10}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.muted;
-    ctx.fillText('Event loop · Layout · Input', leftX + 12, boxY + 30);
+    ctx.fillText(compact ? 'DOM · Input' : 'Event loop · Layout · Input', leftX + 10, boxY + 29);
 
     // Main thread buffer representation
-    const bufX = leftX + 12;
-    const bufY = boxY + 54;
-    const bufW = boxW - 24;
-    const bufH = 56;
+    const bufX = leftX + 10;
+    const bufY = boxY + 52;
+    const bufW = boxW - 20;
+    const bufH = 58;
     roundedRect(ctx, bufX, bufY, bufW, bufH, 6);
     if (this.mode === 'clone') {
       ctx.fillStyle = 'rgba(251, 113, 133, 0.14)';
@@ -327,31 +334,35 @@ export class SimWorkerBridge {
     ctx.fill();
     ctx.stroke();
 
-    ctx.font = `600 10.5px ${FONT_MONO}`;
+    ctx.font = `600 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
     ctx.fillStyle = spec.accent;
     ctx.textAlign = 'left';
     if (this.mode === 'clone') {
-      ctx.fillText('Original Buffer (8.3 MB)', bufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(compact ? 'Buffer (8.3MB)' : 'Original Buffer (8.3 MB)', bufX + 8, bufY + 14);
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('Kept + duplicated -> 16.6 MB', bufX + 10, bufY + 33);
+      ctx.fillText(compact ? 'Duplicated -> 16M' : 'Kept + duplicated -> 16.6 MB', bufX + 8, bufY + 33);
     } else if (this.mode === 'transfer') {
       const detached = this.phase > 0.35;
       ctx.fillStyle = detached ? PALETTE.muted : PALETTE.emerald;
-      ctx.fillText(detached ? 'Detached (byteLength: 0)' : 'Owned Handle (8.3 MB)', bufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(
+        detached ? (compact ? 'Detached (0 B)' : 'Detached (byteLength: 0)') : compact ? 'Owned (8.3MB)' : 'Owned Handle (8.3 MB)',
+        bufX + 8,
+        bufY + 14,
+      );
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText(detached ? 'Ownership moved to Worker' : 'Ready for O(1) handoff', bufX + 10, bufY + 33);
+      ctx.fillText(detached ? (compact ? 'Moved to Worker' : 'Ownership moved to Worker') : 'O(1) handoff', bufX + 8, bufY + 33);
     } else if (this.mode === 'sab') {
-      ctx.fillText('Shared View (Int32Array)', bufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(compact ? 'Shared View' : 'Shared View (Int32Array)', bufX + 8, bufY + 14);
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('Atomics.store() -> wake', bufX + 10, bufY + 33);
+      ctx.fillText('Atomics.store()', bufX + 8, bufY + 33);
     } else {
-      ctx.fillText('<canvas> placeholder', bufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(compact ? '<canvas> shell' : '<canvas> placeholder', bufX + 8, bufY + 14);
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('Control transferred once', bufX + 10, bufY + 33);
+      ctx.fillText(compact ? 'Transferred 1×' : 'Control transferred once', bufX + 8, bufY + 33);
     }
 
     // Worker Thread box
@@ -362,43 +373,43 @@ export class SimWorkerBridge {
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    ctx.font = `600 11.5px ${FONT_MONO}`;
+    ctx.font = `600 ${compact ? 10 : 11.5}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.textBright;
-    ctx.fillText('Dedicated Web Worker', rightX + 12, boxY + 12);
-    ctx.font = `400 10px ${FONT_MONO}`;
+    ctx.fillText(compact ? 'Web Worker' : 'Dedicated Web Worker', rightX + 10, boxY + 12);
+    ctx.font = `400 ${compact ? 9 : 10}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.muted;
-    ctx.fillText('Own event loop · Own GPUDevice', rightX + 12, boxY + 30);
+    ctx.fillText(compact ? 'Own GPUDevice' : 'Own event loop · Own GPUDevice', rightX + 10, boxY + 29);
 
-    const wBufX = rightX + 12;
+    const wBufX = rightX + 10;
     roundedRect(ctx, wBufX, bufY, bufW, bufH, 6);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
     ctx.fill();
     ctx.strokeStyle = spec.accent;
     ctx.stroke();
 
-    ctx.font = `600 10.5px ${FONT_MONO}`;
+    ctx.font = `600 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
     ctx.fillStyle = spec.accent;
     if (this.mode === 'clone') {
-      ctx.fillText('Cloned Copy (8.3 MB)', wBufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(compact ? 'Copy (8.3MB)' : 'Cloned Copy (8.3 MB)', wBufX + 8, bufY + 14);
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('Allocated & copied per msg', wBufX + 10, bufY + 33);
+      ctx.fillText(compact ? 'Copied per msg' : 'Allocated & copied per msg', wBufX + 8, bufY + 33);
     } else if (this.mode === 'transfer') {
       const arrived = this.phase > 0.65;
-      ctx.fillText(arrived ? 'Same Memory (8.3 MB)' : 'Waiting for handle…', wBufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(arrived ? (compact ? 'Same (8.3MB)' : 'Same Memory (8.3 MB)') : 'Waiting…', wBufX + 8, bufY + 14);
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('Zero bytes duplicated', wBufX + 10, bufY + 33);
+      ctx.fillText(compact ? '0 B duplicated' : 'Zero bytes duplicated', wBufX + 8, bufY + 33);
     } else if (this.mode === 'sab') {
-      ctx.fillText('Same SharedArrayBuffer', wBufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(compact ? 'Shared RAM' : 'Same SharedArrayBuffer', wBufX + 8, bufY + 14);
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('Atomics.wait() / WASM threads', wBufX + 10, bufY + 33);
+      ctx.fillText(compact ? 'WASM pthreads' : 'Atomics.wait() / WASM threads', wBufX + 8, bufY + 33);
     } else {
-      ctx.fillText('OffscreenCanvas + WebGPU', wBufX + 10, bufY + 14);
-      ctx.font = `400 9.5px ${FONT_MONO}`;
+      ctx.fillText(compact ? 'Offscreen GPU' : 'OffscreenCanvas + WebGPU', wBufX + 8, bufY + 14);
+      ctx.font = `400 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
-      ctx.fillText('Presents directly to compositor', wBufX + 10, bufY + 33);
+      ctx.fillText(compact ? 'Direct present' : 'Presents directly to compositor', wBufX + 8, bufY + 33);
     }
 
     // Center channel animation
@@ -467,17 +478,29 @@ export class SimWorkerBridge {
       );
     }
 
-    // Bottom 3-stat strip
+    // Bottom 3-stat strip (abbreviate cleanly on narrow viewports so stats never overflow boxes)
     const statY = boxY + boxH + 16;
-    const statW = (innerW - 20) / 3;
+    const statGap = compact ? 6 : 10;
+    const statW = (innerW - statGap * 2) / 3;
+    const shortCopy =
+      this.mode === 'clone' ? '8.3 MB copy' : this.mode === 'transfer' ? '0 B (O(1))' : '0 B shared';
+    const shortImpact =
+      this.mode === 'clone'
+        ? '~4–9ms stall'
+        : this.mode === 'transfer'
+          ? '<0.05ms'
+          : this.mode === 'sab'
+            ? 'Atomics'
+            : '0ms UI';
+    const shortHdr = this.mode === 'sab' ? 'COOP+COEP' : 'None';
     const stats: ReadonlyArray<[string, string, string]> = [
-      ['COPY COST', spec.copyCost, spec.accent],
-      ['MAIN THREAD IMPACT', spec.mainBlockMs, PALETTE.textBright],
-      ['HTTP HEADERS', spec.headerReq, this.mode === 'sab' ? PALETTE.amber : PALETTE.emerald],
+      ['COPY COST', compact ? shortCopy : spec.copyCost, spec.accent],
+      [compact ? 'MAIN THREAD' : 'MAIN THREAD IMPACT', compact ? shortImpact : spec.mainBlockMs, PALETTE.textBright],
+      ['HTTP HEADERS', compact ? shortHdr : spec.headerReq, this.mode === 'sab' ? PALETTE.amber : PALETTE.emerald],
     ];
     for (let i = 0; i < stats.length; i++) {
       const [k, v, col] = stats[i];
-      const sx = padX + i * (statW + 10);
+      const sx = padX + i * (statW + statGap);
       roundedRect(ctx, sx, statY, statW, 48, 6);
       ctx.fillStyle = PALETTE.cardDeep;
       ctx.fill();
@@ -485,14 +508,14 @@ export class SimWorkerBridge {
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      ctx.font = `500 9.5px ${FONT_MONO}`;
+      ctx.font = `500 ${compact ? 8.5 : 9.5}px ${FONT_MONO}`;
       ctx.fillStyle = PALETTE.muted;
       ctx.textAlign = 'left';
-      ctx.fillText(k, sx + 10, statY + 8);
+      ctx.fillText(k, sx + 8, statY + 8);
 
-      ctx.font = `600 11px ${FONT_MONO}`;
+      ctx.font = `600 ${compact ? 9.5 : 11}px ${FONT_MONO}`;
       ctx.fillStyle = col;
-      ctx.fillText(v, sx + 10, statY + 25);
+      ctx.fillText(v, sx + 8, statY + 25);
     }
 
     void h;

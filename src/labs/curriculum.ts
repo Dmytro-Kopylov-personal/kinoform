@@ -73,7 +73,7 @@ export const KINOFORM_LABS: readonly LabStep[] = [
     objective:
       'Observe quadratic Vision Transformer self-attention scaling on the slow neural lane while the fast WebGPU lane remains decoupled.',
     experiment:
-      'On the active Depth Anything V2 node, step input size from 224px up to 518px (14×14 patch grid: 256 → 1,369 tokens, ~18× attention FLOPs).',
+      'On the active Depth Anything V2 node, step input size from 224px up to 518px (14×14 patch grid: 256 → 1,369 tokens, ~28.6× self-attention pairs).',
     observe:
       'Slow-lane inference latency climbs sharply as token count squares, yet the fast GPU render lane stays locked at display refresh rate (60–120 Hz) with zero stutter.',
     nextLabId: 'lab3',

@@ -234,7 +234,7 @@ async function boot(): Promise<void> {
   let storyDepthIoMode: IoMode = 'worker-isolated';
   let storyWarpEnabled = true;
   let storyCh4View: 'refract' | 'contours' | 'trails' = 'refract';
-  let storyIntensity = 0.72;
+  let storyIntensity = 0.70;
   let storyClassFilter = -1;
 
   const resizeStageCanvas = (): void => {

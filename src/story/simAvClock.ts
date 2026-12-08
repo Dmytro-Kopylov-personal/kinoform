@@ -63,6 +63,8 @@ export class SimAvClock {
   private cssWidth = 820;
   private readonly cssHeight = CANVAS_CSS_HEIGHT;
   private dpr = 1;
+  private draggingBar = false;
+  private barBounds = { x: 20, y: 152, w: 780, h: 32 };
   private destroyed = false;
 
   constructor(container: HTMLElement) {
@@ -160,6 +162,50 @@ export class SimAvClock {
     this.root.appendChild(this.captionEl);
 
     container.appendChild(this.root);
+
+    // Direct pointer scrubbing right on the ITU-R BT.1359 lip-sync bar
+    const scrubFromPointer = (ev: PointerEvent): void => {
+      const rect = this.canvas.getBoundingClientRect();
+      const x = ev.clientX - rect.left;
+      const frac = Math.max(0, Math.min(1, (x - this.barBounds.x) / Math.max(1, this.barBounds.w)));
+      const rawMs = -160 + frac * 320;
+      const snapped = Math.round(rawMs / 5) * 5;
+      if (snapped !== this.avOffsetMs) {
+        this.avOffsetMs = snapped;
+        this.offsetSlider.value = String(snapped);
+        this.syncControls();
+        this.render();
+      }
+    };
+    this.canvas.addEventListener(
+      'pointerdown',
+      (ev) => {
+        const rect = this.canvas.getBoundingClientRect();
+        const y = ev.clientY - rect.top;
+        if (y >= this.barBounds.y - 16 && y <= this.barBounds.y + this.barBounds.h + 22) {
+          this.draggingBar = true;
+          this.canvas.setPointerCapture(ev.pointerId);
+          scrubFromPointer(ev);
+        }
+      },
+      { signal: this.abortController.signal },
+    );
+    this.canvas.addEventListener(
+      'pointermove',
+      (ev) => {
+        const rect = this.canvas.getBoundingClientRect();
+        const y = ev.clientY - rect.top;
+        const onBar = y >= this.barBounds.y - 16 && y <= this.barBounds.y + this.barBounds.h + 22;
+        this.canvas.style.cursor = this.draggingBar ? 'grabbing' : onBar ? 'ew-resize' : 'default';
+        if (this.draggingBar) scrubFromPointer(ev);
+      },
+      { signal: this.abortController.signal },
+    );
+    const stopDrag = (): void => {
+      this.draggingBar = false;
+    };
+    this.canvas.addEventListener('pointerup', stopDrag, { signal: this.abortController.signal });
+    this.canvas.addEventListener('pointercancel', stopDrag, { signal: this.abortController.signal });
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
@@ -272,12 +318,18 @@ export class SimAvClock {
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      if (bw > 34) {
+      if (bw > 52) {
         ctx.font = `600 10px ${FONT_MONO}`;
         ctx.fillStyle = isJudder ? PALETTE.amber : PALETTE.textBright;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(`F${frameIdx} (${info.count}×)`, x + bw * 0.5, topY + rowH * 0.5);
+      } else if (bw > 24) {
+        ctx.font = `600 9px ${FONT_MONO}`;
+        ctx.fillStyle = isJudder ? PALETTE.amber : PALETTE.textBright;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${info.count}×`, x + bw * 0.5, topY + rowH * 0.5);
       }
     }
 
@@ -299,18 +351,22 @@ export class SimAvClock {
     );
 
     // --- BOTTOM BAND: ITU-R BT.1359 Lip-Sync Perceptual Window ---
-    const syncTitleY = 128;
-    ctx.font = `500 10.5px ${FONT_MONO}`;
+    const compact = w < 640;
+    const syncTitleY = 126;
+    ctx.font = `500 ${compact ? 9.5 : 10.5}px ${FONT_MONO}`;
     ctx.fillStyle = PALETTE.muted;
     ctx.textAlign = 'left';
     ctx.fillText(
-      '2. PERCEPTUAL A/V SYNC WINDOW (ITU-R BT.1359) — AUDIO IS MASTER CLOCK',
+      compact
+        ? '2. LIP-SYNC WINDOW (DRAG BAR) · AUDIO = MASTER'
+        : '2. PERCEPTUAL A/V SYNC WINDOW (ITU-R BT.1359 · DRAG BAR) — AUDIO IS MASTER CLOCK',
       padX,
       syncTitleY,
     );
 
     const barY = syncTitleY + 24;
     const barH = 32;
+    this.barBounds = { x: padX, y: barY, w: innerW, h: barH };
     const minMs = -160;
     const maxMs = 160;
     const msToX = (ms: number): number => padX + ((ms - minMs) / (maxMs - minMs)) * innerW;
@@ -347,20 +403,25 @@ export class SimAvClock {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Zone labels
-    ctx.font = `500 9.5px ${FONT_MONO}`;
+    // Zone labels (center label inside green bar on narrow viewports so it never collides with edge labels!)
+    ctx.font = `500 ${compact ? 9 : 9.5}px ${FONT_MONO}`;
     ctx.textBaseline = 'top';
     ctx.fillStyle = PALETTE.crimson;
     ctx.textAlign = 'left';
-    ctx.fillText('−160ms (Audio early)', padX, barY + barH + 8);
-
-    ctx.fillStyle = PALETTE.emerald;
-    ctx.textAlign = 'center';
-    ctx.fillText('Acceptable: −45ms .. +125ms (asymmetric!)', (okLeft + okRight) * 0.5, barY + barH + 8);
+    ctx.fillText(compact ? '−160ms early' : '−160ms (Audio early)', padX, barY + barH + 8);
 
     ctx.fillStyle = PALETTE.crimson;
     ctx.textAlign = 'right';
-    ctx.fillText('+160ms (Audio late)', padX + innerW, barY + barH + 8);
+    ctx.fillText(compact ? '+160ms late' : '+160ms (Audio late)', padX + innerW, barY + barH + 8);
+
+    ctx.fillStyle = PALETTE.emerald;
+    ctx.textAlign = 'center';
+    if (compact) {
+      ctx.textBaseline = 'middle';
+      ctx.fillText('OK: −45..+125ms', (okLeft + okRight) * 0.5, barY + barH * 0.5);
+    } else {
+      ctx.fillText('OK: −45ms .. +125ms (asymmetric)', (okLeft + okRight) * 0.5, barY + barH + 8);
+    }
 
     // Current user drift marker
     const curX = msToX(this.avOffsetMs);

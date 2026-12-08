@@ -160,7 +160,7 @@ chunk.copyTo(out);`,
       'Encrypting or rewriting codec payload headers without leaving SFU-required unencrypted header bytes breaks selective forwarding and triggers PLI keyframe storms.',
     ],
     support: {
-      chrome: '118+',
+      chrome: '141+ (std)',
       safari: '15.4+',
       firefox: '117+',
     },
@@ -231,13 +231,15 @@ if (decoder.decodeQueueSize < 8) {
     ],
     support: {
       chrome: '94+',
-      safari: 'Worker only / rVFC',
+      safari: '18+ (Worker only)',
       firefox: 'Use rVFC fallback',
     },
     snippet: `const stream = await navigator.mediaDevices.getUserMedia({
   video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } },
 });
 const [track] = stream.getVideoTracks();
+// Note: On Safari 18+, transfer the track to a Worker first (Worker-only API):
+// worker.postMessage({ track }, [track]);
 const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
 while (running) {
   const { value: frame, done } = await reader.read();
@@ -298,8 +300,8 @@ while (running) {
     ],
     support: {
       chrome: '113+',
-      safari: '26+ (TP)',
-      firefox: 'Nightly / 141+',
+      safari: '26+',
+      firefox: '141+ Win / 147+ macOS',
     },
     snippet: `// Must import, bind, encode, and submit within a single JS task
 const extTex = device.importExternalTexture({ source: videoFrame });
@@ -334,8 +336,8 @@ videoFrame.close();`,
     ],
     support: {
       chrome: '113+',
-      safari: '26+ (TP)',
-      firefox: 'Nightly / 141+',
+      safari: '26+',
+      firefox: '141+ Win / 147+ macOS',
     },
     snippet: `const flowTex = device.createTexture({
   size: [width, height],
@@ -367,8 +369,8 @@ pass.end();`,
     ],
     support: {
       chrome: '113+',
-      safari: '26+ (TP)',
-      firefox: 'Nightly / 141+',
+      safari: '26+',
+      firefox: '141+ Win / 147+ macOS',
     },
     snippet: `// Worker thread: decoupled GPUDevice + latest-frame-wins AI queue
 const session = await ort.InferenceSession.create(modelUrl, {
@@ -425,13 +427,13 @@ const ext = device.importExternalTexture({ source: video });
       'Acquires the compositor swapchain surface via context.getCurrentTexture(), executes the final composite pass, and optionally captures hardware GPU pass timings via GPUQuerySet ("timestamp-query") without stalling the render thread. Offloadable to a Worker via OffscreenCanvas.',
     gotchas: [
       'Always configure with navigator.gpu.getPreferredCanvasFormat() (bgra8unorm vs rgba8unorm) instead of hardcoding a swapchain texture format.',
-      'Read back GPUQuerySet timestamps asynchronously using a ring buffer of MAP_READ staging buffers so mapAsync() never stalls the active frame.',
+      'Read back GPUQuerySet timestamps asynchronously using a ring buffer of MAP_READ staging buffers (256-byte aligned resolveQuerySet offsets); note timestamp-query is often unavailable on Safari & Firefox.',
       'Changing canvas.width/height immediately invalidates swapchain textures; recreate matching size-dependent render targets on resize.',
     ],
     support: {
       chrome: '113+',
-      safari: '26+ (TP)',
-      firefox: 'Nightly / 141+',
+      safari: '26+',
+      firefox: '141+ Win / 147+ macOS',
     },
     snippet: `const view = canvasContext.getCurrentTexture().createView();
 const pass = encoder.beginRenderPass({
@@ -550,7 +552,6 @@ export const PIPELINE_TRACKS: readonly PipelineTrackDef[] = [
       'gpu-texture',
       'webgpu-present',
       'video-encoder',
-      'encoded-chunk',
     ],
   },
 ];
