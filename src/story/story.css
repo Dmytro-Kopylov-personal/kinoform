@@ -349,6 +349,254 @@
   white-space: pre;
 }
 
+/* Tabbed Copyable Code Cards */
+.story-code-card {
+  width: calc(100% + 120px);
+  max-width: 880px;
+  margin: 28px 0 34px -60px;
+  background: #0a0d14;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+.story-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: rgba(11, 15, 24, 0.94);
+  border-bottom: 1px solid var(--border);
+}
+
+.story-code-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.story-code-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.story-code-tab:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.story-code-tab.active {
+  color: var(--text-bright);
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.story-code-copy {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.story-code-copy:hover {
+  color: var(--text-bright);
+  border-color: rgba(148, 163, 184, 0.42);
+  background: rgba(30, 41, 59, 0.85);
+}
+
+.story-code-pane {
+  margin: 0;
+  padding: 16px 20px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: #dbe7f5;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
+.story-code-pane code {
+  background: none;
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  font-weight: 400;
+  color: inherit;
+  white-space: pre;
+}
+
+/* Inline SVG Technical Diagrams */
+.story-diagram-card {
+  width: calc(100% + 120px);
+  max-width: 880px;
+  margin: 32px 0 36px -60px;
+  background: #080b11;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+
+.story-svg-diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 10px 8px 6px;
+}
+
+.story-svg-diagram .dg-eyebrow {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  fill: var(--muted);
+}
+
+.story-svg-diagram .dg-box {
+  fill: #0d1322;
+  stroke-width: 1.1;
+}
+
+.story-svg-diagram .dg-box-accent {
+  fill: rgba(56, 189, 248, 0.08);
+  stroke: rgba(56, 189, 248, 0.65);
+  stroke-width: 1.3;
+}
+
+.story-svg-diagram .dg-title {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.story-svg-diagram .dg-sub {
+  font-family: var(--mono);
+  font-size: 10px;
+  fill: #94a3b8;
+}
+
+.story-svg-diagram .dg-badge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.story-svg-diagram .dg-micro {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.story-svg-diagram .dg-wire {
+  fill: none;
+  stroke-width: 1.6;
+}
+
+.story-diagram-card figcaption {
+  padding: 11px 18px;
+  background: rgba(9, 12, 19, 0.92);
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+/* Chapter 06 Verified Benchmark Summary Card */
+.story-bench-card {
+  width: calc(100% + 120px);
+  max-width: 880px;
+  margin: 28px 0 32px -60px;
+  background: #0a0e17;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.story-bench-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  background: rgba(11, 15, 25, 0.96);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.story-bench-models {
+  color: var(--accent);
+}
+
+.story-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.story-bench-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px;
+  border-right: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.story-bench-stat:last-child {
+  border-right: none;
+}
+
+.story-bench-stat .k {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.story-bench-stat .v {
+  font-family: var(--mono);
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text-bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.story-bench-stat .v.is-ok {
+  color: var(--ok);
+}
+
+.story-bench-stat .v.is-accent {
+  color: var(--accent);
+}
+
+.story-bench-stat .s {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
 /* ============================================================================
    4. Chapter 1 — Live Browser Capability Audit Strip
    ============================================================================ */
@@ -820,10 +1068,21 @@
   .story-figure,
   .sim-card,
   .story-stage-card,
-  .story-table-wrap {
+  .story-table-wrap,
+  .story-code-card,
+  .story-diagram-card,
+  .story-bench-card {
     width: 100%;
     max-width: 100%;
     margin-left: 0;
+  }
+
+  .story-bench-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .story-bench-stat {
+    border-bottom: 1px solid rgba(148, 163, 184, 0.1);
   }
 
   .story-hero::before {

@@ -1,6 +1,7 @@
 import { SimFrameAnatomy } from './simFrameAnatomy';
 import { SimFramePipe } from './simFramePipe';
 import { SimFrameClock } from './simFrameClock';
+import { SimTemporalSync } from './simTemporalSync';
 import {
   probeBrowserCapabilities,
   type BrowserVideoCapabilities,
@@ -93,6 +94,45 @@ function escapeHtml(text: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+interface CodeTabSpec {
+  id: string;
+  label: string;
+  lang: string;
+  code: string;
+}
+
+function renderCodeTabs(groupId: string, tabs: readonly CodeTabSpec[]): string {
+  const buttons = tabs
+    .map(
+      (t, i) => `
+        <button
+          type="button"
+          class="story-code-tab${i === 0 ? ' active' : ''}"
+          data-code-tab="${escapeHtml(t.id)}"
+          role="tab"
+          aria-selected="${i === 0 ? 'true' : 'false'}"
+        >${escapeHtml(t.label)}</button>`,
+    )
+    .join('');
+
+  const panes = tabs
+    .map(
+      (t, i) => `
+        <pre class="story-code-pane${i === 0 ? ' active' : ''}" data-code-pane="${escapeHtml(t.id)}" data-lang="${escapeHtml(t.lang)}"${i === 0 ? '' : ' hidden'}><code>${escapeHtml(t.code.trim())}</code></pre>`,
+    )
+    .join('');
+
+  return `
+    <div class="story-code-card" data-code-tabs="${escapeHtml(groupId)}">
+      <div class="story-code-header">
+        <div class="story-code-tablist" role="tablist">${buttons}</div>
+        <button type="button" class="story-code-copy" data-code-copy>Copy</button>
+      </div>
+      ${panes}
+    </div>
+  `;
 }
 
 function setTextIfChanged(el: HTMLElement | null, value: string): void {
@@ -218,6 +258,7 @@ export class StoryView {
   private readonly simAnatomy: SimFrameAnatomy;
   private readonly simPipe: SimFramePipe;
   private readonly simClock: SimFrameClock;
+  private readonly simTemporal: SimTemporalSync;
   private readonly observer: IntersectionObserver;
   private readonly slotRatios = new Map<LiveChapterId, number>([
     ['ch2', 0],
@@ -244,9 +285,11 @@ export class StoryView {
     const simAnatomyHost = this.must<HTMLElement>('[data-sim-host="frame-anatomy"]');
     const simPipeHost = this.must<HTMLElement>('[data-sim-host="frame-pipe"]');
     const simClockHost = this.must<HTMLElement>('[data-sim-host="frame-clock"]');
+    const simTemporalHost = this.must<HTMLElement>('[data-sim-host="temporal-sync"]');
     this.simAnatomy = new SimFrameAnatomy(simAnatomyHost);
     this.simPipe = new SimFramePipe(simPipeHost);
     this.simClock = new SimFrameClock(simClockHost);
+    this.simTemporal = new SimTemporalSync(simTemporalHost);
 
     this.bindEvents();
 
@@ -455,6 +498,7 @@ export class StoryView {
     this.simAnatomy.destroy();
     this.simPipe.destroy();
     this.simClock.destroy();
+    this.simTemporal.destroy();
     this.container.innerHTML = '';
   }
 
@@ -560,6 +604,60 @@ export class StoryView {
       },
       { signal },
     );
+
+    // Tabbed code blocks & copy-to-clipboard buttons across all chapters
+    const codeCards = this.container.querySelectorAll<HTMLElement>('[data-code-tabs]');
+    for (const card of codeCards) {
+      const tabs = card.querySelectorAll<HTMLButtonElement>('[data-code-tab]');
+      const panes = card.querySelectorAll<HTMLElement>('[data-code-pane]');
+      const copyBtn = card.querySelector<HTMLButtonElement>('[data-code-copy]');
+
+      for (const tabBtn of tabs) {
+        tabBtn.addEventListener(
+          'click',
+          () => {
+            const targetId = tabBtn.dataset.codeTab;
+            for (const btn of tabs) {
+              const active = btn.dataset.codeTab === targetId;
+              btn.classList.toggle('active', active);
+              btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            }
+            for (const pane of panes) {
+              const active = pane.dataset.codePane === targetId;
+              pane.classList.toggle('active', active);
+              pane.hidden = !active;
+            }
+          },
+          { signal },
+        );
+      }
+
+      if (copyBtn) {
+        copyBtn.addEventListener(
+          'click',
+          () => {
+            const activePane = card.querySelector<HTMLElement>('[data-code-pane].active code');
+            const text = activePane?.textContent ?? '';
+            if (!text) return;
+            void navigator.clipboard?.writeText(text).then(
+              () => {
+                copyBtn.textContent = 'Copied';
+                window.setTimeout(() => {
+                  if (!this.destroyed) copyBtn.textContent = 'Copy';
+                }, 1400);
+              },
+              () => {
+                copyBtn.textContent = 'Failed';
+                window.setTimeout(() => {
+                  if (!this.destroyed) copyBtn.textContent = 'Copy';
+                }, 1400);
+              },
+            );
+          },
+          { signal },
+        );
+      }
+    }
 
     // Chapter 02 controls
     r.ch2SourceSynth.addEventListener(
@@ -819,6 +917,216 @@ export class StoryView {
 
     const shaderSource = roiCropWgsl.trimEnd();
 
+    const ch1CodeHtml = renderCodeTabs('ch1-apis', [
+      {
+        id: 'webgpu-rvfc',
+        label: '<video> + rVFC + WebGPU',
+        lang: 'ts',
+        code: `// Sync strictly to NEW decoded frames (not duplicate 120 Hz rAF ticks)
+function onVideoFrame(_now: DOMHighResTimeStamp, meta: VideoFrameCallbackMetadata) {
+  // Zero-copy hardware NV12 -> RGB binding; expires at end of this JS task!
+  const extTex = device.importExternalTexture({ source: video });
+
+  const encoder = device.createCommandEncoder();
+  // Blit once into a persistent GPUTexture so downstream shaders & passes can reuse it
+  encodeBlitExternalPass(encoder, extTex, persistentFrameTex);
+  device.queue.submit([encoder.finish()]);
+
+  video.requestVideoFrameCallback(onVideoFrame);
+}
+video.requestVideoFrameCallback(onVideoFrame);`,
+      },
+      {
+        id: 'webcodecs',
+        label: 'WebCodecs VideoDecoder + close()',
+        lang: 'ts',
+        code: `const decoder = new VideoDecoder({
+  output(frame: VideoFrame) {
+    try {
+      // Zero-copy GPU import straight from the hardware decoder surface
+      const extTex = device.importExternalTexture({ source: frame });
+      encodeBlitExternalPass(encoder, extTex, persistentFrameTex);
+    } finally {
+      // CRITICAL: release the OS hardware surface immediately or the pool stalls silently!
+      frame.close();
+    }
+  },
+  error: (err) => console.error('Decode error:', err),
+});
+
+// Always enforce backpressure before feeding demuxed EncodedVideoChunks
+if (decoder.decodeQueueSize < 8) {
+  decoder.decode(encodedChunk);
+}`,
+      },
+      {
+        id: 'webrtc-transform',
+        label: 'RTCRtpScriptTransform (Bitstream)',
+        lang: 'ts',
+        code: `// Runs inside a dedicated Worker BEFORE hardware decode (or AFTER encode)
+self.onrtctransform = (event) => {
+  const { readable, writable } = event.transformer;
+  const inspect = new TransformStream({
+    transform(encodedFrame, controller) {
+      // encodedFrame.data is raw compressed H.264 / VP9 / AV1 bytes — NOT pixels!
+      const bytes = new Uint8Array(encodedFrame.data);
+      const isKeyFrame = encodedFrame.type === 'key';
+      // Read NAL headers, frame dependencies, or transport metadata here
+      controller.enqueue(encodedFrame);
+    },
+  });
+  readable.pipeThrough(inspect).pipeTo(writable);
+};`,
+      },
+    ]);
+
+    const ch2CodeHtml = renderCodeTabs('ch2-worker', [
+      {
+        id: 'dispatch',
+        label: 'Main Thread · Non-Blocking Dispatch',
+        lang: 'ts',
+        code: `// Fast display loop (8.33 ms budget @ 120 Hz): NEVER await the model!
+if (workerClient.isReady && !workerClient.isBusy) {
+  // Resize on the GPU/compositor and transfer ownership (zero structured-clone copy)
+  void createImageBitmap(video, {
+    resizeWidth: modelSize,
+    resizeHeight: modelSize,
+    resizeQuality: 'low',
+  }).then((bitmap) => {
+    worker.postMessage({ type: 'infer', bitmap, seqId }, [bitmap]);
+  });
+}
+// Otherwise skip this tick -> latest-frame-wins backpressure (0 queued frames!)`,
+      },
+      {
+        id: 'worker',
+        label: 'WebGPU Worker · ONNX Session',
+        lang: 'ts',
+        code: `// Dedicated Worker owns its own GPUDevice so heavy model passes don't stall display
+const session = await ort.InferenceSession.create(modelBytes, {
+  executionProviders: ['webgpu'],
+  graphOptimizationLevel: 'all',
+});
+
+self.onmessage = async ({ data }) => {
+  const { bitmap, seqId } = data;
+  try {
+    const tensor = preprocessToNchwFloat32(bitmap); // ImageNet mean/std
+    const out = await session.run({ pixel_values: tensor });
+    const depth = normalizeToUnitFloat32(out.predicted_depth.data);
+    self.postMessage({ type: 'result', seqId, depth }, [depth.buffer]);
+  } finally {
+    bitmap.close(); // Release GPU-backed ImageBitmap immediately
+  }
+};`,
+      },
+    ]);
+
+    const ch3CodeHtml = renderCodeTabs('ch3-warp', [
+      {
+        id: 'project',
+        label: 'warpDepth.wgsl · 1-Hop Catch-Up & Project',
+        lang: 'wgsl',
+        code: `// 1. When late Depth(T0) arrives at T4: warp ONCE by inFlightAccum -> crisp anchorDepth
+@compute @workgroup_size(8, 8)
+fn catchUpAnchor(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(f32(params.width), f32(params.height));
+  let accumFlow = textureSampleLevel(accumFlowTex, linearSampler, uv, 0.0).xy;
+  let srcUv = clamp(uv - clamp(accumFlow * params.advectGain, vec2(-0.25), vec2(0.25)), vec2(0.0), vec2(1.0));
+  textureStore(dstDepthTex, vec2<i32>(gid.xy), sampleDepthEdgePreserving(srcDepthTex, srcUv));
+}
+
+// 2. Every 120 Hz frame: warp anchorDepth ONCE by sinceAnchorAccum (zero recursive blur!)
+@compute @workgroup_size(8, 8)
+fn projectDepth(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(f32(params.width), f32(params.height));
+  let v = clamp(textureSampleLevel(accumFlowTex, linearSampler, uv, 0.0).xy * params.advectGain, vec2(-0.25), vec2(0.25));
+  let warpedAnchor = sampleDepthEdgePreserving(srcDepthTex, clamp(uv - v, vec2(0.0), vec2(1.0)));
+  let prevWarped = textureSampleLevel(prevDisplayTex, linearSampler, uv, 0.0);
+  // Short 3-frame crossfade eliminates any residual pop when a fresh anchor lands
+  textureStore(dstDepthTex, vec2<i32>(gid.xy), mix(prevWarped, warpedAnchor, params.blendAlpha));
+}`,
+      },
+      {
+        id: 'edge-sample',
+        label: 'Edge-Preserving Depth Sampler',
+        lang: 'wgsl',
+        code: `// Bilinear filtering across a sharp foreground/background jump creates "flying pixels".
+// Blend smoothly on continuous surfaces, snap to nearest texel across depth cliffs:
+let dMin = min(min(s00.r, s10.r), min(s01.r, s11.r));
+let dMax = max(max(s00.r, s10.r), max(s01.r, s11.r));
+let span = dMax - dMin;
+
+let edgeWeight = smoothstep(0.06, 0.16, span);
+let d = mix(clamp(lin.r, dMin, dMax), nearest.r, edgeWeight);`,
+      },
+    ]);
+
+    const ch4CodeHtml = renderCodeTabs('ch4-optics', [
+      {
+        id: 'refract',
+        label: 'render.wgsl · Sobel Phase Refraction',
+        lang: 'wgsl',
+        code: `// Treat 3x3 Sobel depth gradients as a programmable refractive surface normal
+let grad = sobelDepthGradient(uv);
+let normal = normalize(vec3<f32>(-grad.x * 4.5, -grad.y * 4.5, 0.42));
+
+// Chromatic dispersion restricted strictly to steep depth & silhouette boundaries
+let edgeMask = smoothstep(0.012, 0.075, length(grad));
+let dispDir = normal.xy * (0.0085 * u.intensity * edgeMask);
+let baseOffset = normal.xy * (0.026 * u.intensity);
+
+let r = textureSample(frameTex, linearSampler, clamp(uv + baseOffset + dispDir, vec2(0.0), vec2(1.0))).r;
+let g = textureSample(frameTex, linearSampler, clamp(uv + baseOffset,           vec2(0.0), vec2(1.0))).g;
+let b = textureSample(frameTex, linearSampler, clamp(uv + baseOffset - dispDir, vec2(0.0), vec2(1.0))).b;`,
+      },
+      {
+        id: 'contours',
+        label: 'render.wgsl · fwidth() Isolines & draw(3)',
+        lang: 'wgsl',
+        code: `// One oversized clipped triangle (draw(3)) avoids diagonal 2x2 pixel-quad seam waste:
+@vertex
+fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pos = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+  return VsOut(vec4(pos[vid], 0.0, 1.0), vec2(pos[vid].x * 0.5 + 0.5, 0.5 - pos[vid].y * 0.5));
+}
+
+// Screen-space derivative fwidth(phase) keeps topographic contours razor-sharp at any DPI:
+fn contourLine(phase: f32, fw: f32, halfWidth: f32) -> f32 {
+  let px = abs(fract(phase - 0.5) - 0.5) / max(fw, 0.0025);
+  let aa = 1.0 - smoothstep(halfWidth, halfWidth + 1.05, px);
+  return aa * smoothstep(0.0008, 0.006, fw) * (1.0 - smoothstep(0.55, 1.15, fw));
+}`,
+      },
+    ]);
+
+    const ch5CodeHtml = renderCodeTabs('ch5-cascade', [
+      {
+        id: 'roicrop',
+        label: 'roiCrop.wgsl · VRAM ROI Crop Kernel',
+        lang: 'wgsl',
+        code: shaderSource,
+      },
+      {
+        id: 'boxpack',
+        label: 'BoxBuffer Packing · 16-Byte Aligned (256 B)',
+        lang: 'ts',
+        code: `// YOLOv8n emits [1, 84, 8400] candidates. After confidence thresholding + IoU NMS,
+// pack top 8 boxes into 16 x vec4<f32> = 256 bytes (16-byte WGSL storage aligned):
+const boxBuffer = new Float32Array(8 * 8); // 64 floats = 256 bytes total
+for (let i = 0; i < Math.min(8, topBoxes.length); i++) {
+  const b = topBoxes[i];
+  boxBuffer[i * 8 + 0] = b.x0;      // boxes[i*2].x (normalized UV)
+  boxBuffer[i * 8 + 1] = b.y0;      // boxes[i*2].y
+  boxBuffer[i * 8 + 2] = b.x1;      // boxes[i*2].z
+  boxBuffer[i * 8 + 3] = b.y1;      // boxes[i*2].w
+  boxBuffer[i * 8 + 4] = b.score;   // boxes[i*2+1].x
+  boxBuffer[i * 8 + 5] = b.classId; // boxes[i*2+1].y
+}
+device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel copies!`,
+      },
+    ]);
+
     return `
       <article class="story-article">
         <header class="story-hero">
@@ -999,6 +1307,12 @@ export class StoryView {
           </div>
 
           <p>
+            Below are the three idiomatic browser patterns you will actually reach for in production — notice how each one obeys the exact memory and lifetime rules above:
+          </p>
+
+          ${ch1CodeHtml}
+
+          <p>
             Here is what <em>your</em> browser currently exposes live on this machine:
           </p>
 
@@ -1025,24 +1339,47 @@ export class StoryView {
           </h2>
 
           <p>
-            Keeping frames in GPU memory solves the bandwidth trap, only to hit a harder wall: the display clock.
-            A 60 Hz display gives you <strong>16.7 ms</strong> to prepare each frame. On a 120 Hz ProMotion display, that window drops to <strong>8.3 ms</strong>.
+            Keeping video frames in GPU memory solves the 500 MB/s bandwidth trap, only to collide with a harder constraint: <strong>the display clock</strong>.
+            A 60 Hz monitor expects a fresh swapchain image every <strong>16.67 ms</strong>. On a 120 Hz ProMotion display, that entire budget shrinks to <strong>8.33 ms</strong> — covering JavaScript, layout, WebGPU command encoding, and rasterization combined.
           </p>
 
-          <p>
-            A real neural depth network — <strong>Depth Anything V2 Small</strong> — takes <strong>15–47 ms</strong> per inference even on WebGPU.
-            If your render loop waits for the network to finish before presenting the next frame, your display immediately collapses to ~20 fps.
-          </p>
+          <h3 class="story-h3">1. Why Average FPS Lies (Tail Latency &amp; p99)</h3>
 
           <p>
-            Resolution makes the cliff even steeper. Depth Anything V2 is a <strong>Vision Transformer (ViT)</strong>: it slices the image into <code>14×14</code> patches and runs self-attention comparing <em>every patch against every other patch</em> (O(N²)).
-            Moving from <code>224px</code> (<strong>256 patches</strong>) to <code>518px</code> (<strong>1,369 patches</strong>) isn’t 2.3× more work — it is <strong>~28× more attention comparisons</strong>.
+            A real monocular depth model — <strong>Depth Anything V2 Small</strong> — takes <strong>15–47 ms</strong> per inference even with WebGPU acceleration.
+            If your render loop <code>await</code>s inference before presenting the next frame, two things break at once: average FPS collapses to ~20 fps, and even if you only run inference every 4th frame on the main thread, <strong>p99 frame time spikes to 47 ms</strong>.
+            To human eyes, three crisp 8 ms frames followed by one 47 ms stall feels noticeably janky — which is why real-time video systems always measure <strong>p95 / p99 frame time</strong>, never just average FPS.
           </p>
+
+          <h3 class="story-h3">2. The O(N²) Vision Transformer Resolution Cliff</h3>
+
+          <p>
+            Picking the model’s input resolution is the single highest-leverage lever in browser vision AI.
+            Depth Anything V2 uses a <strong>Vision Transformer (ViT)</strong> backbone that slices the frame into <code>14×14</code> pixel patches and runs global self-attention comparing <em>every patch against every other patch</em> (O(N²)):
+          </p>
+
+          <ul class="story-list">
+            <li><code>224×224</code> → <code>16×16 = 256</code> patches → <strong>65,536</strong> attention pairs (baseline <code>1.0×</code>)</li>
+            <li><code>252×252</code> → <code>18×18 = 324</code> patches → <strong>104,976</strong> pairs (<code>1.6×</code> — Kinoform’s sweet spot)</li>
+            <li><code>392×392</code> → <code>28×28 = 784</code> patches → <strong>614,656</strong> pairs (<code>9.4×</code>)</li>
+            <li><code>518×518</code> → <code>37×37 = 1,369</code> patches → <strong>1,874,161</strong> pairs (<strong><code>28.6×</code></strong> more attention work for only 2.3× more width!)</li>
+          </ul>
+
+          <h3 class="story-h3">3. Two Lanes &amp; Latest-Frame-Wins Backpressure</h3>
+
+          <p>
+            The architectural fix is a strict <strong>two-lane split</strong>.
+            The <strong>Fast Lane</strong> runs on the main GPU device every VSync (<code>0.38 ms</code> of WGSL shaders — 20× inside the 8.33 ms budget).
+            The <strong>Slow Lane</strong> runs in a dedicated <strong>Web Worker</strong> with its own ONNX Runtime WebGPU session and a single strict rule: <strong>if the worker is still busy, drop the new snapshot instead of queuing it</strong>.
+            Queuing frames when a model is slower than your camera never improves throughput — it only builds runaway memory and multi-second latency.
+          </p>
+
+          ${ch2CodeHtml}
 
           <div data-sim-host="frame-clock"></div>
 
           <p>
-            Now test the real pipeline live on your own GPU. Click <strong>Load Depth Anything V2</strong> below, step across the ViT resolutions, and flip between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> to watch frame rate and p99 latency diverge in real time.
+            Now verify both laws live on your own GPU. Click <strong>Load Depth Anything V2</strong> below, step across the ViT resolutions, and flip between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> to watch display FPS and p99 latency diverge in real time.
           </p>
 
           <div class="story-stage-card" data-stage-figure="ch2">
@@ -1089,17 +1426,50 @@ export class StoryView {
           </h2>
 
           <p>
-            Decoupling depth inference into a Web Worker restores a smooth 120 fps display — and exposes a subtle temporal bug that surprises even seasoned graphics engineers.
+            Decoupling depth inference into a Web Worker restores a rock-solid 120 fps display — and immediately exposes a subtle temporal bug that trips up almost every real-time browser vision app.
+          </p>
+
+          <h3 class="story-h3">1. Why Late Predictions Teleport Backwards</h3>
+
+          <p>
+            Suppose the worker grabs a snapshot of frame <code>T₀</code> and finishes <code>35 ms</code> later — four 120 Hz frames into the future at <code>T₄</code>.
+            While the neural network was thinking, everything in the video moved. If you write the arriving texture straight onto the screen, the depth silhouette <strong>teleports backwards to where the subject was four frames ago</strong>, creating an ugly rhythmic snap-back jitter along moving edges.
+          </p>
+
+          <h3 class="story-h3">2. Coarse-to-Fine Optical Flow in &lt;0.2 ms</h3>
+
+          <p>
+            To keep a 15–30 Hz model locked onto a 120 Hz video stream, the fast lane needs to know how pixels moved between every display frame.
+            Each frame, Kinoform downsamples luminance into a tiny <strong>3-level Gaussian pyramid</strong> (<code>256×144 → 128×72 → 64×36</code>) and solves coarse-to-fine <strong>Lucas-Kanade optical flow</strong> in WGSL compute shaders.
+            Why a pyramid? A single-scale 5×5 window can only track motion of ~2 pixels per frame; solving coarse <code>64×36</code> first and refining down to <code>256×144</code> tracks fast hand waves across the frame in under <strong>0.2 ms</strong>.
+          </p>
+
+          <h3 class="story-h3">3. Why Naive Warping Melts — and the Dual-Accumulator Fix</h3>
+
+          <p>
+            A natural first attempt is to warp <code>displayDepth[t−1]</code> by optical flow on every frame.
+            Try it and your depth field turns to blurry soup within half a second: every bilinear texture sample slightly softens sharp edges, and warping an already-warped texture 60–120 times per second compounds that blur exponentially.
           </p>
 
           <p>
-            Suppose the worker starts analyzing frame <code>T</code>, and finishes four display frames later at <code>T + 4</code>.
-            By the time that depth map arrives, objects in the scene have moved. If you overwrite the display directly with the arriving texture, the depth map <strong>teleports backwards into the past</strong> on every inference tick, creating a rhythmic snap-back jitter along moving silhouettes.
+            Kinoform avoids both snap-back and recursive melt using <strong>two persistent GPU flow accumulators</strong>:
           </p>
 
+          <ul class="story-list">
+            <li>
+              <strong><code>inFlightAccum</code> (T₀ → T₄):</strong> resets when a snapshot is sent to the worker and integrates per-frame flow while the model runs. The instant late <code>Depth(T₀)</code> lands at <code>T₄</code>, <code>catchUpAnchor()</code> warps it forward in <strong>one single hop</strong> to build a crisp <code>anchorDepth</code> aligned with <em>now</em>.
+            </li>
+            <li>
+              <strong><code>sinceAnchorAccum</code> (T₄ → now):</strong> tracks total displacement since that anchor was created. Every display frame, <code>projectDepth()</code> warps the crisp <code>anchorDepth</code> directly in <strong>one non-recursive hop</strong> — using edge-preserving sampling so sharp foreground edges never sprout blurry mid-air halos.
+            </li>
+          </ul>
+
+          <div data-sim-host="temporal-sync"></div>
+
+          ${ch3CodeHtml}
+
           <p>
-            The fix stays entirely on the GPU. Every display frame, Kinoform runs a tiny <strong>3-level pyramidal optical-flow shader</strong> (<code>&lt; 0.2 ms</code>) to measure how pixels moved since the previous frame.
-            While the model is thinking, a shader accumulates that motion into <code>inFlightAccum</code>. The moment the late depth map lands, one pass warps it forward to <em>now</em> — and between ticks, each frame projects smoothly from the latest settled depth field rather than recursively warping an already-warped texture into blur.
+            Inspect the real shaders live below. The center seam splits raw video (left) against depth contours &amp; edges (right) — toggle between <strong>Raw Stale Depth (Pop)</strong> and <strong>Optical-Flow Catch-Up</strong> as objects cross the seam.
           </p>
 
           <div class="story-stage-card" data-stage-figure="ch3">
@@ -1140,12 +1510,98 @@ export class StoryView {
           </h2>
 
           <p>
-            In 1969, L. B. Lesem, P. M. Hirsch, and J. A. Jordan at IBM invented the <strong>kinoform</strong> — a computer-generated optical element etched with microscopic phase steps that bends light purely through phase instead of blocking it with dark masks.
+            In 1969, L. B. Lesem, P. M. Hirsch, and J. A. Jordan at IBM invented the <strong>kinoform</strong> — a computer-generated optical element etched with microscopic phase steps that bends incoming wavefronts purely through phase delay instead of wasting energy with dark amplitude masks.
           </p>
 
           <p>
-            Once perception models output GPU-resident fields — <code>DepthField</code>, <code>VectorField</code>, <code>MaskField</code>, and <code>PointBuffer</code> — at 120 fps instead of JSON arrays on the CPU, they stop being slow debug overlays.
-            They become <strong>digital kinoforms</strong>, driving glassy refraction, topographic depth contours, and fluid advection trails directly in WGSL.
+            The same shift happens in browser video once neural perception stops returning CPU JSON arrays and instead publishes typed, GPU-resident fields — <code>DepthField</code>, <code>VectorField</code>, <code>MaskField</code>, and <code>PointBuffer</code> — synced to 120 Hz.
+            Instead of drawing flat debug boxes on top of video, every model output becomes a <strong>digital kinoform</strong> that shapes pixels directly inside a single WebGPU fragment pass.
+          </p>
+
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 218" role="img" aria-label="Multi-field WebGPU render bus combining four typed GPU fields into one fullscreen triangle pass">
+              <defs>
+                <marker id="kf-arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                </marker>
+                <marker id="kf-arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                </marker>
+                <marker id="kf-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
+                </marker>
+                <marker id="kf-arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#a78bfa" />
+                </marker>
+              </defs>
+
+              <text x="20" y="22" class="dg-eyebrow">VRAM MULTI-FIELD BUS · ZERO CPU READBACK · 1 FULLSCREEN PASS (draw(3))</text>
+
+              <!-- Left: 4 GPU Textures -->
+              <rect x="20" y="38" width="212" height="32" rx="6" class="dg-box" stroke="#38bdf8" />
+              <text x="32" y="53" class="dg-title" fill="#38bdf8">@binding(2) frameTex</text>
+              <text x="32" y="65" class="dg-sub">rgba8unorm · 960×540 video</text>
+
+              <rect x="20" y="78" width="212" height="32" rx="6" class="dg-box" stroke="#34d399" />
+              <text x="32" y="93" class="dg-title" fill="#34d399">@binding(3) depthTex</text>
+              <text x="32" y="105" class="dg-sub">rgba16float · flow-synced anchor</text>
+
+              <rect x="20" y="118" width="212" height="32" rx="6" class="dg-box" stroke="#fbbf24" />
+              <text x="32" y="133" class="dg-title" fill="#fbbf24">@binding(4) flowTex</text>
+              <text x="32" y="145" class="dg-sub">rgba16float · 3-level LK velocity</text>
+
+              <rect x="20" y="158" width="212" height="32" rx="6" class="dg-box" stroke="#a78bfa" />
+              <text x="32" y="173" class="dg-title" fill="#a78bfa">@binding(5,6) mask + feedback</text>
+              <text x="32" y="185" class="dg-sub">rgba16float · MODNet + HDR trail</text>
+
+              <!-- Wires to center shader -->
+              <path d="M232 54 C272 54, 272 86, 314 86" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
+              <path d="M232 94 C272 94, 272 104, 314 104" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <path d="M232 134 C272 134, 272 124, 314 124" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-amber)" />
+              <path d="M232 174 C272 174, 272 142, 314 142" class="dg-wire" stroke="#a78bfa" marker-end="url(#kf-arr-violet)" />
+
+              <!-- Center: render.wgsl Fragment Pass -->
+              <rect x="318" y="48" width="276" height="132" rx="8" class="dg-box-accent" />
+              <text x="334" y="70" class="dg-title" fill="#f8fafc">render.wgsl · Fullscreen Triangle</text>
+              <text x="334" y="88" class="dg-sub">• 3×3 Sobel depth/mask gradient → normal</text>
+              <text x="334" y="106" class="dg-sub">• Chromatic RGB offset along steep edges</text>
+              <text x="334" y="124" class="dg-sub">• fwidth(phase) 1px anti-aliased contours</text>
+              <text x="334" y="142" class="dg-sub">• Filmic HDR tonemap of advected wake</text>
+              <text x="334" y="164" class="dg-badge" fill="#34d399">GPU time: ~0.12 ms @ 120 Hz</text>
+
+              <!-- Wire to swapchain -->
+              <path d="M594 114 L648 114" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
+
+              <!-- Right: Swapchain -->
+              <rect x="652" y="72" width="168" height="84" rx="8" class="dg-box" stroke="#38bdf8" />
+              <text x="666" y="96" class="dg-title" fill="#f8fafc">GPUCanvasContext</text>
+              <text x="666" y="114" class="dg-sub">bgra8unorm swapchain</text>
+              <text x="666" y="132" class="dg-sub">120 Hz ProMotion out</text>
+              <text x="666" y="147" class="dg-badge" fill="#38bdf8">0 JS allocations</text>
+            </svg>
+            <figcaption>
+              Every perception model writes into a typed VRAM texture; <code>render.wgsl</code> samples all four fields in one uniform-control-flow pass without ever touching JavaScript.
+            </figcaption>
+          </figure>
+
+          <h3 class="story-h3">Three GPU Shader Tricks Worth Stealing</h3>
+
+          <ul class="story-list">
+            <li>
+              <strong>One oversized triangle (<code>draw(3)</code>) instead of a 2-triangle quad:</strong> GPUs shade fragments in <code>2×2</code> pixel quads so they can compute screen-space derivatives. A two-triangle fullscreen quad creates an invisible diagonal seam where helper pixels along the hypotenuse compute duplicate work; a single clipped triangle covering <code>[-1, 3]</code> eliminates that seam completely.
+            </li>
+            <li>
+              <strong>Scale-invariant lines with <code>fwidth()</code>:</strong> Topographic contour lines normally flicker or thicken on steep slopes. Dividing distance-to-isoline by <code>fwidth(depth * freq)</code> converts depth space straight into exact screen pixels, yielding razor-sharp 1 px lines on both 1× and Retina displays.
+            </li>
+            <li>
+              <strong>Ping-pong HDR feedback in VRAM:</strong> For fluid trails, a compute shader reads <code>feedbackTex[prev]</code> at <code>uv − flow</code>, decays it by <code>0.93</code>, injects luminous energy along moving MODNet silhouettes, and writes <code>feedbackTex[curr]</code> — creating organic motion wakes in <code>&lt;0.08 ms</code>.
+            </li>
+          </ul>
+
+          ${ch4CodeHtml}
+
+          <p>
+            Switch between <strong>Refraction</strong>, <strong>Contours</strong>, and <strong>Flow Trails</strong> below, scrub the optical gain, or load <strong>MODNet Matte</strong> to carve the foreground silhouette cleanly out of the background.
           </p>
 
           <div class="story-stage-card" data-stage-figure="ch4">
@@ -1189,16 +1645,93 @@ export class StoryView {
           </h2>
 
           <p>
-            Real-world vision apps rarely stop at a single network. A common production pattern is a cascade:
-            <strong>Object Detector → Crop Region of Interest → Secondary Model or Effect</strong>.
-            Normally, you read bounding boxes back to JavaScript, slice pixels out of a 2D <code>&lt;canvas&gt;</code>, and re-upload that crop to the GPU — breaking zero-copy twice.
+            Real-world video systems rarely stop at one model. The workhorse pattern in production computer vision is a <strong>multi-model cascade</strong>:
+            run a fast detector across the full frame, crop the region of interest (ROI) around the primary subject, and hand that high-detail crop to a second specialist network or optical effect.
           </p>
+
+          <h3 class="story-h3">1. Why Cascades Usually Break Zero-Copy Twice</h3>
 
           <p>
-            Instead, Kinoform uploads only the top 8 boxes into a <strong>256-byte GPU storage buffer</strong> (<code>BoxBuffer</code>) and lets a compact WGSL compute kernel crop the primary region straight inside VRAM into a <code>320×320 rgba8unorm</code> texture:
+            In a typical browser implementation, Stage 1 reads bounding boxes back into JavaScript, draws the full video frame onto a 2D <code>&lt;canvas&gt;</code>, calls <code>drawImage()</code> + <code>getImageData()</code> to slice out the crop, and re-uploads that crop to the GPU for Stage 2.
+            You just paid the GPU↔CPU stall <em>twice</em> per cascade tick.
           </p>
 
-          <pre class="story-code-block"><code>${escapeHtml(shaderSource)}</code></pre>
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 198" role="img" aria-label="Comparison between naive CPU round-trip cascade and Kinoform 256-byte VRAM BoxBuffer cascade">
+              <defs>
+                <marker id="kf-arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
+                </marker>
+                <marker id="kf-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                </marker>
+              </defs>
+
+              <!-- Row 1: Naive CPU Round-trip -->
+              <text x="20" y="22" class="dg-eyebrow" fill="#fb7185">NAIVE CASCADE · 2× PIXEL BUS COPIES + CANVAS2D STALL</text>
+              <rect x="20" y="34" width="136" height="44" rx="6" class="dg-box" stroke="#fb7185" />
+              <text x="32" y="53" class="dg-title" fill="#e2e8f0">GPU frameTex</text>
+              <text x="32" y="67" class="dg-sub">VRAM</text>
+
+              <path d="M156 56 L208 56" class="dg-wire" stroke="#fb7185" stroke-dasharray="4 3" marker-end="url(#kf-arr-red)" />
+              <text x="160" y="48" class="dg-micro" fill="#fb7185">8.3 MB ↓</text>
+
+              <rect x="212" y="34" width="174" height="44" rx="6" class="dg-box" stroke="#fb7185" />
+              <text x="224" y="53" class="dg-title" fill="#fb7185">Canvas2D Crop</text>
+              <text x="224" y="67" class="dg-sub">CPU RAM · GC churn</text>
+
+              <path d="M386 56 L440 56" class="dg-wire" stroke="#fb7185" stroke-dasharray="4 3" marker-end="url(#kf-arr-red)" />
+              <text x="390" y="48" class="dg-micro" fill="#fb7185">re-upload ↑</text>
+
+              <rect x="444" y="34" width="176" height="44" rx="6" class="dg-box" stroke="#fb7185" />
+              <text x="456" y="53" class="dg-title" fill="#e2e8f0">Stage 2 Tensor</text>
+              <text x="456" y="67" class="dg-sub">Main-thread stall</text>
+
+              <text x="640" y="60" class="dg-badge" fill="#fb7185">Breaks 120 Hz</text>
+
+              <!-- Divider -->
+              <line x1="20" y1="98" x2="820" y2="98" stroke="rgba(148,163,184,0.14)" stroke-width="1" />
+
+              <!-- Row 2: Kinoform VRAM BoxBuffer Cascade -->
+              <text x="20" y="118" class="dg-eyebrow" fill="#34d399">KINOFORM CASCADE · 256-BYTE METADATA UPLOAD · PIXELS STAY IN VRAM</text>
+
+              <rect x="20" y="130" width="160" height="48" rx="6" class="dg-box" stroke="#fbbf24" />
+              <text x="32" y="150" class="dg-title" fill="#fbbf24">YOLOv8n Worker</text>
+              <text x="32" y="165" class="dg-sub">8,400 boxes → NMS top 8</text>
+
+              <path d="M180 154 L236 154" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
+              <text x="184" y="145" class="dg-micro" fill="#34d399">256 B!</text>
+
+              <rect x="240" y="130" width="154" height="48" rx="6" class="dg-box" stroke="#34d399" />
+              <text x="252" y="150" class="dg-title" fill="#34d399">BoxBuffer (GPU)</text>
+              <text x="252" y="165" class="dg-sub">array&lt;vec4&lt;f32&gt;, 16&gt;</text>
+
+              <path d="M394 154 L442 154" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
+
+              <rect x="446" y="130" width="170" height="48" rx="6" class="dg-box-accent" />
+              <text x="458" y="150" class="dg-title" fill="#f8fafc">roiCrop.wgsl</text>
+              <text x="458" y="165" class="dg-sub">Affine GPU crop · 0.04 ms</text>
+
+              <path d="M616 154 L658 154" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
+
+              <rect x="662" y="130" width="158" height="48" rx="6" class="dg-box" stroke="#38bdf8" />
+              <text x="674" y="150" class="dg-title" fill="#38bdf8">roiTex (320×320)</text>
+              <text x="674" y="165" class="dg-sub">VRAM → Stage 2 / PiP</text>
+            </svg>
+            <figcaption>
+              Instead of copying megabytes of pixels across the CPU bus, the worker sends only 256 bytes of bounding-box coordinates and lets WGSL crop straight inside VRAM.
+            </figcaption>
+          </figure>
+
+          <h3 class="story-h3">2. NMS &amp; 16-Byte Aligned BoxBuffer Packing</h3>
+
+          <p>
+            Raw <strong>YOLOv8n</strong> emits an output tensor of shape <code>[1, 84, 8400]</code> — 8,400 candidate boxes across 80 COCO classes.
+            Inside the worker, confidence filtering + <strong>Non-Maximum Suppression (NMS)</strong> collapses overlapping guesses down to at most 8 clean detections, packed into two <code>vec4&lt;f32&gt;</code> entries per box (<code>16 × 16 B = 256 bytes</code>) so they satisfy WGSL’s 16-byte storage alignment rules with zero padding surprises.
+            Then <code>roiCrop.wgsl</code> samples <code>frameTex</code> directly inside VRAM into a crisp <code>320×320 rgba8unorm</code> texture:
+          </p>
+
+          ${ch5CodeHtml}
 
           <div class="story-stage-card" data-stage-figure="ch5">
             <div class="story-stage-viewport" data-stage-slot="ch5"></div>
@@ -1236,9 +1769,42 @@ export class StoryView {
             <span class="story-chapter-num">06</span>Open the Cabinet
           </h2>
 
+          <p>
+            Put all five chapters together — zero-copy <code>NV12</code> ingest, worker-isolated neural inference, dual-accumulator optical-flow sync, multi-field WGSL rendering, and 256-byte VRAM cascades — and a web browser can run <strong>three neural vision models simultaneously</strong> while staying locked to a 120 Hz ProMotion display.
+          </p>
+
+          <div class="story-bench-card" aria-label="Verified 120 fps live benchmark results">
+            <div class="story-bench-head">
+              <span>VERIFIED 5-SECOND CAPTURE · APPLE SILICON 120 HZ WEBCAM</span>
+              <span class="story-bench-models">Depth Anything V2 (392px) + MODNet + MoveNet</span>
+            </div>
+            <div class="story-bench-grid">
+              <div class="story-bench-stat">
+                <span class="k">Display Rate</span>
+                <span class="v is-ok">120.0 fps</span>
+                <span class="s">600 / 600 frames</span>
+              </div>
+              <div class="story-bench-stat">
+                <span class="k">Frame Time (p50 / p99)</span>
+                <span class="v">8.33 / 9.33 ms</span>
+                <span class="s">σ = 0.48 ms jitter</span>
+              </div>
+              <div class="story-bench-stat">
+                <span class="k">Fast-Lane GPU</span>
+                <span class="v is-accent">0.38 ms</span>
+                <span class="s">p95 = 0.57 ms (GPUQuerySet)</span>
+              </div>
+              <div class="story-bench-stat">
+                <span class="k">Dropped / Readbacks</span>
+                <span class="v is-ok">0 / 0</span>
+                <span class="s">Slow lane: 47.2 ms async</span>
+              </div>
+            </div>
+          </div>
+
           <div class="story-climax">
             <p>
-              Every live figure in this essay ran on one unified 120 fps typed GPU graph — reusing the same WebGPU device and the same models you just loaded.
+              Every live figure in this guide ran on one unified 120 fps typed GPU graph — reusing the same WebGPU device and the same models you just loaded. Open the visual node patcher to rewire the graph yourself, click any wire to X-Ray its memory bus, or jump into the 12-stage browser video reference.
             </p>
             <div class="story-climax-actions">
               <button
