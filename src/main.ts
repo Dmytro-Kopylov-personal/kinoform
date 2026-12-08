@@ -79,7 +79,7 @@ class Sparkline {
     ctx.clearRect(0, 0, w, h);
 
     const y60 = h - (16.67 / 40) * h;
-    ctx.strokeStyle = 'rgba(110, 176, 149, 0.32)';
+    ctx.strokeStyle = 'rgba(36, 104, 80, 0.38)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, y60);
@@ -91,7 +91,7 @@ class Sparkline {
     for (let i = 0; i < this.samples.length; i++) {
       const s = this.samples[i];
       const barH = Math.min(h, (s.ms / 40) * h);
-      ctx.fillStyle = s.ms > 24 ? '#d96354' : s.slow ? '#d49a4c' : '#6ea8c2';
+      ctx.fillStyle = s.ms > 24 ? '#b6382b' : s.slow ? '#96601a' : '#1f5673';
       ctx.fillRect(startX + i * barW, h - barH, barW - 0.5, barH);
     }
   }

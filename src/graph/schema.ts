@@ -23,13 +23,13 @@ export type PortType =
   | 'FeedbackField';
 
 export const PORT_COLORS: Record<PortType, string> = {
-  Texture2D: '#6ea8c2',
-  VectorField: '#6eb095',
-  DepthField: '#d49a4c',
-  MaskField: '#d96354',
-  PointBuffer: '#a78ec2',
-  BoxBuffer: '#9db4bf',
-  FeedbackField: '#cc8a78',
+  Texture2D: '#1f5673',
+  VectorField: '#246850',
+  DepthField: '#96601a',
+  MaskField: '#b6382b',
+  PointBuffer: '#664478',
+  BoxBuffer: '#3d6b7c',
+  FeedbackField: '#8c4a5c',
 };
 
 export type NodeKind =

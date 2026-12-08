@@ -221,7 +221,7 @@ export class NodeInspector {
   }
 
   private renderWireXRay(wire: WireXRayInfo): void {
-    const color = PORT_COLORS[wire.portType as keyof typeof PORT_COLORS] ?? '#6ea8c2';
+    const color = PORT_COLORS[wire.portType as keyof typeof PORT_COLORS] ?? '#1f5673';
     this.container.innerHTML = `
       <div class="inspector-section wire-xray-panel ${wire.isReadback ? 'is-readback' : ''}">
         <div class="xray-header">
