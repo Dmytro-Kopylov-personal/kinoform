@@ -1,4 +1,17 @@
-import type { ViewMode } from '../types';
+import { VIEW_MODE_INDEX, type ViewMode } from '../types';
+
+const VALID_DEPTH_SIZES = new Set([224, 252, 280, 336, 392, 518]);
+const VALID_MASK_SIZES = new Set([256, 320, 384, 512]);
+const VALID_IO_MODES = new Set(['worker-isolated', 'zero-copy', 'naive-cpu']);
+const VALID_SOURCE_KINDS = new Set(['synth', 'webcam', 'file']);
+
+const MAX_GRAPH_JSON_CHARS = 131_072;
+const MAX_HASH_CHARS = 65_536;
+const MAX_NODES = 64;
+const MAX_EDGES = 256;
+const MAX_ID_LEN = 64;
+const MAX_NAME_LEN = 120;
+const MAX_URL_LEN = 1024;
 
 export type PortType =
   | 'Texture2D'
@@ -226,6 +239,80 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function clampNum(n: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, n));
+}
+
+function isSafeModelUrl(val: string): boolean {
+  const trimmed = val.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_URL_LEN) return false;
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('/')
+  );
+}
+
+function sanitizeNodeParams(
+  kind: NodeKind,
+  rawParams: Record<string, unknown>,
+  baseParams?: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  const defaults = NODE_CATALOG[kind].defaultParams;
+  const result: Record<string, string | number | boolean> = {
+    ...(baseParams ?? defaults),
+  };
+
+  for (const key of Object.keys(defaults)) {
+    if (!Object.prototype.hasOwnProperty.call(rawParams, key)) continue;
+    const val = rawParams[key];
+    const defaultVal = defaults[key];
+
+    if (key === 'sourceKind' && typeof val === 'string' && VALID_SOURCE_KINDS.has(val)) {
+      result[key] = val;
+    } else if (key === 'ioMode' && typeof val === 'string' && VALID_IO_MODES.has(val)) {
+      result[key] = val;
+    } else if (
+      key === 'viewMode' &&
+      typeof val === 'string' &&
+      Object.prototype.hasOwnProperty.call(VIEW_MODE_INDEX, val)
+    ) {
+      result[key] = val;
+    } else if (key === 'modelSize' && typeof val === 'number' && VALID_DEPTH_SIZES.has(val)) {
+      result[key] = val;
+    } else if (key === 'maskSize' && typeof val === 'number' && VALID_MASK_SIZES.has(val)) {
+      result[key] = val;
+    } else if (key === 'cadence' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = Math.round(clampNum(val, 1, 60));
+    } else if (key === 'advectGain' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 1);
+    } else if (key === 'decay' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0.5, 0.99);
+    } else if (key === 'intensity' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 2);
+    } else if (key === 'confThreshold' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0.05, 0.99);
+    } else if (key === 'classFilter' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = Math.round(clampNum(val, -1, 79));
+    } else if (key === 'padding' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 0.4);
+    } else if (key === 'modelUrl' && typeof val === 'string' && isSafeModelUrl(val)) {
+      result[key] = val.trim();
+    } else if (typeof val === typeof defaultVal) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        result[key] = val;
+      } else if (typeof val === 'boolean') {
+        result[key] = val;
+      } else if (typeof val === 'string' && val.length <= MAX_URL_LEN) {
+        result[key] = val;
+      }
+    }
+  }
+
+  return result;
+}
+
 function isReachable(
   edges: readonly PatchEdge[],
   startNode: string,
@@ -427,10 +514,7 @@ export function updateNodeParams(
     changed = true;
     return {
       ...node,
-      params: {
-        ...node.params,
-        ...patch,
-      },
+      params: sanitizeNodeParams(node.kind, patch, node.params),
     };
   });
 
@@ -478,6 +562,9 @@ export function serializeGraph(graph: PatchGraph): string {
 }
 
 export function deserializeGraph(json: string): PatchGraph {
+  if (json.length > MAX_GRAPH_JSON_CHARS) {
+    throw new Error(`Invalid patch graph: payload exceeds ${MAX_GRAPH_JSON_CHARS} characters.`);
+  }
   const parsed: unknown = JSON.parse(json);
   if (!isPlainRecord(parsed)) {
     throw new Error('Invalid patch graph: expected a JSON object.');
@@ -494,17 +581,25 @@ export function deserializeGraph(json: string): PatchGraph {
   if (!Array.isArray(parsed.edges)) {
     throw new Error('Invalid patch graph: "edges" must be an array.');
   }
+  if (parsed.nodes.length > MAX_NODES) {
+    throw new Error(`Invalid patch graph: too many nodes (max ${MAX_NODES}).`);
+  }
+  if (parsed.edges.length > MAX_EDGES) {
+    throw new Error(`Invalid patch graph: too many edges (max ${MAX_EDGES}).`);
+  }
 
   const seenNodeIds = new Set<string>();
   const nodes: PatchNode[] = [];
+  let hasSource = false;
+  let hasOutput = false;
 
   for (const rawNode of parsed.nodes) {
     if (!isPlainRecord(rawNode)) {
       throw new Error('Invalid patch graph: every node must be an object.');
     }
     const { id, kind, x, y, params } = rawNode;
-    if (typeof id !== 'string' || id.trim().length === 0) {
-      throw new Error('Invalid patch graph: node "id" must be a non-empty string.');
+    if (typeof id !== 'string' || id.trim().length === 0 || id.length > MAX_ID_LEN) {
+      throw new Error(`Invalid patch graph: node "id" must be 1..${MAX_ID_LEN} characters.`);
     }
     if (seenNodeIds.has(id)) {
       throw new Error(`Invalid patch graph: duplicate node id "${id}".`);
@@ -519,26 +614,30 @@ export function deserializeGraph(json: string): PatchGraph {
       throw new Error(`Invalid patch graph: node "${id}" params must be an object.`);
     }
 
-    const validatedParams: Record<string, string | number | boolean> = {
-      ...NODE_CATALOG[kind].defaultParams,
-    };
-    for (const [key, val] of Object.entries(params)) {
-      if (typeof val === 'string' || typeof val === 'boolean') {
-        validatedParams[key] = val;
-      } else if (typeof val === 'number' && Number.isFinite(val)) {
-        validatedParams[key] = val;
-      } else {
-        throw new Error(`Invalid patch graph: param "${key}" on node "${id}" has unsupported value.`);
-      }
-    }
+    const validatedParams = sanitizeNodeParams(kind, params);
+
+    if (kind === 'videoSource') hasSource = true;
+    if (kind === 'outputStage') hasOutput = true;
 
     seenNodeIds.add(id);
-    nodes.push({ id, kind, x, y, params: validatedParams });
+    nodes.push({
+      id,
+      kind,
+      x: clampNum(x, -10000, 10000),
+      y: clampNum(y, -10000, 10000),
+      params: validatedParams,
+    });
+  }
+
+  if (!hasSource || !hasOutput) {
+    throw new Error(
+      'Invalid patch graph: graph must contain at least one Video Source and one Output Stage node.',
+    );
   }
 
   const graph: PatchGraph = {
     version: 1,
-    name: parsed.name,
+    name: parsed.name.trim().slice(0, MAX_NAME_LEN),
     nodes,
     edges: [],
   };
@@ -610,6 +709,9 @@ export function encodeGraphToHash(graph: PatchGraph): string {
 
 export function decodeGraphFromHash(hash: string): PatchGraph | null {
   try {
+    if (hash.length > MAX_HASH_CHARS) {
+      return null;
+    }
     const stripped = hash.trim().replace(/^#/, '');
     if (stripped.length === 0) {
       return null;

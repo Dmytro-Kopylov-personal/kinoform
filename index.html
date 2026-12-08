@@ -106,7 +106,10 @@
       </aside>
 
       <div id="toast" hidden></div>
-      <div id="error-banner" hidden></div>
+      <div id="error-banner" role="alert" hidden>
+        <span class="error-banner-text" id="error-banner-text"></span>
+        <button type="button" id="error-banner-dismiss" class="error-dismiss-btn" aria-label="Dismiss error">×</button>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

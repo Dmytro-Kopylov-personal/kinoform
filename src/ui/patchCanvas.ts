@@ -86,7 +86,7 @@ interface WireSession {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MIN_SCALE = 0.55;
 const MAX_SCALE = 1.5;
-const DEFAULT_NODE_W = 216;
+const DEFAULT_NODE_W = 206;
 const DEFAULT_NODE_H = 132;
 
 const LANE_COLORS: Record<NodeSpec['lane'], string> = {
@@ -236,6 +236,7 @@ export class PatchCanvas {
     window.addEventListener('pointermove', this.handleWindowPointerMove);
     window.addEventListener('pointerup', this.handleWindowPointerUp);
     window.addEventListener('pointercancel', this.handleWindowPointerCancel);
+    window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('keydown', this.handleKeyDown);
   }
 
@@ -248,10 +249,20 @@ export class PatchCanvas {
   ): void {
     this.cancelInteractions();
 
+    const prevGraphName = this.graph?.name ?? null;
     this.graph = graph;
     this.selectedNodeId = selectedNodeId;
     this.selectedEdgeId = selectedEdgeId;
     this.peekNodeId = peekNodeId;
+
+    const activeIds = new Set(graph.nodes.map((n) => n.id));
+    if (prevGraphName !== null && prevGraphName !== graph.name) {
+      this.lastBadges.clear();
+    } else {
+      for (const id of this.lastBadges.keys()) {
+        if (!activeIds.has(id)) this.lastBadges.delete(id);
+      }
+    }
 
     this.nodeEls.clear();
     this.nodePositions.clear();
@@ -379,6 +390,7 @@ export class PatchCanvas {
     window.removeEventListener('pointermove', this.handleWindowPointerMove);
     window.removeEventListener('pointerup', this.handleWindowPointerUp);
     window.removeEventListener('pointercancel', this.handleWindowPointerCancel);
+    window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('keydown', this.handleKeyDown);
 
     this.nodeEls.clear();
@@ -829,14 +841,30 @@ export class PatchCanvas {
     this.wireSession = null;
   }
 
+  private releasePointerCaptureSafe(pointerId: number | null): void {
+    if (pointerId === null) return;
+    try {
+      if (this.viewportEl.hasPointerCapture(pointerId)) {
+        this.viewportEl.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore if pointer is no longer active.
+    }
+  }
+
   private cancelInteractions(): void {
     if (this.panSession) {
+      this.releasePointerCaptureSafe(this.panSession.pointerId);
       this.panSession = null;
       this.viewportEl.classList.remove('panning');
     }
     if (this.dragSession) {
+      this.releasePointerCaptureSafe(this.dragSession.pointerId);
       this.dragSession.nodeEl.classList.remove('dragging');
       this.dragSession = null;
+    }
+    if (this.wireSession) {
+      this.releasePointerCaptureSafe(this.wireSession.pointerId);
     }
     this.endWireSession();
   }
@@ -938,6 +966,11 @@ export class PatchCanvas {
         }
 
         liveNodeEl.classList.add('dragging');
+        try {
+          this.viewportEl.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore pointer capture errors on synthetic events.
+        }
         this.dragSession = {
           pointerId: e.pointerId,
           nodeId,
@@ -958,6 +991,11 @@ export class PatchCanvas {
     // Empty viewport background -> pan
     if (e.button === 0 || e.button === 1) {
       e.preventDefault();
+      try {
+        this.viewportEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture errors on synthetic events.
+      }
       this.panSession = {
         pointerId: e.pointerId,
         startClientX: e.clientX,
@@ -1021,6 +1059,7 @@ export class PatchCanvas {
   private readonly handleWindowPointerUp = (e: PointerEvent): void => {
     if (this.dragSession && e.pointerId === this.dragSession.pointerId) {
       const { nodeId, nodeEl, lastX, lastY, moved } = this.dragSession;
+      this.releasePointerCaptureSafe(e.pointerId);
       nodeEl.classList.remove('dragging');
       this.dragSession = null;
       if (moved) {
@@ -1057,6 +1096,7 @@ export class PatchCanvas {
 
     if (this.panSession && e.pointerId === this.panSession.pointerId) {
       const moved = this.panSession.moved;
+      this.releasePointerCaptureSafe(e.pointerId);
       this.panSession = null;
       this.viewportEl.classList.remove('panning');
       if (!moved) {
@@ -1066,6 +1106,10 @@ export class PatchCanvas {
   };
 
   private readonly handleWindowPointerCancel = (): void => {
+    this.cancelInteractions();
+  };
+
+  private readonly handleWindowBlur = (): void => {
     this.cancelInteractions();
   };
 
@@ -1092,7 +1136,21 @@ export class PatchCanvas {
           vpRect.left + vpW * 0.45 + offset,
           vpRect.top + vpH * 0.45 + offset,
         );
-        this.callbacks.onAddNode(kind, Math.round(centerWorld.x), Math.round(centerWorld.y));
+        let nx = Math.round(centerWorld.x);
+        let ny = Math.round(centerWorld.y);
+        for (let tries = 0; tries < 12; tries++) {
+          let overlaps = false;
+          for (const pos of this.nodePositions.values()) {
+            if (Math.abs(pos.x - nx) < 22 && Math.abs(pos.y - ny) < 22) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (!overlaps) break;
+          nx += 28;
+          ny += 28;
+        }
+        this.callbacks.onAddNode(kind, nx, ny);
       }
       return;
     }
@@ -1189,7 +1247,15 @@ export class PatchCanvas {
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (!this.visible) return;
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLSelectElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      (e.target instanceof HTMLElement && e.target.isContentEditable)
+    ) {
+      return;
+    }
     if (e.key === 'Escape' && this.wireSession) {
       this.endWireSession();
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedEdgeId) {

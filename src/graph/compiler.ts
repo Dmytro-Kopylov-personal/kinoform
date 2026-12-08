@@ -108,10 +108,9 @@ export function compilePatchGraph(
     }
   }
 
+  // Only active nodes reachable from OutputStage influence live pipeline execution.
   const findPreferredNode = (kind: PatchNode['kind']): PatchNode | null =>
-    graph.nodes.find((n) => n.kind === kind && activeNodeIds.has(n.id)) ??
-    graph.nodes.find((n) => n.kind === kind) ??
-    null;
+    graph.nodes.find((n) => n.kind === kind && activeNodeIds.has(n.id)) ?? null;
 
   const flowNode = findPreferredNode('opticalFlow');
   const depthNode = findPreferredNode('depthModel');
@@ -132,14 +131,11 @@ export function compilePatchGraph(
   };
 
   const depthFromSynth = (() => {
-    if (!outputNode) return false;
-    const incoming = incomingByNode.get(outputNode.id) ?? [];
-    for (const edge of incoming) {
-      if (edge.toPort === 'depth' && activeEdgeIds.has(edge.id)) {
-        const src = nodeMap.get(edge.fromNode);
-        if (src?.kind === 'videoSource' && edge.fromPort === 'synthDepth') {
-          return true;
-        }
+    for (const edge of graph.edges) {
+      if (!activeEdgeIds.has(edge.id)) continue;
+      const src = nodeMap.get(edge.fromNode);
+      if (src?.kind === 'videoSource' && edge.fromPort === 'synthDepth') {
+        return true;
       }
     }
     return false;
@@ -155,12 +151,18 @@ export function compilePatchGraph(
   const useRoi = isActiveKind(roiNode);
   const useFeedback = isActiveKind(feedbackNode);
 
+  // Mark both incoming Frame -> DepthModel (getImageData readback #1) and outgoing
+  // DepthModel -> consumer (getData readback #2 + writeBuffer upload) wires crimson in naive-cpu mode.
   const readbackEdgeIds = new Set<string>();
-  for (const edge of graph.edges) {
-    if (!activeEdgeIds.has(edge.id)) continue;
-    const src = nodeMap.get(edge.fromNode);
-    if (src?.kind === 'depthModel' && src.params.ioMode === 'naive-cpu') {
-      readbackEdgeIds.add(edge.id);
+  if (depthNode && depthNode.params.ioMode === 'naive-cpu') {
+    for (const edge of graph.edges) {
+      if (!activeEdgeIds.has(edge.id)) continue;
+      if (
+        (edge.toNode === depthNode.id && edge.toPort === 'frame') ||
+        edge.fromNode === depthNode.id
+      ) {
+        readbackEdgeIds.add(edge.id);
+      }
     }
   }
 
@@ -171,17 +173,19 @@ export function compilePatchGraph(
   const modelSize = asDepthModelSize(depthNode?.params.modelSize, DEFAULT_MODEL_SIZE);
   const maskSize = asMaskModelSize(maskNode?.params.maskSize, DEFAULT_MASK_SIZE);
 
-  const rawCadence =
-    depthNode && activeNodeIds.has(depthNode.id)
-      ? asNumber(depthNode.params.cadence, 4)
-      : detectNode && activeNodeIds.has(detectNode.id)
-        ? asNumber(detectNode.params.cadence, 3)
-        : maskNode && activeNodeIds.has(maskNode.id)
-          ? asNumber(maskNode.params.cadence, 4)
-          : poseNode && activeNodeIds.has(poseNode.id)
-            ? asNumber(poseNode.params.cadence, 2)
-            : asNumber(depthNode?.params.cadence, 4);
-  const cadence = Math.round(clamp(rawCadence, 1, 12));
+  const depthCadence = Math.round(clamp(asNumber(depthNode?.params.cadence, 4), 1, 12));
+  const maskCadence = Math.round(clamp(asNumber(maskNode?.params.cadence, 4), 1, 12));
+  const poseCadence = Math.round(clamp(asNumber(poseNode?.params.cadence, 2), 1, 12));
+  const detectCadence = Math.round(clamp(asNumber(detectNode?.params.cadence, 3), 1, 12));
+  const cadence = depthNode
+    ? depthCadence
+    : detectNode
+      ? detectCadence
+      : maskNode
+        ? maskCadence
+        : poseNode
+          ? poseCadence
+          : 4;
 
   const intensity = clamp(
     asNumber(outputNode?.params.intensity, asNumber(feedbackNode?.params.intensity, 0.7)),
@@ -200,6 +204,9 @@ export function compilePatchGraph(
     modelSize,
     maskSize,
     cadence,
+    maskCadence,
+    poseCadence,
+    detectCadence,
     warpEnabled: useDepthWarp || useMaskWarp,
     intensity,
     advectGain,

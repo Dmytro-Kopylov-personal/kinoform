@@ -96,7 +96,8 @@ function escapeHtml(str: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 function getParam<T extends string | number | boolean>(
@@ -138,9 +139,11 @@ export class NodeInspector {
     this.currentPeeking = isPeeking;
 
     if (wireXRay) {
-      const key = `wire:${wireXRay.edgeId}:${wireXRay.isReadback}`;
-      this.renderedKey = key;
-      this.renderWireXRay(wireXRay);
+      const key = `wire:${wireXRay.edgeId}:${wireXRay.isReadback}:${wireXRay.dimensions}:${wireXRay.transferPath}`;
+      if (this.renderedKey !== key) {
+        this.renderedKey = key;
+        this.renderWireXRay(wireXRay);
+      }
       return;
     }
 
@@ -465,7 +468,7 @@ export class NodeInspector {
           </div>
           <div class="hint mono-hint">Tokens: <strong data-val="vitTokens">${tokens}</strong> patches · Attention O(N²): <strong data-val="vitFlops">${((tokens * tokens) / 1000).toFixed(0)}k</strong></div>
 
-          ${ioMode === 'naive-cpu' ? '<div class="warn-callout">Naive CPU forces 2 blocking readbacks per tick — outgoing wire turns crimson.</div>' : ''}
+          ${ioMode === 'naive-cpu' ? '<div class="warn-callout">Naive CPU forces 2 blocking readbacks per tick — depth I/O wires turn crimson.</div>' : ''}
 
           <label class="control">
             <span>Cadence</span>
@@ -690,6 +693,17 @@ export class NodeInspector {
       for (const b of this.container.querySelectorAll<HTMLButtonElement>('[data-view-mode]')) {
         b.classList.toggle('active', b.dataset.viewMode === mode);
       }
+    } else if (node.kind === 'depthModel') {
+      const modelSize = getParam<number>(node, 'modelSize', 252);
+      const sizeSel = this.container.querySelector<HTMLSelectElement>('select[data-param="modelSize"]');
+      if (sizeSel && document.activeElement !== sizeSel && sizeSel.value !== String(modelSize)) {
+        sizeSel.value = String(modelSize);
+      }
+      const tokens = Math.round((modelSize / 14) ** 2);
+      const tokEl = this.container.querySelector<HTMLElement>('[data-val="vitTokens"]');
+      if (tokEl) tokEl.textContent = String(tokens);
+      const flopEl = this.container.querySelector<HTMLElement>('[data-val="vitFlops"]');
+      if (flopEl) flopEl.textContent = `${((tokens * tokens) / 1000).toFixed(0)}k`;
     }
   }
 }

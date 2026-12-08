@@ -1338,3 +1338,34 @@
     transition: none;
   }
 }
+
+.story-nogpu-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  background: radial-gradient(circle at 50% 40%, rgba(15, 23, 42, 0.92), rgba(7, 9, 15, 0.98));
+  color: #cbd5e1;
+}
+
+.story-nogpu-title {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fbbf24;
+}
+
+.story-nogpu-desc {
+  max-width: 440px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #94a3b8;
+}

@@ -283,6 +283,7 @@ export class StoryView {
   private visible = true;
   private destroyed = false;
   private activeChapter: LiveChapterId | null = null;
+  private readonly hasWebGpu: boolean;
   private readonly hasTimestampQuery: boolean;
 
   constructor(
@@ -292,10 +293,28 @@ export class StoryView {
   ) {
     this.container = container;
     this.callbacks = callbacks;
+    this.hasWebGpu = adapter !== null;
     this.hasTimestampQuery = Boolean(adapter?.features.has('timestamp-query'));
 
     this.container.innerHTML = this.buildMarkup();
     this.refs = this.collectRefs();
+
+    if (!this.hasWebGpu) {
+      for (const ch of LIVE_CHAPTERS) {
+        const slot = this.refs.slots[ch];
+        const overlay = document.createElement('div');
+        overlay.className = 'story-nogpu-overlay';
+        const title = document.createElement('div');
+        title.className = 'story-nogpu-title';
+        title.textContent = 'WebGPU Required for Live GPU Stage';
+        const desc = document.createElement('p');
+        desc.className = 'story-nogpu-desc';
+        desc.textContent =
+          'Part I interactive Canvas2D simulations and the 12-stage Reference work in any browser. Open Kinoform in Chrome/Edge 113+ or Safari 26+ with WebGPU enabled to run live WGSL shaders and ONNX WebGPU models.';
+        overlay.append(title, desc);
+        slot.appendChild(overlay);
+      }
+    }
 
     const simAnatomyHost = this.must<HTMLElement>('[data-sim-host="frame-anatomy"]');
     const simPipeHost = this.must<HTMLElement>('[data-sim-host="frame-pipe"]');
@@ -373,15 +392,19 @@ export class StoryView {
     setToggleActive(r.ch2SourceSynth, state.sourceKind === 'synth');
     setToggleActive(r.ch2SourceWebcam, state.sourceKind === 'webcam');
 
-    r.ch2LoadDepth.disabled = state.depthLoading || state.depthReady;
-    r.ch2LoadDepth.classList.toggle('primary', !state.depthReady);
+    r.ch2SourceSynth.disabled = !this.hasWebGpu;
+    r.ch2SourceWebcam.disabled = !this.hasWebGpu;
+    r.ch2LoadDepth.disabled = !this.hasWebGpu || state.depthLoading || state.depthReady;
+    r.ch2LoadDepth.classList.toggle('primary', this.hasWebGpu && !state.depthReady);
     setTextIfChanged(
       r.ch2LoadDepth,
-      state.depthLoading
-        ? 'Loading Depth…'
-        : state.depthReady
-          ? 'Depth Loaded ✓'
-          : 'Load Depth Anything V2',
+      !this.hasWebGpu
+        ? 'WebGPU Unavailable'
+        : state.depthLoading
+          ? 'Loading Depth…'
+          : state.depthReady
+            ? 'Depth Loaded ✓'
+            : 'Load Depth Anything V2',
     );
 
     for (const [size, btn] of r.ch2SizeBtns) {
@@ -425,8 +448,9 @@ export class StoryView {
     setToggleActive(r.ch3PauseBtn, state.paused);
     setTextIfChanged(r.ch3PauseBtn, state.paused ? 'Resume' : 'Pause');
 
-    r.ch3LoadDepthHint.hidden = state.depthReady;
-    r.ch3LoadDepthHint.disabled = state.depthLoading;
+    r.ch3PauseBtn.disabled = !this.hasWebGpu;
+    r.ch3LoadDepthHint.hidden = !this.hasWebGpu || state.depthReady;
+    r.ch3LoadDepthHint.disabled = !this.hasWebGpu || state.depthLoading;
     setTextIfChanged(
       r.ch3LoadDepthHint,
       state.depthLoading ? 'Loading Depth…' : 'Load Depth',
@@ -452,14 +476,16 @@ export class StoryView {
     }
     setTextIfChanged(r.ch4IntensityVal, state.intensity.toFixed(2));
 
-    r.ch4LoadMask.disabled = state.maskLoading || state.maskReady;
+    r.ch4LoadMask.disabled = !this.hasWebGpu || state.maskLoading || state.maskReady;
     setTextIfChanged(
       r.ch4LoadMask,
-      state.maskLoading
-        ? 'Loading Matte…'
-        : state.maskReady
-          ? 'MODNet Ready ✓'
-          : 'Load MODNet Matte',
+      !this.hasWebGpu
+        ? 'WebGPU Unavailable'
+        : state.maskLoading
+          ? 'Loading Matte…'
+          : state.maskReady
+            ? 'MODNet Ready ✓'
+            : 'Load MODNet Matte',
     );
 
     const maskNote = state.maskStatus
@@ -470,15 +496,17 @@ export class StoryView {
     setTextIfChanged(r.ch4StatusNote, maskNote);
 
     // Chapter 05 — YOLOv8n cascade, class filter & detected labels
-    r.ch5LoadDetect.disabled = state.detectLoading || state.detectReady;
-    r.ch5LoadDetect.classList.toggle('primary', !state.detectReady);
+    r.ch5LoadDetect.disabled = !this.hasWebGpu || state.detectLoading || state.detectReady;
+    r.ch5LoadDetect.classList.toggle('primary', this.hasWebGpu && !state.detectReady);
     setTextIfChanged(
       r.ch5LoadDetect,
-      state.detectLoading
-        ? 'Loading YOLOv8n…'
-        : state.detectReady
-          ? 'YOLOv8n Ready ✓'
-          : 'Load YOLOv8n',
+      !this.hasWebGpu
+        ? 'WebGPU Unavailable'
+        : state.detectLoading
+          ? 'Loading YOLOv8n…'
+          : state.detectReady
+            ? 'YOLOv8n Ready ✓'
+            : 'Load YOLOv8n',
     );
 
     for (const [classId, btn] of r.ch5ClassBtns) {

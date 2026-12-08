@@ -284,11 +284,16 @@ export class Lab0PipelineView {
 
     this.scheduleEdgeRender();
 
-    void probeBrowserCapabilities(options.adapter ?? null).then((caps) => {
-      if (this.destroyed) return;
-      this.renderProbeStrip(caps);
-      this.scheduleEdgeRender();
-    });
+    void probeBrowserCapabilities(options.adapter ?? null)
+      .then((caps) => {
+        if (this.destroyed) return;
+        this.renderProbeStrip(caps);
+        this.scheduleEdgeRender();
+      })
+      .catch((err) => {
+        if (this.destroyed) return;
+        console.warn('[Kinoform Lab0] Browser capability probe failed:', err);
+      });
   }
 
   public setVisible(visible: boolean): void {
@@ -706,17 +711,30 @@ export class Lab0PipelineView {
     if (copyBtn) {
       copyBtn.addEventListener('click', () => {
         if (!navigator.clipboard) return;
-        void navigator.clipboard.writeText(stage.snippet).then(() => {
-          if (this.destroyed) return;
-          copyBtn.textContent = 'Copied';
-          if (this.copyResetTimer !== null) {
-            window.clearTimeout(this.copyResetTimer);
-          }
-          this.copyResetTimer = window.setTimeout(() => {
-            if (!this.destroyed) copyBtn.textContent = 'Copy';
-            this.copyResetTimer = null;
-          }, 1400);
-        });
+        void navigator.clipboard
+          .writeText(stage.snippet)
+          .then(() => {
+            if (this.destroyed) return;
+            copyBtn.textContent = 'Copied';
+            if (this.copyResetTimer !== null) {
+              window.clearTimeout(this.copyResetTimer);
+            }
+            this.copyResetTimer = window.setTimeout(() => {
+              if (!this.destroyed) copyBtn.textContent = 'Copy';
+              this.copyResetTimer = null;
+            }, 1400);
+          })
+          .catch(() => {
+            if (this.destroyed) return;
+            copyBtn.textContent = 'Blocked';
+            if (this.copyResetTimer !== null) {
+              window.clearTimeout(this.copyResetTimer);
+            }
+            this.copyResetTimer = window.setTimeout(() => {
+              if (!this.destroyed) copyBtn.textContent = 'Copy';
+              this.copyResetTimer = null;
+            }, 1400);
+          });
       });
     }
   }
