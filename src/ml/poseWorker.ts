@@ -23,7 +23,6 @@ export type PoseWorkerOutMessage =
       inputLayout: PoseInputLayout;
       inputDtype: PoseInputDtype;
       backend: PoseExecutionBackend;
-      bytes?: ArrayBuffer;
     }
   | { type: 'load-error'; message: string }
   | {
@@ -43,6 +42,7 @@ export type PoseWorkerOutMessage =
 interface DedicatedWorkerScopeLike {
   onmessage: ((ev: MessageEvent<PoseWorkerInMessage>) => void) | null;
   postMessage(message: PoseWorkerOutMessage, transfer?: Transferable[]): void;
+  close(): void;
 }
 
 interface PoseModelSpec {
@@ -54,6 +54,9 @@ interface PoseModelSpec {
 }
 
 type PackTarget = Int32Array | Uint8Array | Float32Array;
+
+const isPthreadWorker =
+  typeof self !== 'undefined' && typeof self.name === 'string' && self.name.startsWith('em-pthread');
 
 const workerSelf = self as unknown as DedicatedWorkerScopeLike;
 
@@ -79,6 +82,17 @@ let modelSpec: PoseModelSpec = {
 };
 let inferBusy = false;
 let loadGeneration = 0;
+let activeAbort: AbortController | null = null;
+let opChain: Promise<void> = Promise.resolve();
+
+function enqueueOp(fn: () => Promise<void>): Promise<void> {
+  const run = opChain.then(fn, fn);
+  opChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 // Persistent offscreen canvas and reusable typed input buffers
 let offscreenCanvas: OffscreenCanvas | null = null;
@@ -207,9 +221,10 @@ function createInputTensor(rgba: Uint8ClampedArray, spec: PoseModelSpec): ort.Te
 async function downloadModelBytes(
   url: string,
   onStatus: (msg: string) => void,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   onStatus('Downloading MoveNet ONNX model...');
-  const res = await fetch(url);
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     throw new Error(
       `Pose model download failed (${res.status} ${res.statusText}). Try local .onnx or another variant.`,
@@ -222,13 +237,18 @@ async function downloadModelBytes(
   if (reader && total > 0) {
     const chunks: Uint8Array[] = [];
     let loaded = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.byteLength;
-      const pct = Math.min(100, Math.round((loaded / total) * 100));
-      onStatus(`Downloading pose model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        const pct = Math.min(100, Math.round((loaded / total) * 100));
+        onStatus(`Downloading pose model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => undefined);
+      throw err;
     }
     const buffer = new Uint8Array(loaded);
     let offset = 0;
@@ -248,7 +268,8 @@ async function ensureWorkerRuntime(): Promise<PoseExecutionBackend> {
   backendInitPromise = (async (): Promise<PoseExecutionBackend> => {
     ort.env.logLevel = 'warning';
     ort.env.wasm.proxy = false;
-    if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
+    // Keep WASM single-threaded inside dedicated workers so COOP/COEP never spawns em-pthread workers.
+    ort.env.wasm.numThreads = 1;
 
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       console.warn('[Kinoform Pose Worker] WebGPU unavailable; falling back to WASM backend.');
@@ -284,6 +305,8 @@ async function ensureWorkerRuntime(): Promise<PoseExecutionBackend> {
 
       device.lost.then((info) => {
         console.error('[Kinoform Pose Worker] WebGPU device lost:', info.reason, info.message);
+        backendInitPromise = null;
+        session = null;
       });
 
       ort.env.webgpu.device = device;
@@ -381,15 +404,15 @@ function inspectPoseSession(
 async function createSessionFromBytes(
   bytes: Uint8Array,
   generation: number,
-  returnBytesToCaller: boolean,
   urlHint?: string,
 ): Promise<void> {
   const preferredBackend = await ensureWorkerRuntime();
   if (generation !== loadGeneration) return;
 
   if (session) {
-    await session.release();
+    const old = session;
     session = null;
+    await old.release();
   }
   resetTemporalState();
 
@@ -437,38 +460,15 @@ async function createSessionFromBytes(
     `Ready (${backendLabel}: ${modelSpec.layout} ${modelSpec.dtype} ${modelSpec.inputSize}px)`,
   );
 
-  if (returnBytesToCaller) {
-    const transferableBuffer: ArrayBuffer =
-      bytes.buffer instanceof ArrayBuffer &&
-      bytes.byteOffset === 0 &&
-      bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer
-        : bytes.slice().buffer;
-
-    workerSelf.postMessage(
-      {
-        type: 'ready',
-        inputName: modelSpec.inputName,
-        outputName: modelSpec.outputName,
-        inputSize: modelSpec.inputSize,
-        inputLayout: modelSpec.layout,
-        inputDtype: modelSpec.dtype,
-        backend: activeBackend,
-        bytes: transferableBuffer,
-      },
-      [transferableBuffer],
-    );
-  } else {
-    workerSelf.postMessage({
-      type: 'ready',
-      inputName: modelSpec.inputName,
-      outputName: modelSpec.outputName,
-      inputSize: modelSpec.inputSize,
-      inputLayout: modelSpec.layout,
-      inputDtype: modelSpec.dtype,
-      backend: activeBackend,
-    });
-  }
+  workerSelf.postMessage({
+    type: 'ready',
+    inputName: modelSpec.inputName,
+    outputName: modelSpec.outputName,
+    inputSize: modelSpec.inputSize,
+    inputLayout: modelSpec.layout,
+    inputDtype: modelSpec.dtype,
+    backend: activeBackend,
+  });
 }
 
 /**
@@ -605,11 +605,14 @@ async function runInference(frameBitmap: ImageBitmap, seqId: number): Promise<vo
     try {
       const results = await activeSession.run({ [spec.inputName]: inputTensor });
       const outTensor = results[spec.outputName];
-      if (!outTensor) {
-        throw new Error(`Expected pose output tensor "${spec.outputName}" not found.`);
-      }
-
       try {
+        if (!outTensor) {
+          throw new Error(`Expected pose output tensor "${spec.outputName}" not found.`);
+        }
+        if (outTensor.type !== 'float32') {
+          throw new Error(`Unsupported pose output dtype "${outTensor.type}" (expected float32).`);
+        }
+
         const raw = (await outTensor.getData()) as Float32Array;
         const nowMs = performance.now();
         const { points, activeKeypoints } = smoothAndPackKeypoints(raw, outTensor.dims, nowMs);
@@ -627,7 +630,9 @@ async function runInference(frameBitmap: ImageBitmap, seqId: number): Promise<vo
           [points.buffer],
         );
       } finally {
-        outTensor.dispose();
+        for (const tensor of Object.values(results)) {
+          tensor.dispose();
+        }
       }
     } finally {
       inputTensor.dispose();
@@ -644,58 +649,82 @@ async function runInference(frameBitmap: ImageBitmap, seqId: number): Promise<vo
   }
 }
 
-workerSelf.onmessage = (ev: MessageEvent<PoseWorkerInMessage>): void => {
-  const msg = ev.data;
-  switch (msg.type) {
-    case 'load-url': {
-      const gen = ++loadGeneration;
-      void (async () => {
-        try {
-          const bytes = await downloadModelBytes(msg.url, postStatus);
-          if (gen !== loadGeneration) return;
-          await createSessionFromBytes(bytes, gen, true, msg.url);
-        } catch (err) {
-          if (gen !== loadGeneration) return;
-          workerSelf.postMessage({
-            type: 'load-error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
-      break;
-    }
-
-    case 'load-bytes': {
-      const gen = ++loadGeneration;
-      void (async () => {
-        try {
-          const bytes = new Uint8Array(msg.bytes);
-          await createSessionFromBytes(bytes, gen, false);
-        } catch (err) {
-          if (gen !== loadGeneration) return;
-          workerSelf.postMessage({
-            type: 'load-error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
-      break;
-    }
-
-    case 'infer': {
-      void runInference(msg.frameBitmap, msg.seqId);
-      break;
-    }
-
-    case 'dispose': {
-      loadGeneration += 1;
-      resetTemporalState();
-      if (session) {
-        const s = session;
-        session = null;
-        void s.release();
+if (!isPthreadWorker) {
+  workerSelf.onmessage = (ev: MessageEvent<PoseWorkerInMessage>): void => {
+    const msg = ev.data;
+    switch (msg.type) {
+      case 'load-url': {
+        activeAbort?.abort();
+        const controller = new AbortController();
+        activeAbort = controller;
+        const gen = ++loadGeneration;
+        void (async () => {
+          try {
+            const bytes = await downloadModelBytes(
+              msg.url,
+              (statusMsg) => {
+                if (gen === loadGeneration) postStatus(statusMsg);
+              },
+              controller.signal,
+            );
+            if (gen !== loadGeneration) return;
+            await enqueueOp(async () => {
+              if (gen !== loadGeneration) return;
+              await createSessionFromBytes(bytes, gen, msg.url);
+            });
+          } catch (err) {
+            if (gen !== loadGeneration) return;
+            workerSelf.postMessage({
+              type: 'load-error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        break;
       }
-      break;
+
+      case 'load-bytes': {
+        activeAbort?.abort();
+        activeAbort = null;
+        const gen = ++loadGeneration;
+        const bytes = new Uint8Array(msg.bytes);
+        void enqueueOp(async () => {
+          if (gen !== loadGeneration) return;
+          try {
+            await createSessionFromBytes(bytes, gen);
+          } catch (err) {
+            if (gen !== loadGeneration) return;
+            workerSelf.postMessage({
+              type: 'load-error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        });
+        break;
+      }
+
+      case 'infer': {
+        void enqueueOp(async () => {
+          await runInference(msg.frameBitmap, msg.seqId);
+        });
+        break;
+      }
+
+      case 'dispose': {
+        loadGeneration += 1;
+        activeAbort?.abort();
+        activeAbort = null;
+        resetTemporalState();
+        void enqueueOp(async () => {
+          if (session) {
+            const s = session;
+            session = null;
+            await s.release().catch(() => undefined);
+          }
+          workerSelf.close();
+        });
+        break;
+      }
     }
-  }
-};
+  };
+}

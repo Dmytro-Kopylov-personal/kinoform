@@ -91,7 +91,12 @@ export class DepthWorkerClient {
     return new Promise<void>((resolve, reject) => {
       this.pendingLoad = { resolve, reject, onStatus };
       const msg: WorkerInMessage = { type: 'load-url', url };
-      this.worker.postMessage(msg);
+      try {
+        this.worker.postMessage(msg);
+      } catch (err) {
+        this.pendingLoad = null;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -110,7 +115,12 @@ export class DepthWorkerClient {
     return new Promise<void>((resolve, reject) => {
       this.pendingLoad = { resolve, reject, onStatus };
       const msg: WorkerInMessage = { type: 'load-bytes', bytes: transferCopy.buffer };
-      this.worker.postMessage(msg, [transferCopy.buffer]);
+      try {
+        this.worker.postMessage(msg, [transferCopy.buffer]);
+      } catch (err) {
+        this.pendingLoad = null;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -138,7 +148,18 @@ export class DepthWorkerClient {
         modelSize,
         seqId,
       };
-      this.worker.postMessage(msg, [bitmap]);
+      try {
+        this.worker.postMessage(msg, [bitmap]);
+      } catch (err) {
+        this.busy = false;
+        this.pendingInfer = null;
+        try {
+          bitmap.close();
+        } catch {
+          // Ignore if bitmap was already detached/closed.
+        }
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -165,7 +186,9 @@ export class DepthWorkerClient {
     } catch {
       // Ignore errors if worker is already terminating.
     }
-    this.worker.terminate();
+    setTimeout(() => {
+      this.worker.terminate();
+    }, 200);
   }
 
   private supersedePendingLoad(): void {

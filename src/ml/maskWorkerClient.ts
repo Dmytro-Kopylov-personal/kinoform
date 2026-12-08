@@ -32,7 +32,6 @@ export class MaskWorkerClient {
   private busy = false;
   private disposed = false;
   private forcedSize: MaskModelSize | null = null;
-  private cachedModelBytes: Uint8Array | null = null;
   private pendingLoad: PendingLoad | null = null;
   private pendingInfer: PendingInfer | null = null;
 
@@ -76,13 +75,6 @@ export class MaskWorkerClient {
     return this.forcedSize;
   }
 
-  /**
-   * Returns the most recently loaded ONNX model bytes so reloads avoid re-downloading.
-   */
-  getCachedModelBytes(): Uint8Array | null {
-    return this.cachedModelBytes;
-  }
-
   loadFromUrl(url: string, onStatus: (msg: string) => void): Promise<void> {
     if (this.disposed) {
       return Promise.reject(new Error('MaskWorkerClient has been disposed.'));
@@ -94,7 +86,12 @@ export class MaskWorkerClient {
     return new Promise<void>((resolve, reject) => {
       this.pendingLoad = { resolve, reject, onStatus };
       const msg: MaskWorkerInMessage = { type: 'load-url', url };
-      this.worker.postMessage(msg);
+      try {
+        this.worker.postMessage(msg);
+      } catch (err) {
+        this.pendingLoad = null;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -105,7 +102,6 @@ export class MaskWorkerClient {
     this.supersedePendingLoad();
     this.ready = false;
     this.forcedSize = null;
-    this.cachedModelBytes = bytes;
 
     // Clone before transferring so the caller's Uint8Array is never detached.
     const transferCopy = bytes.slice();
@@ -113,7 +109,12 @@ export class MaskWorkerClient {
     return new Promise<void>((resolve, reject) => {
       this.pendingLoad = { resolve, reject, onStatus };
       const msg: MaskWorkerInMessage = { type: 'load-bytes', bytes: transferCopy.buffer };
-      this.worker.postMessage(msg, [transferCopy.buffer]);
+      try {
+        this.worker.postMessage(msg, [transferCopy.buffer]);
+      } catch (err) {
+        this.pendingLoad = null;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -141,7 +142,18 @@ export class MaskWorkerClient {
         size,
         seqId,
       };
-      this.worker.postMessage(msg, [bitmap]);
+      try {
+        this.worker.postMessage(msg, [bitmap]);
+      } catch (err) {
+        this.busy = false;
+        this.pendingInfer = null;
+        try {
+          bitmap.close();
+        } catch {
+          // Ignore if bitmap was already detached/closed.
+        }
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -168,7 +180,9 @@ export class MaskWorkerClient {
     } catch {
       // Ignore errors if worker is already terminating.
     }
-    this.worker.terminate();
+    setTimeout(() => {
+      this.worker.terminate();
+    }, 200);
   }
 
   private supersedePendingLoad(): void {
@@ -189,9 +203,6 @@ export class MaskWorkerClient {
       case 'ready': {
         this.ready = true;
         this.forcedSize = msg.forcedSize;
-        if (msg.bytes) {
-          this.cachedModelBytes = new Uint8Array(msg.bytes);
-        }
         if (this.pendingLoad) {
           const load = this.pendingLoad;
           this.pendingLoad = null;

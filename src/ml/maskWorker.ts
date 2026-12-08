@@ -15,7 +15,6 @@ export type MaskWorkerOutMessage =
       outputName: string;
       forcedSize: MaskModelSize | null;
       executionProvider: 'webgpu' | 'wasm';
-      bytes?: ArrayBuffer;
     }
   | { type: 'load-error'; message: string }
   | {
@@ -38,9 +37,13 @@ export type MaskWorkerOutMessage =
 interface DedicatedWorkerScopeLike {
   onmessage: ((ev: MessageEvent<MaskWorkerInMessage>) => void) | null;
   postMessage(message: MaskWorkerOutMessage, transfer?: Transferable[]): void;
+  close(): void;
 }
 
 type ExecutionProvider = 'webgpu' | 'wasm';
+
+const isPthreadWorker =
+  typeof self !== 'undefined' && typeof self.name === 'string' && self.name.startsWith('em-pthread');
 
 const workerSelf = self as unknown as DedicatedWorkerScopeLike;
 
@@ -56,6 +59,17 @@ let forcedSize: MaskModelSize | null = null;
 let dynamicSizeVerified = false;
 let inferBusy = false;
 let loadGeneration = 0;
+let activeAbort: AbortController | null = null;
+let opChain: Promise<void> = Promise.resolve();
+
+function enqueueOp(fn: () => Promise<void>): Promise<void> {
+  const run = opChain.then(fn, fn);
+  opChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 // Persistent canvas & input tensor buffer (sized for max 512x512 capacity)
 let offscreenCanvas: OffscreenCanvas | null = null;
@@ -124,9 +138,10 @@ function isShapeMismatchError(err: unknown): boolean {
 async function downloadModelBytes(
   url: string,
   onStatus: (msg: string) => void,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   onStatus('Downloading matting ONNX model...');
-  const res = await fetch(url);
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     throw new Error(
       `Matting model download failed (${res.status} ${res.statusText}). Try local .onnx or another URL.`,
@@ -139,13 +154,18 @@ async function downloadModelBytes(
   if (reader && total > 0) {
     const chunks: Uint8Array[] = [];
     let loaded = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.byteLength;
-      const pct = Math.min(100, Math.round((loaded / total) * 100));
-      onStatus(`Downloading matting model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        const pct = Math.min(100, Math.round((loaded / total) * 100));
+        onStatus(`Downloading matting model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => undefined);
+      throw err;
     }
     const buffer = new Uint8Array(loaded);
     let offset = 0;
@@ -252,7 +272,8 @@ async function ensureExecutionProvider(): Promise<ExecutionProvider> {
   epInitPromise = (async (): Promise<ExecutionProvider> => {
     ort.env.logLevel = 'warning';
     ort.env.wasm.proxy = false;
-    if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
+    // Keep WASM single-threaded inside dedicated workers so COOP/COEP never spawns em-pthread workers.
+    ort.env.wasm.numThreads = 1;
 
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       console.warn('[Kinoform MaskWorker] WebGPU unavailable; falling back to WASM EP.');
@@ -287,6 +308,7 @@ async function ensureExecutionProvider(): Promise<ExecutionProvider> {
       device.lost.then((info) => {
         console.error('[Kinoform MaskWorker] WebGPU device lost:', info.reason, info.message);
         epInitPromise = null;
+        session = null;
       });
 
       ort.env.webgpu.device = device;
@@ -306,15 +328,15 @@ async function ensureExecutionProvider(): Promise<ExecutionProvider> {
 async function createSessionFromBytes(
   bytes: Uint8Array,
   generation: number,
-  returnBytesToCaller: boolean,
 ): Promise<void> {
   const preferredEp = await ensureExecutionProvider();
 
   if (generation !== loadGeneration) return;
 
   if (session) {
-    await session.release();
+    const old = session;
     session = null;
+    await old.release();
   }
   forcedSize = null;
   dynamicSizeVerified = false;
@@ -330,6 +352,7 @@ async function createSessionFromBytes(
         graphOptimizationLevel: 'all',
       });
     } catch (webgpuErr) {
+      if (generation !== loadGeneration) return;
       console.warn(
         '[Kinoform MaskWorker] WebGPU session creation failed; retrying with WASM EP:',
         webgpuErr,
@@ -363,33 +386,13 @@ async function createSessionFromBytes(
   const shapeNote = forcedSize !== null ? ` [fixed ${forcedSize}px]` : '';
   postStatus(`Ready (${epLabel}: ${inputName} -> ${outputName})${shapeNote}`);
 
-  if (returnBytesToCaller) {
-    const transferableBuffer: ArrayBuffer =
-      bytes.buffer instanceof ArrayBuffer &&
-      bytes.byteOffset === 0 &&
-      bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer
-        : bytes.slice().buffer;
-    workerSelf.postMessage(
-      {
-        type: 'ready',
-        inputName,
-        outputName,
-        forcedSize,
-        executionProvider: activeEp,
-        bytes: transferableBuffer,
-      },
-      [transferableBuffer],
-    );
-  } else {
-    workerSelf.postMessage({
-      type: 'ready',
-      inputName,
-      outputName,
-      forcedSize,
-      executionProvider: activeEp,
-    });
-  }
+  workerSelf.postMessage({
+    type: 'ready',
+    inputName,
+    outputName,
+    forcedSize,
+    executionProvider: activeEp,
+  });
 }
 
 async function runInference(
@@ -444,10 +447,13 @@ async function runInference(
     try {
       const results = await session!.run({ [inputName]: inputTensor });
       const outTensor = results[outputName];
-      if (!outTensor) {
-        throw new Error(`Expected output tensor "${outputName}" not found.`);
-      }
       try {
+        if (!outTensor) {
+          throw new Error(`Expected output tensor "${outputName}" not found.`);
+        }
+        if (outTensor.type !== 'float32') {
+          throw new Error(`Unsupported mask output dtype "${outTensor.type}" (expected float32).`);
+        }
         const raw = (await outTensor.getData()) as Float32Array;
         const dims = outTensor.dims;
         const rawH = dims[dims.length - 2];
@@ -457,7 +463,9 @@ async function runInference(
         const maskData = postprocessMask(raw, width, height);
         return { maskData, width, height, effectiveSize: size };
       } finally {
-        outTensor.dispose();
+        for (const tensor of Object.values(results)) {
+          tensor.dispose();
+        }
       }
     } finally {
       inputTensor.dispose();
@@ -524,59 +532,83 @@ async function runInference(
   }
 }
 
-workerSelf.onmessage = (ev: MessageEvent<MaskWorkerInMessage>): void => {
-  const msg = ev.data;
-  switch (msg.type) {
-    case 'load-url': {
-      const gen = ++loadGeneration;
-      void (async () => {
-        try {
-          const bytes = await downloadModelBytes(msg.url, postStatus);
-          if (gen !== loadGeneration) return;
-          await createSessionFromBytes(bytes, gen, true);
-        } catch (err) {
-          if (gen !== loadGeneration) return;
-          workerSelf.postMessage({
-            type: 'load-error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
-      break;
-    }
-
-    case 'load-bytes': {
-      const gen = ++loadGeneration;
-      void (async () => {
-        try {
-          const bytes = new Uint8Array(msg.bytes);
-          await createSessionFromBytes(bytes, gen, false);
-        } catch (err) {
-          if (gen !== loadGeneration) return;
-          workerSelf.postMessage({
-            type: 'load-error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
-      break;
-    }
-
-    case 'infer': {
-      void runInference(msg.frameBitmap, msg.size, msg.seqId);
-      break;
-    }
-
-    case 'dispose': {
-      loadGeneration += 1;
-      forcedSize = null;
-      dynamicSizeVerified = false;
-      if (session) {
-        const s = session;
-        session = null;
-        void s.release();
+if (!isPthreadWorker) {
+  workerSelf.onmessage = (ev: MessageEvent<MaskWorkerInMessage>): void => {
+    const msg = ev.data;
+    switch (msg.type) {
+      case 'load-url': {
+        activeAbort?.abort();
+        const controller = new AbortController();
+        activeAbort = controller;
+        const gen = ++loadGeneration;
+        void (async () => {
+          try {
+            const bytes = await downloadModelBytes(
+              msg.url,
+              (statusMsg) => {
+                if (gen === loadGeneration) postStatus(statusMsg);
+              },
+              controller.signal,
+            );
+            if (gen !== loadGeneration) return;
+            await enqueueOp(async () => {
+              if (gen !== loadGeneration) return;
+              await createSessionFromBytes(bytes, gen);
+            });
+          } catch (err) {
+            if (gen !== loadGeneration) return;
+            workerSelf.postMessage({
+              type: 'load-error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        break;
       }
-      break;
+
+      case 'load-bytes': {
+        activeAbort?.abort();
+        activeAbort = null;
+        const gen = ++loadGeneration;
+        const bytes = new Uint8Array(msg.bytes);
+        void enqueueOp(async () => {
+          if (gen !== loadGeneration) return;
+          try {
+            await createSessionFromBytes(bytes, gen);
+          } catch (err) {
+            if (gen !== loadGeneration) return;
+            workerSelf.postMessage({
+              type: 'load-error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        });
+        break;
+      }
+
+      case 'infer': {
+        void enqueueOp(async () => {
+          await runInference(msg.frameBitmap, msg.size, msg.seqId);
+        });
+        break;
+      }
+
+      case 'dispose': {
+        loadGeneration += 1;
+        activeAbort?.abort();
+        activeAbort = null;
+        forcedSize = null;
+        dynamicSizeVerified = false;
+        void enqueueOp(async () => {
+          if (session) {
+            const s = session;
+            session = null;
+            await s.release().catch(() => undefined);
+          }
+          workerSelf.close();
+        });
+        break;
+      }
     }
-  }
-};
+  };
+}

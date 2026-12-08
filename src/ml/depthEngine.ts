@@ -79,9 +79,10 @@ export function isShapeMismatchError(err: unknown): boolean {
 export async function downloadModelBytes(
   url: string,
   onStatus: (msg: string) => void,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   onStatus('Downloading ONNX model...');
-  const res = await fetch(url);
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     throw new Error(
       `Model download failed (${res.status} ${res.statusText}). Try local .onnx or another variant.`,
@@ -94,13 +95,18 @@ export async function downloadModelBytes(
   if (reader && total > 0) {
     const chunks: Uint8Array[] = [];
     let loaded = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.byteLength;
-      const pct = Math.min(100, Math.round((loaded / total) * 100));
-      onStatus(`Downloading model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        const pct = Math.min(100, Math.round((loaded / total) * 100));
+        onStatus(`Downloading model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => undefined);
+      throw err;
     }
     const buffer = new Uint8Array(loaded);
     let offset = 0;
@@ -149,6 +155,9 @@ export class DepthEngine {
   private naiveCanvas: HTMLCanvasElement;
   private naiveCtx: CanvasRenderingContext2D;
   private naiveInputData: Float32Array;
+  private opChain: Promise<void> = Promise.resolve();
+  private loadGeneration = 0;
+  private activeAbort: AbortController | null = null;
 
   constructor() {
     this.naiveCanvas = document.createElement('canvas');
@@ -159,6 +168,15 @@ export class DepthEngine {
     this.naiveCtx = ctx;
     // Pre-allocate for max capacity (518x518) so any modelSize <= 518 uses a zero-copy subarray.
     this.naiveInputData = new Float32Array(3 * DEPTH_MODEL_SIZE * DEPTH_MODEL_SIZE);
+  }
+
+  private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.opChain.then(fn, fn);
+    this.opChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   get isReady(): boolean {
@@ -186,42 +204,83 @@ export class DepthEngine {
   }
 
   async loadFromUrl(url: string, onStatus: (msg: string) => void): Promise<Uint8Array> {
-    const buffer = await downloadModelBytes(url, onStatus);
-    return this.loadFromBytes(buffer, onStatus);
+    this.activeAbort?.abort();
+    const controller = new AbortController();
+    this.activeAbort = controller;
+    const gen = ++this.loadGeneration;
+    const guardedStatus = (msg: string): void => {
+      if (gen === this.loadGeneration) onStatus(msg);
+    };
+    const buffer = await downloadModelBytes(url, guardedStatus, controller.signal);
+    if (gen !== this.loadGeneration) {
+      throw new Error('Superseded by a newer model load request.');
+    }
+    return this.loadFromBytesInternal(buffer, guardedStatus, gen);
   }
 
   async loadFromBytes(bytes: Uint8Array, onStatus: (msg: string) => void): Promise<Uint8Array> {
-    if (this.session) {
-      await this.session.release();
-      this.session = null;
-    }
-    this.forcedModelSize = null;
+    this.activeAbort?.abort();
+    this.activeAbort = null;
+    const gen = ++this.loadGeneration;
+    const guardedStatus = (msg: string): void => {
+      if (gen === this.loadGeneration) onStatus(msg);
+    };
+    return this.loadFromBytesInternal(bytes, guardedStatus, gen);
+  }
 
-    onStatus('Compiling WebGPU ONNX session...');
-    const session = await ort.InferenceSession.create(bytes, {
-      executionProviders: ['webgpu'],
-      preferredOutputLocation: 'gpu-buffer',
-      graphOptimizationLevel: 'all',
+  private loadFromBytesInternal(
+    bytes: Uint8Array,
+    onStatus: (msg: string) => void,
+    gen: number,
+  ): Promise<Uint8Array> {
+    return this.enqueueOp(async () => {
+      if (gen !== this.loadGeneration) {
+        throw new Error('Superseded by a newer model load request.');
+      }
+      if (this.session) {
+        const old = this.session;
+        this.session = null;
+        await old.release();
+      }
+      this.forcedModelSize = null;
+
+      onStatus('Compiling WebGPU ONNX session...');
+      const session = await ort.InferenceSession.create(bytes, {
+        executionProviders: ['webgpu'],
+        preferredOutputLocation: 'gpu-buffer',
+        graphOptimizationLevel: 'all',
+      });
+
+      if (gen !== this.loadGeneration) {
+        await session.release();
+        throw new Error('Superseded by a newer model load request.');
+      }
+
+      this.session = session;
+      this.cachedModelBytes = bytes;
+      this.inputName = session.inputNames[0] ?? 'pixel_values';
+      this.outputName = session.outputNames[0] ?? 'predicted_depth';
+      this.forcedModelSize = detectFixedModelSize(session, this.inputName);
+
+      const shapeNote = this.forcedModelSize !== null ? ` [fixed ${this.forcedModelSize}px]` : '';
+      onStatus(`Ready (WebGPU IO-binding: ${this.inputName} -> ${this.outputName})${shapeNote}`);
+      return bytes;
     });
-
-    this.session = session;
-    this.cachedModelBytes = bytes;
-    this.inputName = session.inputNames[0] ?? 'pixel_values';
-    this.outputName = session.outputNames[0] ?? 'predicted_depth';
-    this.forcedModelSize = detectFixedModelSize(session, this.inputName);
-
-    const shapeNote = this.forcedModelSize !== null ? ` [fixed ${this.forcedModelSize}px]` : '';
-    onStatus(`Ready (WebGPU IO-binding: ${this.inputName} -> ${this.outputName})${shapeNote}`);
-    return bytes;
   }
 
   async dispose(): Promise<void> {
-    if (this.session) {
-      await this.session.release();
-      this.session = null;
-    }
-    this.forcedModelSize = null;
-    this.busy = false;
+    this.loadGeneration += 1;
+    this.activeAbort?.abort();
+    this.activeAbort = null;
+    await this.enqueueOp(async () => {
+      if (this.session) {
+        const old = this.session;
+        this.session = null;
+        await old.release();
+      }
+      this.forcedModelSize = null;
+      this.busy = false;
+    });
   }
 
   /**
@@ -235,53 +294,68 @@ export class DepthEngine {
   ): Promise<DepthZeroCopyResult | null> {
     if (!this.session || this.busy) return null;
     this.busy = true;
-    const t0 = performance.now();
-
-    const actualSize: DepthModelSize = this.forcedModelSize ?? modelSize;
-    const inputTensor = ort.Tensor.fromGpuBuffer(inputGpuBuffer, {
-      dataType: 'float32',
-      dims: [1, 3, actualSize, actualSize],
-    });
-
-    try {
-      const results = await this.session.run({ [this.inputName]: inputTensor });
-      const outTensor = results[this.outputName];
-      if (!outTensor) {
-        throw new Error(`Expected output tensor "${this.outputName}" not found.`);
-      }
-
-      const dims = outTensor.dims;
-      const height = dims[dims.length - 2] ?? actualSize;
-      const width = dims[dims.length - 1] ?? actualSize;
-      const inferenceMs = performance.now() - t0;
-
-      // Keep output strictly on GPU (0 mapAsync calls).
-      const gpuBuffer = outTensor.gpuBuffer;
-
-      return {
-        gpuBuffer,
-        width,
-        height,
-        inferenceMs,
-        effectiveModelSize: actualSize,
-        dispose: () => {
-          outTensor.dispose();
-        },
-      };
-    } catch (err) {
-      if (this.forcedModelSize === null && actualSize !== DEPTH_MODEL_SIZE && isShapeMismatchError(err)) {
-        this.forcedModelSize = DEPTH_MODEL_SIZE;
-        console.warn(
-          `[Kinoform] ONNX model rejected ${actualSize}x${actualSize}; locking resolution to ${DEPTH_MODEL_SIZE}x${DEPTH_MODEL_SIZE}.`,
-        );
-        // Caller will re-pack modelInputBuf at DEPTH_MODEL_SIZE on the next tick.
+    return this.enqueueOp(async () => {
+      const activeSession = this.session;
+      if (!activeSession) {
+        this.busy = false;
         return null;
       }
-      throw err;
-    } finally {
-      inputTensor.dispose();
-      this.busy = false;
-    }
+      const t0 = performance.now();
+      const actualSize: DepthModelSize = this.forcedModelSize ?? modelSize;
+      const inputTensor = ort.Tensor.fromGpuBuffer(inputGpuBuffer, {
+        dataType: 'float32',
+        dims: [1, 3, actualSize, actualSize],
+      });
+
+      try {
+        const results = await activeSession.run({ [this.inputName]: inputTensor });
+        const outTensor = results[this.outputName];
+        for (const [name, tensor] of Object.entries(results)) {
+          if (name !== this.outputName) {
+            tensor.dispose();
+          }
+        }
+        if (!outTensor) {
+          throw new Error(`Expected output tensor "${this.outputName}" not found.`);
+        }
+        if (outTensor.type !== 'float32') {
+          outTensor.dispose();
+          throw new Error(`Unsupported depth output dtype "${outTensor.type}" (expected float32).`);
+        }
+
+        const dims = outTensor.dims;
+        const height = dims[dims.length - 2] ?? actualSize;
+        const width = dims[dims.length - 1] ?? actualSize;
+        const inferenceMs = performance.now() - t0;
+
+        // Keep output strictly on GPU (0 mapAsync calls).
+        const gpuBuffer = outTensor.gpuBuffer;
+
+        return {
+          gpuBuffer,
+          width,
+          height,
+          inferenceMs,
+          effectiveModelSize: actualSize,
+          dispose: () => {
+            outTensor.dispose();
+          },
+        };
+      } catch (err) {
+        if (this.forcedModelSize === null && actualSize !== DEPTH_MODEL_SIZE && isShapeMismatchError(err)) {
+          this.forcedModelSize = DEPTH_MODEL_SIZE;
+          console.warn(
+            `[Kinoform] ONNX model rejected ${actualSize}x${actualSize}; locking resolution to ${DEPTH_MODEL_SIZE}x${DEPTH_MODEL_SIZE}.`,
+          );
+          // Caller will re-pack modelInputBuf at DEPTH_MODEL_SIZE on the next tick.
+          return null;
+        }
+        throw err;
+      } finally {
+        inputTensor.dispose();
+        this.busy = false;
+      }
+    });
   }
 
   /**
@@ -292,91 +366,105 @@ export class DepthEngine {
    * 4) Normalizes depth on CPU so caller uploads back to GPU
    */
   async runNaiveCpu(
-    source: HTMLVideoElement | HTMLCanvasElement,
+    source: CanvasImageSource,
     modelSize: DepthModelSize = DEFAULT_MODEL_SIZE,
   ): Promise<DepthNaiveResult | null> {
     if (!this.session || this.busy) return null;
     this.busy = true;
-    const t0 = performance.now();
-
-    const runAtSize = async (size: DepthModelSize): Promise<DepthNaiveResult> => {
-      if (this.naiveCanvas.width !== size || this.naiveCanvas.height !== size) {
-        this.naiveCanvas.width = size;
-        this.naiveCanvas.height = size;
+    return this.enqueueOp(async () => {
+      const activeSession = this.session;
+      if (!activeSession) {
+        this.busy = false;
+        return null;
       }
+      const t0 = performance.now();
 
-      this.naiveCtx.drawImage(source, 0, 0, size, size);
-      const img = this.naiveCtx.getImageData(0, 0, size, size).data;
-
-      const inputSlice = this.naiveInputData.subarray(0, 3 * size * size);
-      packRgbaToChw(img, inputSlice, size);
-
-      const inputTensor = new ort.Tensor('float32', inputSlice, [1, 3, size, size]);
-      try {
-        const results = await this.session!.run({ [this.inputName]: inputTensor });
-        const outTensor = results[this.outputName];
-        if (!outTensor) {
-          throw new Error(`Expected output tensor "${this.outputName}" not found.`);
+      const runAtSize = async (size: DepthModelSize): Promise<DepthNaiveResult> => {
+        if (this.naiveCanvas.width !== size || this.naiveCanvas.height !== size) {
+          this.naiveCanvas.width = size;
+          this.naiveCanvas.height = size;
         }
-        try {
-          const raw = (await outTensor.getData()) as Float32Array;
-          const dims = outTensor.dims;
-          const height = dims[dims.length - 2] ?? size;
-          const width = dims[dims.length - 1] ?? size;
-          const count = width * height;
 
-          let min = Infinity;
-          let max = -Infinity;
-          for (let i = 0; i < count; i++) {
-            const v = raw[i];
-            if (v === v) {
-              if (v < min) min = v;
-              if (v > max) max = v;
+        this.naiveCtx.drawImage(source, 0, 0, size, size);
+        const img = this.naiveCtx.getImageData(0, 0, size, size).data;
+
+        const inputSlice = this.naiveInputData.subarray(0, 3 * size * size);
+        packRgbaToChw(img, inputSlice, size);
+
+        const inputTensor = new ort.Tensor('float32', inputSlice, [1, 3, size, size]);
+        try {
+          const results = await activeSession.run({ [this.inputName]: inputTensor });
+          const outTensor = results[this.outputName];
+          try {
+            if (!outTensor) {
+              throw new Error(`Expected output tensor "${this.outputName}" not found.`);
+            }
+            if (outTensor.type !== 'float32') {
+              throw new Error(
+                `Unsupported depth output dtype "${outTensor.type}" (expected float32).`,
+              );
+            }
+            const raw = (await outTensor.getData()) as Float32Array;
+            const dims = outTensor.dims;
+            const height = dims[dims.length - 2] ?? size;
+            const width = dims[dims.length - 1] ?? size;
+            const count = width * height;
+
+            let min = Infinity;
+            let max = -Infinity;
+            for (let i = 0; i < count; i++) {
+              const v = raw[i];
+              if (v === v) {
+                if (v < min) min = v;
+                if (v > max) max = v;
+              }
+            }
+            if (!Number.isFinite(min) || !Number.isFinite(max)) {
+              min = 0;
+              max = 1;
+            }
+            const span = Math.max(max - min, 1e-4);
+
+            const normalized = new Float32Array(count);
+            for (let i = 0; i < count; i++) {
+              const norm = (raw[i] - min) / span;
+              normalized[i] = norm < 0 ? 0 : norm > 1 ? 1 : norm;
+            }
+
+            return {
+              normalizedDepth: normalized,
+              width,
+              height,
+              inferenceMs: performance.now() - t0,
+              effectiveModelSize: size,
+            };
+          } finally {
+            for (const tensor of Object.values(results)) {
+              tensor.dispose();
             }
           }
-          if (!Number.isFinite(min) || !Number.isFinite(max)) {
-            min = 0;
-            max = 1;
-          }
-          const span = Math.max(max - min, 1e-4);
-
-          const normalized = new Float32Array(count);
-          for (let i = 0; i < count; i++) {
-            const norm = (raw[i] - min) / span;
-            normalized[i] = norm < 0 ? 0 : norm > 1 ? 1 : norm;
-          }
-
-          return {
-            normalizedDepth: normalized,
-            width,
-            height,
-            inferenceMs: performance.now() - t0,
-            effectiveModelSize: size,
-          };
         } finally {
-          outTensor.dispose();
+          inputTensor.dispose();
+        }
+      };
+
+      try {
+        const actualSize: DepthModelSize = this.forcedModelSize ?? modelSize;
+        try {
+          return await runAtSize(actualSize);
+        } catch (err) {
+          if (this.forcedModelSize === null && actualSize !== DEPTH_MODEL_SIZE && isShapeMismatchError(err)) {
+            this.forcedModelSize = DEPTH_MODEL_SIZE;
+            console.warn(
+              `[Kinoform] ONNX model rejected ${actualSize}x${actualSize}; falling back to ${DEPTH_MODEL_SIZE}x${DEPTH_MODEL_SIZE}.`,
+            );
+            return await runAtSize(DEPTH_MODEL_SIZE);
+          }
+          throw err;
         }
       } finally {
-        inputTensor.dispose();
+        this.busy = false;
       }
-    };
-
-    try {
-      const actualSize: DepthModelSize = this.forcedModelSize ?? modelSize;
-      try {
-        return await runAtSize(actualSize);
-      } catch (err) {
-        if (this.forcedModelSize === null && actualSize !== DEPTH_MODEL_SIZE && isShapeMismatchError(err)) {
-          this.forcedModelSize = DEPTH_MODEL_SIZE;
-          console.warn(
-            `[Kinoform] ONNX model rejected ${actualSize}x${actualSize}; falling back to ${DEPTH_MODEL_SIZE}x${DEPTH_MODEL_SIZE}.`,
-          );
-          return await runAtSize(DEPTH_MODEL_SIZE);
-        }
-        throw err;
-      }
-    } finally {
-      this.busy = false;
-    }
+    });
   }
 }

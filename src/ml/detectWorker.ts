@@ -77,7 +77,6 @@ export type DetectWorkerOutMessage =
       outputName: string;
       inputSize: number;
       backend: DetectExecutionBackend;
-      bytes?: ArrayBuffer;
     }
   | { type: 'load-error'; message: string }
   | {
@@ -97,6 +96,7 @@ export type DetectWorkerOutMessage =
 interface DedicatedWorkerScopeLike {
   onmessage: ((ev: MessageEvent<DetectWorkerInMessage>) => void) | null;
   postMessage(message: DetectWorkerOutMessage, transfer?: Transferable[]): void;
+  close(): void;
 }
 
 interface DetectModelSpec {
@@ -132,6 +132,8 @@ const LETTERBOX_PAD_STYLE = 'rgb(114, 114, 114)';
 const isWorkerContext =
   typeof self !== 'undefined' &&
   typeof (self as unknown as { document?: unknown }).document === 'undefined';
+const isPthreadWorker =
+  typeof self !== 'undefined' && typeof self.name === 'string' && self.name.startsWith('em-pthread');
 
 const workerSelf = self as unknown as DedicatedWorkerScopeLike;
 
@@ -144,6 +146,17 @@ let modelSpec: DetectModelSpec = {
 };
 let inferBusy = false;
 let loadGeneration = 0;
+let activeAbort: AbortController | null = null;
+let opChain: Promise<void> = Promise.resolve();
+
+function enqueueOp(fn: () => Promise<void>): Promise<void> {
+  const run = opChain.then(fn, fn);
+  opChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 // Persistent offscreen canvas and reusable float32 NCHW input buffer
 let offscreenCanvas: OffscreenCanvas | null = null;
@@ -228,9 +241,10 @@ function computeIoU(
 async function downloadModelBytes(
   url: string,
   onStatus: (msg: string) => void,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   onStatus('Downloading YOLO ONNX model...');
-  const res = await fetch(url);
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     throw new Error(
       `YOLO model download failed (${res.status} ${res.statusText}). Try local .onnx or another variant.`,
@@ -243,13 +257,18 @@ async function downloadModelBytes(
   if (reader && total > 0) {
     const chunks: Uint8Array[] = [];
     let loaded = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.byteLength;
-      const pct = Math.min(100, Math.round((loaded / total) * 100));
-      onStatus(`Downloading YOLO model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        const pct = Math.min(100, Math.round((loaded / total) * 100));
+        onStatus(`Downloading YOLO model... ${pct}% (${(loaded / 1_048_576).toFixed(1)} MB)`);
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => undefined);
+      throw err;
     }
     const buffer = new Uint8Array(loaded);
     let offset = 0;
@@ -269,7 +288,8 @@ async function ensureWorkerRuntime(): Promise<DetectExecutionBackend> {
   backendInitPromise = (async (): Promise<DetectExecutionBackend> => {
     ort.env.logLevel = 'warning';
     ort.env.wasm.proxy = false;
-    if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
+    // Keep WASM single-threaded inside dedicated workers so COOP/COEP never spawns em-pthread workers.
+    ort.env.wasm.numThreads = 1;
 
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       console.warn('[Kinoform Detect Worker] WebGPU unavailable; falling back to WASM backend.');
@@ -305,6 +325,8 @@ async function ensureWorkerRuntime(): Promise<DetectExecutionBackend> {
 
       device.lost.then((info) => {
         console.error('[Kinoform Detect Worker] WebGPU device lost:', info.reason, info.message);
+        backendInitPromise = null;
+        session = null;
       });
 
       ort.env.webgpu.device = device;
@@ -382,15 +404,15 @@ function inspectDetectSession(
 async function createSessionFromBytes(
   bytes: Uint8Array,
   generation: number,
-  returnBytesToCaller: boolean,
   urlHint?: string,
 ): Promise<void> {
   const preferredBackend = await ensureWorkerRuntime();
   if (generation !== loadGeneration) return;
 
   if (session) {
-    await session.release();
+    const old = session;
     session = null;
+    await old.release();
   }
   resetSmoothingState();
 
@@ -436,34 +458,13 @@ async function createSessionFromBytes(
   const backendLabel = activeBackend === 'webgpu' ? 'Worker WebGPU' : 'Worker WASM';
   postStatus(`Ready (${backendLabel}: YOLO NCHW float32 ${modelSpec.inputSize}px)`);
 
-  if (returnBytesToCaller) {
-    const transferableBuffer: ArrayBuffer =
-      bytes.buffer instanceof ArrayBuffer &&
-      bytes.byteOffset === 0 &&
-      bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer
-        : bytes.slice().buffer;
-
-    workerSelf.postMessage(
-      {
-        type: 'ready',
-        inputName: modelSpec.inputName,
-        outputName: modelSpec.outputName,
-        inputSize: modelSpec.inputSize,
-        backend: activeBackend,
-        bytes: transferableBuffer,
-      },
-      [transferableBuffer],
-    );
-  } else {
-    workerSelf.postMessage({
-      type: 'ready',
-      inputName: modelSpec.inputName,
-      outputName: modelSpec.outputName,
-      inputSize: modelSpec.inputSize,
-      backend: activeBackend,
-    });
-  }
+  workerSelf.postMessage({
+    type: 'ready',
+    inputName: modelSpec.inputName,
+    outputName: modelSpec.outputName,
+    inputSize: modelSpec.inputSize,
+    backend: activeBackend,
+  });
 }
 
 function resolveOutputLayout(
@@ -805,6 +806,11 @@ async function runInference(
         if (!outTensor) {
           throw new Error(`Expected YOLO output tensor "${spec.outputName}" not found.`);
         }
+        if (outTensor.type !== 'float32') {
+          throw new Error(
+            `Unsupported YOLO output dtype "${outTensor.type}" (expected float32).`,
+          );
+        }
 
         const raw = (await outTensor.getData()) as Float32Array;
         const { boxBuffer, boxes } = decodeAndPackBoxes(
@@ -848,17 +854,29 @@ async function runInference(
   }
 }
 
-if (isWorkerContext) {
+if (isWorkerContext && !isPthreadWorker) {
   workerSelf.onmessage = (ev: MessageEvent<DetectWorkerInMessage>): void => {
     const msg = ev.data;
     switch (msg.type) {
       case 'load-url': {
+        activeAbort?.abort();
+        const controller = new AbortController();
+        activeAbort = controller;
         const gen = ++loadGeneration;
         void (async () => {
           try {
-            const bytes = await downloadModelBytes(msg.url, postStatus);
+            const bytes = await downloadModelBytes(
+              msg.url,
+              (statusMsg) => {
+                if (gen === loadGeneration) postStatus(statusMsg);
+              },
+              controller.signal,
+            );
             if (gen !== loadGeneration) return;
-            await createSessionFromBytes(bytes, gen, true, msg.url);
+            await enqueueOp(async () => {
+              if (gen !== loadGeneration) return;
+              await createSessionFromBytes(bytes, gen, msg.url);
+            });
           } catch (err) {
             if (gen !== loadGeneration) return;
             workerSelf.postMessage({
@@ -871,11 +889,14 @@ if (isWorkerContext) {
       }
 
       case 'load-bytes': {
+        activeAbort?.abort();
+        activeAbort = null;
         const gen = ++loadGeneration;
-        void (async () => {
+        const bytes = new Uint8Array(msg.bytes);
+        void enqueueOp(async () => {
+          if (gen !== loadGeneration) return;
           try {
-            const bytes = new Uint8Array(msg.bytes);
-            await createSessionFromBytes(bytes, gen, false);
+            await createSessionFromBytes(bytes, gen);
           } catch (err) {
             if (gen !== loadGeneration) return;
             workerSelf.postMessage({
@@ -883,23 +904,30 @@ if (isWorkerContext) {
               message: err instanceof Error ? err.message : String(err),
             });
           }
-        })();
+        });
         break;
       }
 
       case 'infer': {
-        void runInference(msg.frameBitmap, msg.seqId, msg.confThreshold, msg.classFilter);
+        void enqueueOp(async () => {
+          await runInference(msg.frameBitmap, msg.seqId, msg.confThreshold, msg.classFilter);
+        });
         break;
       }
 
       case 'dispose': {
         loadGeneration += 1;
+        activeAbort?.abort();
+        activeAbort = null;
         resetSmoothingState();
-        if (session) {
-          const s = session;
-          session = null;
-          void s.release();
-        }
+        void enqueueOp(async () => {
+          if (session) {
+            const s = session;
+            session = null;
+            await s.release().catch(() => undefined);
+          }
+          workerSelf.close();
+        });
         break;
       }
     }

@@ -44,13 +44,19 @@ export type WorkerOutMessage =
 interface DedicatedWorkerScopeLike {
   onmessage: ((ev: MessageEvent<WorkerInMessage>) => void) | null;
   postMessage(message: WorkerOutMessage, transfer?: Transferable[]): void;
+  close(): void;
 }
+
+type ExecutionProvider = 'webgpu' | 'wasm';
+
+const isPthreadWorker =
+  typeof self !== 'undefined' && typeof self.name === 'string' && self.name.startsWith('em-pthread');
 
 const workerSelf = self as unknown as DedicatedWorkerScopeLike;
 
 const BOUNDS_SMOOTH_ALPHA = 0.25;
 
-let gpuInitPromise: Promise<void> | null = null;
+let epInitPromise: Promise<ExecutionProvider> | null = null;
 let session: ort.InferenceSession | null = null;
 let inputName = 'pixel_values';
 let outputName = 'predicted_depth';
@@ -58,6 +64,17 @@ let forcedModelSize: DepthModelSize | null = null;
 let dynamicSizeVerified = false;
 let inferBusy = false;
 let loadGeneration = 0;
+let activeAbort: AbortController | null = null;
+let opChain: Promise<void> = Promise.resolve();
+
+function enqueueOp(fn: () => Promise<void>): Promise<void> {
+  const run = opChain.then(fn, fn);
+  opChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 // Persistent canvas & input tensor buffer (sized for max 518x518 capacity)
 let offscreenCanvas: OffscreenCanvas | null = null;
@@ -97,52 +114,63 @@ function ensureOffscreenContext(size: DepthModelSize): OffscreenCanvasRenderingC
   return offscreenCtx;
 }
 
-async function ensureWorkerWebGpu(): Promise<void> {
-  if (gpuInitPromise) return gpuInitPromise;
+async function ensureExecutionProvider(): Promise<ExecutionProvider> {
+  if (epInitPromise) return epInitPromise;
 
-  gpuInitPromise = (async () => {
+  epInitPromise = (async (): Promise<ExecutionProvider> => {
     ort.env.logLevel = 'warning';
     ort.env.wasm.proxy = false;
-    if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
+    // Keep WASM single-threaded inside dedicated workers so COOP/COEP never spawns em-pthread workers.
+    ort.env.wasm.numThreads = 1;
 
     if (typeof navigator === 'undefined' || !navigator.gpu) {
-      throw new Error('WebGPU is not available inside the depth inference Web Worker.');
+      console.warn('[Kinoform DepthWorker] WebGPU unavailable; falling back to WASM EP.');
+      return 'wasm';
     }
 
-    const adapter = await navigator.gpu.requestAdapter({
-      powerPreference: 'high-performance',
-    });
-    if (!adapter) {
-      throw new Error('Could not acquire a WebGPU adapter in the depth inference worker.');
+    try {
+      const adapter = await navigator.gpu.requestAdapter({
+        powerPreference: 'high-performance',
+      });
+      if (!adapter) {
+        console.warn('[Kinoform DepthWorker] No WebGPU adapter available; falling back to WASM EP.');
+        return 'wasm';
+      }
+
+      const requiredFeatures: GPUFeatureName[] = [];
+      if (adapter.features.has('shader-f16')) {
+        requiredFeatures.push('shader-f16');
+      }
+
+      const requiredLimits: Record<string, number> = {
+        maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+        maxBufferSize: adapter.limits.maxBufferSize,
+        maxComputeWorkgroupStorageSize: adapter.limits.maxComputeWorkgroupStorageSize,
+      };
+
+      const device = await adapter.requestDevice({
+        requiredFeatures,
+        requiredLimits,
+      });
+
+      device.lost.then((info) => {
+        console.error('[Kinoform DepthWorker] WebGPU device lost:', info.reason, info.message);
+        epInitPromise = null;
+        session = null;
+      });
+
+      ort.env.webgpu.device = device;
+      return 'webgpu';
+    } catch (err) {
+      console.warn('[Kinoform DepthWorker] WebGPU init failed; falling back to WASM EP:', err);
+      return 'wasm';
     }
-
-    const requiredFeatures: GPUFeatureName[] = [];
-    if (adapter.features.has('shader-f16')) {
-      requiredFeatures.push('shader-f16');
-    }
-
-    const requiredLimits: Record<string, number> = {
-      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-      maxBufferSize: adapter.limits.maxBufferSize,
-      maxComputeWorkgroupStorageSize: adapter.limits.maxComputeWorkgroupStorageSize,
-    };
-
-    const device = await adapter.requestDevice({
-      requiredFeatures,
-      requiredLimits,
-    });
-
-    device.lost.then((info) => {
-      console.error('[Kinoform Worker] WebGPU device lost:', info.reason, info.message);
-    });
-
-    ort.env.webgpu.device = device;
   })();
 
   try {
-    await gpuInitPromise;
+    return await epInitPromise;
   } catch (err) {
-    gpuInitPromise = null;
+    epInitPromise = null;
     throw err;
   }
 }
@@ -152,23 +180,49 @@ async function createSessionFromBytes(
   generation: number,
   returnBytesToCaller: boolean,
 ): Promise<void> {
-  await ensureWorkerWebGpu();
+  const preferredEp = await ensureExecutionProvider();
 
   if (generation !== loadGeneration) return;
 
   if (session) {
-    await session.release();
+    const old = session;
     session = null;
+    await old.release();
   }
   forcedModelSize = null;
   dynamicSizeVerified = false;
   resetSmoothBounds();
 
-  postStatus('Compiling Worker WebGPU ONNX session...');
-  const nextSession = await ort.InferenceSession.create(bytes, {
-    executionProviders: ['webgpu'],
-    graphOptimizationLevel: 'all',
-  });
+  let nextSession: ort.InferenceSession;
+  let activeEp: ExecutionProvider = preferredEp;
+
+  if (preferredEp === 'webgpu') {
+    try {
+      postStatus('Compiling Worker WebGPU ONNX session...');
+      nextSession = await ort.InferenceSession.create(bytes, {
+        executionProviders: ['webgpu'],
+        graphOptimizationLevel: 'all',
+      });
+    } catch (webgpuErr) {
+      if (generation !== loadGeneration) return;
+      console.warn(
+        '[Kinoform DepthWorker] WebGPU session creation failed; retrying with WASM EP:',
+        webgpuErr,
+      );
+      postStatus('WebGPU unavailable for model; compiling Worker WASM ONNX session...');
+      activeEp = 'wasm';
+      nextSession = await ort.InferenceSession.create(bytes, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
+      });
+    }
+  } else {
+    postStatus('Compiling Worker WASM ONNX session...');
+    nextSession = await ort.InferenceSession.create(bytes, {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
+    });
+  }
 
   if (generation !== loadGeneration) {
     await nextSession.release();
@@ -180,8 +234,9 @@ async function createSessionFromBytes(
   outputName = nextSession.outputNames[0] ?? 'predicted_depth';
   forcedModelSize = detectFixedModelSize(nextSession, inputName);
 
+  const epLabel = activeEp === 'webgpu' ? 'Worker WebGPU' : 'Worker WASM';
   const shapeNote = forcedModelSize !== null ? ` [fixed ${forcedModelSize}px]` : '';
-  postStatus(`Ready (Worker WebGPU: ${inputName} -> ${outputName})${shapeNote}`);
+  postStatus(`Ready (${epLabel}: ${inputName} -> ${outputName})${shapeNote}`);
 
   if (returnBytesToCaller) {
     const transferableBuffer: ArrayBuffer =
@@ -297,10 +352,15 @@ async function runInference(
     try {
       const results = await session!.run({ [inputName]: inputTensor });
       const outTensor = results[outputName];
-      if (!outTensor) {
-        throw new Error(`Expected output tensor "${outputName}" not found.`);
-      }
       try {
+        if (!outTensor) {
+          throw new Error(`Expected output tensor "${outputName}" not found.`);
+        }
+        if (outTensor.type !== 'float32') {
+          throw new Error(
+            `Unsupported depth output dtype "${outTensor.type}" (expected float32).`,
+          );
+        }
         const raw = (await outTensor.getData()) as Float32Array;
         const dims = outTensor.dims;
         const height = dims[dims.length - 2] ?? size;
@@ -308,7 +368,9 @@ async function runInference(
         const normalized = normalizeWithSmoothedBounds(raw, width * height);
         return { normalized, width, height, effectiveModelSize: size };
       } finally {
-        outTensor.dispose();
+        for (const tensor of Object.values(results)) {
+          tensor.dispose();
+        }
       }
     } finally {
       inputTensor.dispose();
@@ -372,60 +434,84 @@ async function runInference(
   }
 }
 
-workerSelf.onmessage = (ev: MessageEvent<WorkerInMessage>): void => {
-  const msg = ev.data;
-  switch (msg.type) {
-    case 'load-url': {
-      const gen = ++loadGeneration;
-      void (async () => {
-        try {
-          const bytes = await downloadModelBytes(msg.url, postStatus);
-          if (gen !== loadGeneration) return;
-          await createSessionFromBytes(bytes, gen, true);
-        } catch (err) {
-          if (gen !== loadGeneration) return;
-          workerSelf.postMessage({
-            type: 'load-error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
-      break;
-    }
-
-    case 'load-bytes': {
-      const gen = ++loadGeneration;
-      void (async () => {
-        try {
-          const bytes = new Uint8Array(msg.bytes);
-          await createSessionFromBytes(bytes, gen, false);
-        } catch (err) {
-          if (gen !== loadGeneration) return;
-          workerSelf.postMessage({
-            type: 'load-error',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      })();
-      break;
-    }
-
-    case 'infer': {
-      void runInference(msg.frameBitmap, msg.modelSize, msg.seqId);
-      break;
-    }
-
-    case 'dispose': {
-      loadGeneration += 1;
-      forcedModelSize = null;
-      dynamicSizeVerified = false;
-      resetSmoothBounds();
-      if (session) {
-        const s = session;
-        session = null;
-        void s.release();
+if (!isPthreadWorker) {
+  workerSelf.onmessage = (ev: MessageEvent<WorkerInMessage>): void => {
+    const msg = ev.data;
+    switch (msg.type) {
+      case 'load-url': {
+        activeAbort?.abort();
+        const controller = new AbortController();
+        activeAbort = controller;
+        const gen = ++loadGeneration;
+        void (async () => {
+          try {
+            const bytes = await downloadModelBytes(
+              msg.url,
+              (statusMsg) => {
+                if (gen === loadGeneration) postStatus(statusMsg);
+              },
+              controller.signal,
+            );
+            if (gen !== loadGeneration) return;
+            await enqueueOp(async () => {
+              if (gen !== loadGeneration) return;
+              await createSessionFromBytes(bytes, gen, true);
+            });
+          } catch (err) {
+            if (gen !== loadGeneration) return;
+            workerSelf.postMessage({
+              type: 'load-error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })();
+        break;
       }
-      break;
+
+      case 'load-bytes': {
+        activeAbort?.abort();
+        activeAbort = null;
+        const gen = ++loadGeneration;
+        const bytes = new Uint8Array(msg.bytes);
+        void enqueueOp(async () => {
+          if (gen !== loadGeneration) return;
+          try {
+            await createSessionFromBytes(bytes, gen, false);
+          } catch (err) {
+            if (gen !== loadGeneration) return;
+            workerSelf.postMessage({
+              type: 'load-error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        });
+        break;
+      }
+
+      case 'infer': {
+        void enqueueOp(async () => {
+          await runInference(msg.frameBitmap, msg.modelSize, msg.seqId);
+        });
+        break;
+      }
+
+      case 'dispose': {
+        loadGeneration += 1;
+        activeAbort?.abort();
+        activeAbort = null;
+        forcedModelSize = null;
+        dynamicSizeVerified = false;
+        resetSmoothBounds();
+        void enqueueOp(async () => {
+          if (session) {
+            const s = session;
+            session = null;
+            await s.release().catch(() => undefined);
+          }
+          workerSelf.close();
+        });
+        break;
+      }
     }
-  }
-};
+  };
+}
