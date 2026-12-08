@@ -1,39 +1,156 @@
 # Kinoform
 
-**One-stop interactive browser video & edge-AI reference + live 120 fps WebGPU workbench.**
+An interactive guide and WebGPU workbench for browser video pipelines and local neural vision models.
 
-A dry, precision Swiss-instrument playground designed to make **how browser video and real-time vision AI actually hold together** completely explicit, inspectable, and breakable on your own GPU.
+It covers container parsing, hardware decode, zero-copy GPU textures, asynchronous ONNX WebGPU workers, optical-flow temporal warping, and multi-model VRAM cascades—both as a 10-chapter interactive monograph and as a live node graph you can rewire and benchmark directly in the browser.
 
-## Three Workspaces (`PIPELINE` | `PATCHER` | `STAGE`)
+*Named after the kinoform (Lesem, Hirsch & Jordan, IBM, 1969): a diffractive optical element that shapes light purely by modulating phase.*
 
-1. **`PIPELINE` (Lab 00 — Browser Video Architecture Reference):**
-   - **Live Browser Hardware & Codec Audit:** Probes your actual browser on load for WebGPU (`timestamp-query`, `shader-f16`), WebCodecs HW decode/encode across **H.264, VP9, AV1, HEVC**, `MediaStreamTrackProcessor`, **WebRTC Encoded Transform (`RTCRtpScriptTransform`)**, `OffscreenCanvas`, `SharedArrayBuffer` (COOP/COEP), and OPFS.
-   - **4-Memory-Domain Interactive Schematic:** Trace frames across `BITSTREAM` → `HW SURFACE` → `GPU VRAM` → `CPU HEAP (Trap)` across 5 filterable tracks (Container/WebCodecs, Camera/Track, WebRTC Encoded Transform, Zero-Copy WebGPU, Encode & Mux) with clickable Technical Spec Sheets, browser support matrices, failure modes, and idiomatic code snippets.
-   - **Live Bus Bandwidth & Frame-Budget Calculator:** Compare `Zero-Copy (0 MB/s)` vs `NV12` vs `RGBA Canvas2D Readback` vs `FP32 CHW Tensor` at `720p / 1080p / 4K` × `30 / 60 / 120 fps`.
-2. **`PATCHER` (Labs 01–05 + Multi-Model Cascade Workbench):**
-   - **Typed GPU Node Graph:** Wire `Texture2D`, `VectorField`, `DepthField`, `MaskField`, `PointBuffer`, `BoxBuffer`, and `FeedbackField` live over a 120 fps WebGPU canvas.
-   - **True 2-Stage Multi-Model Cascading (Lab 04):** `YOLOv8n / YOLO11n` object detector worker (`BoxBuffer`) drives a zero-copy WGSL GPU `ROI Crop` node (`roiCrop.wgsl`, `320×320 rgba8unorm`) rendered in a live Picture-in-Picture inset + selective refraction strictly inside the primary detected object.
-   - **Wire X-Ray & Node Inspector:** Click any wire to inspect its GPU format, VRAM footprint, live Hz, transfer path, and readback warnings (`Del` or double-click disconnects). Every node provides **`Controls | Under the Hood | WGSL`** tabs to read the exact live compute/render shader.
-   - **4 Staggered WebGPU ONNX Workers:** Depth Anything V2 Small (`224–518px`), YOLOv8n/YOLO11n, MODNet, and MoveNet SinglePose Lightning — measured at **120.0 fps locked (`p99 = 9.33 ms`, `σ = 0.48 ms`, `0` drops, `0.384 ms` full-span Fast GPU)** on Apple Silicon ([docs/spike-0-benchmarks.md](docs/spike-0-benchmarks.md)).
-3. **`STAGE` (`Tab`):** Zero-chrome fullscreen 120 fps WebGPU output.
+---
 
-## Quickstart
+## Workspaces
+
+Kinoform is organized into four views in the top navigation bar:
+
+| View | Purpose |
+|---|---|
+| **`STORY`** *(default)* | A 10-chapter interactive monograph split into **Part I** (universal browser video foundations with 7 Canvas2D micro-simulations, architectural plates, and runnable TypeScript/WGSL code tabs) and **Part II** (applied WebGPU case study with live embedded neural stages). |
+| **`REFERENCE`** | Interactive 12-stage browser video pipeline blueprint across four memory domains (`Bitstream → HW Surface → GPU VRAM → CPU Heap`), paired with a live hardware/codec capability probe and a bus-bandwidth calculator. |
+| **`WORKBENCH`** | Typed visual node patcher (`Texture2D`, `VectorField`, `DepthField`, `MaskField`, `PointBuffer`, `BoxBuffer`, `FeedbackField`) overlaid on the live WebGPU stage, with guided Labs (`00`–`05`), Wire X-Ray memory inspection, live WGSL shader viewer, URL/JSON sharing, and a 5-second `GPUQuerySet` benchmark recorder. |
+| **`STAGE`** | Fullscreen view of the live WebGPU output (`Tab` from Workbench). |
+
+---
+
+## The Monograph (`STORY`)
+
+### Part I — The Browser Video Machine
+Universal mechanics of browser video, runnable in any modern browser (no WebGPU required):
+
+1. **A Frame Is Not an Image** — ISO BMFF boxes (`ftyp`, `moov`, `stbl`, `mdat`, `+faststart`), `AVCC` vs. `Annex B`, GOP dependencies, `IDR` seeks, NV12/I420 chroma subsampling, and `VideoDecoder`.
+2. **Time, Clocks & Audio/Video Sync** — Audio hardware clock as master, PTS vs. DTS, jitter buffers, and `requestVideoFrameCallback`.
+3. **Threads, Workers & Moving Bytes Across Boundaries** — Structured clone vs. zero-copy `Transferable` ownership, `OffscreenCanvas`, and `SharedArrayBuffer` / `COOP`+`COEP`.
+4. **How the Browser Talks to Your GPU** — `GPUExternalTexture` zero-copy import, `blitExternal.wgsl` persistence, texture vs. storage buffer formats, and the readback tax.
+5. **Encoding, Recording & Shipping Video Back Out** — `MediaRecorder` vs. `VideoEncoder`, `RTCRtpScriptTransform`, and muxing back to MP4/WebM.
+
+### Part II — 47 Milliseconds Inside an 8-Millisecond Window
+Live WebGPU stages running directly inside the page:
+
+6. **Putting Dual-Lane Inference to the Test** — Decoupling display refresh (60–120 Hz) from asynchronous neural inference, and measuring the `O(N²)` Vision Transformer attention wall (`224 px` → `518 px`).
+7. **The Time-Travel Bug** — Why stale neural outputs snap backward on arrival, and how dual-accumulator pyramidal optical flow (`inFlightAccumFlow` + `sinceAnchorFlow`) warps depth forward to the live frame.
+8. **Shaping Light With Phase** — Driving refractive dispersion, topographic contours, and flow-advected feedback trails from continuous neural fields.
+9. **Cascading Models Without Leaving VRAM** — Feeding a 256-byte `BoxBuffer` from YOLOv8n directly into `roiCrop.wgsl` (`320×320 rgba8unorm`) without touching a 2D canvas.
+10. **Open the Cabinet** — Transition into the full node Workbench, presets, and repeatable 5-second jitter benchmarks.
+
+---
+
+## Architecture
+
+To hold locked display refresh rates while running multi-tens-of-milliseconds neural models, Kinoform splits execution into two asynchronous lanes:
+
+```text
+  Video / Webcam / Synth
+          │
+          ▼  GPUExternalTexture (zero-copy, single JS turn)
+   ┌────────────────────────────────────────────────────────────┐
+   │  FAST LANE · 60–120 Hz · Pure WebGPU / WGSL (~0.38 ms GPU) │
+   │  blitExternal → luma pyramid → 3-level opticalFlow         │
+   │  → dual flow accumulators → warpDepth → feedback → render  │
+   └─────────────────────────┬────────────────────────▲─────────┘
+                             │ cadence-gated snapshot │ Transferable / GPU buffer
+                             ▼                        │
+   ┌────────────────────────────────────────────────────────────┐
+   │  SLOW LANE · Async ONNX Runtime Web (WebGPU EP in Workers) │
+   │  Depth Anything V2 Small · MODNet · MoveNet · YOLOv8n      │
+   └────────────────────────────────────────────────────────────┘
+```
+
+### Models
+
+Models are fetched on demand from Hugging Face (or loaded locally via drag-and-drop `.onnx`) and run in dedicated ES-module Web Workers (`onnxruntime-web` 1.31.1, `numThreads = 1`):
+
+| Model | Field Type | Role |
+|---|---|---|
+| **Depth Anything V2 Small** (`fp16` ONNX) | `DepthField` (`rgba16float`, `320×180`) | Monocular depth (`224` / `252` / `392` / `518 px`); supports `worker-isolated`, `zero-copy` (main-thread IO binding), and `naive-cpu` (deliberate readback comparison). |
+| **MODNet** | `MaskField` (`rgba16float`, `320×180`) | Foreground alpha matting (`256`–`512 px`). |
+| **MoveNet SinglePose Lightning** | `PointBuffer` (`272 B`) | 17-keypoint 2D body pose driving vector/particle fields. |
+| **YOLOv8n** (COCO) | `BoxBuffer` (`256 B`) | Up to 8 detections driving `roiCrop.wgsl` (`320×320` VRAM crop) and target-locked refraction. |
+
+### Reference Telemetry
+
+Verified 5-second capture on an Apple Silicon 120 Hz ProMotion display (`8.33 ms` frame budget) with live webcam running Depth Anything V2 (`392 px`, cadence 4) + MODNet + MoveNet concurrently (see [docs/spike-0-benchmarks.md](docs/spike-0-benchmarks.md)):
+
+- **Display pacing:** `120.0 fps` (`p50 = 8.33 ms`, `p95 = 9.25 ms`, `p99 = 9.33 ms`, `σ = 0.48 ms`, `0` dropped frames)
+- **Fast-lane GPU (`GPUQuerySet`):** `0.384 ms` mean / `0.571 ms` p95, `0` main-thread readbacks
+- **Slow-lane Depth (async):** `47.20 ms` mean (`15.0 Hz`)
+
+---
+
+## Getting Started
+
+Requires Node.js 22+ (`volta` pins `22.23.5` in `package.json`).
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173` in Chrome/Edge (WebGPU enabled).
+Open `http://localhost:5173`.
 
-### Shortcuts
-- `Tab`: Toggle `PATCHER` ↔ `STAGE`
-- `H`: Collapse/expand right inspector sidebar
-- `1`–`0`: Switch stage visual/debug modes
-- `Space`: Pause / resume motion
-- `Del` / `Backspace` or double-click wire: Disconnect selected wire
-- `Esc`: Exit solo node peek / clear wire selection
+### Scripts
+
+| Command | Action |
+|---|---|
+| `npm run dev` | Start Vite dev server on port `5173` (with `COOP`/`COEP` headers enabled locally). |
+| `npm run build` | Type-check (`tsc --noEmit`) and bundle static output to `dist/` (`base: './'`). |
+| `npm run preview` | Preview the production build locally. |
+| `npm run typecheck` | Run TypeScript checks without emitting files. |
+
+### Browser Support & Hosting
+
+- **Part I (`STORY` Ch 01–05) and `REFERENCE`:** Run in any modern desktop browser with Canvas2D; if WebGPU is unavailable, Kinoform degrades gracefully instead of blocking the page.
+- **Part II live stages, `WORKBENCH`, and `STAGE`:** Require WebGPU (Chrome/Edge 113+, Safari 26+, or Firefox 141+ on Windows / 147+ on macOS). Hardware `GPUQuerySet` GPU timing requires `timestamp-query`.
+- **Static hosting:** Workers run single-threaded (`numThreads = 1`), so production builds deploy cleanly to static hosts without requiring `COOP`/`COEP` response headers.
+
+### Drag & Drop
+
+Drop any of the following directly onto the window:
+
+- `.onnx` — Load a local Depth ONNX model without network fetches.
+- `.json` — Import an exported Workbench patch graph.
+- `video/*` — Use a local video file as the live pipeline source.
 
 ---
 
-*Kinoform — phase-only diffractive optical element (Lesem, Hirsch & Jordan, IBM 1969): shaping light via phase, not amplitude.*
+## Workbench Shortcuts
+
+Active in `WORKBENCH` and `STAGE` modes:
+
+| Key | Action |
+|---|---|
+| `Tab` | Toggle `WORKBENCH` ↔ `STAGE` |
+| `H` | Collapse / expand right inspector sidebar *(Workbench)* |
+| `1`–`0` | Switch stage render mode (`1` Refract, `2` Contours, `3` Kaleido, `4` Depth, `5` Flow, `6` Source, `7` Split, `8` Trails, `9` Pose, `0` Mask) |
+| `Space` | Pause / resume video source |
+| `Del` / `Backspace` | Disconnect selected wire (or double-click a wire) |
+| `Esc` | Exit solo node peek / clear wire selection |
+
+---
+
+## Repository Layout
+
+```text
+src/
+├── main.ts            App bootstrap, workspace routing, rAF loop, telemetry HUD
+├── types.ts           Shared pipeline, telemetry, and workspace types
+├── story/             10-chapter monograph (storyView.ts, story.css) + 7 Canvas2D sims (sim*.ts)
+├── lab0/              12-stage browser video blueprint, live browser probe, bandwidth calc
+├── gpu/               WebGPU device init, KinoformPipeline, timestamp timers, 5s benchmark
+├── shaders/           14 raw WGSL compute & render shaders (opticalFlow, warpDepth, roiCrop, ...)
+├── ml/                Main-thread DepthEngine + 4 dedicated ONNX WebGPU workers & clients
+├── graph/             Typed patch graph schema, URL/JSON codec, presets, graph compiler
+├── labs/              Guided Labs 00–05 definitions and Wire X-Ray metadata
+├── media/             Webcam, local file, and procedural video source manager
+└── ui/                PatchCanvas node editor, NodeInspector, and workbench styles
+docs/
+└── spike-0-benchmarks.md   GPUQuerySet instrumentation audit & recorded runs
+```
