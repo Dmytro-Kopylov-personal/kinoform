@@ -1584,6 +1584,86 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             <li>
               <strong>Inside an MP4 (<code>ftyp</code>, <code>moov</code>, <code>mdat</code> &amp; <code>fMP4</code>):</strong> An MP4 file is a flat tree of length-prefixed boxes (“atoms”). <code>ftyp</code> declares file brands, <code>mdat</code> holds the raw compressed packet payload (99.8% of the file), and <code>moov</code> holds the seek index (<code>stbl</code> sample tables) plus codec setup headers. Because encoders do not know every chunk’s byte size until encoding finishes, most default to writing <code>moov</code> at the <strong>end</strong> of the file — forcing browsers to issue an extra HTTP Range request to the tail before decoding frame 1. Remuxing with <code>-movflags +faststart</code> moves <code>moov</code> to byte 0 and shifts every <code>stco</code>/<code>co64</code> chunk offset forward by <code>sizeof(moov)</code>. Streaming pipelines (MSE / HLS / DASH) and crash-safe recorders instead use <strong>fragmented MP4 (<code>fMP4</code>)</strong>, slicing media into self-contained <code>moof</code> + <code>mdat</code> chunks so playback can start immediately without a global index.
             </li>
+          </ul>
+
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 326" role="img" aria-label="Exploded MP4 shipping crate showing container manifest, video codec profiles, and audio track above MP4 box layouts comparing trailing moov, faststart, and fragmented fMP4">
+              <!-- BAND 1: Container != Codec Exploded Shipping Crate -->
+              <text x="18" y="20" class="dg-eyebrow" fill="#1f5673">1. CONTAINER ≠ CODEC · INSIDE THE .MP4 SHIPPING CRATE (ISO BMFF)</text>
+
+              <rect x="18" y="30" width="804" height="118" rx="2" fill="#f4f0e8" stroke="#b6ae9e" stroke-width="1.2" stroke-dasharray="5 3" />
+              <text x="28" y="46" class="dg-micro" fill="#6c675d">CONTAINER ENVELOPE: video.mp4 — multiplexes tracks, timestamps &amp; seek tables (knows nothing about pixels)</text>
+
+              <!-- Manifest box -->
+              <rect x="28" y="56" width="206" height="80" rx="2" class="dg-box" stroke="#664478" />
+              <text x="38" y="74" class="dg-title" fill="#664478">moov · Manifest</text>
+              <text x="38" y="92" class="dg-sub">stbl · stco · stss · avcC</text>
+              <text x="38" y="109" class="dg-sub">Byte offsets, PTS &amp; sync map</text>
+              <text x="38" y="126" class="dg-micro" fill="#664478">Required before frame 1</text>
+
+              <!-- Video Track box -->
+              <rect x="246" y="56" width="356" height="80" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="256" y="74" class="dg-title" fill="#1f5673">Video Track · Codec Profile String</text>
+              <rect x="256" y="83" width="104" height="22" rx="2" fill="rgba(36,104,80,0.10)" stroke="#246850" />
+              <text x="308" y="97" text-anchor="middle" class="dg-micro" fill="#246850">avc1.640028 ✓</text>
+              <rect x="366" y="83" width="54" height="22" rx="2" fill="rgba(31,86,115,0.08)" stroke="#1f5673" />
+              <text x="393" y="97" text-anchor="middle" class="dg-micro" fill="#1f5673">hvc1</text>
+              <rect x="426" y="83" width="54" height="22" rx="2" fill="rgba(31,86,115,0.08)" stroke="#1f5673" />
+              <text x="453" y="97" text-anchor="middle" class="dg-micro" fill="#1f5673">av01</text>
+              <rect x="486" y="83" width="106" height="22" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
+              <text x="539" y="97" text-anchor="middle" class="dg-micro" fill="#b6382b">avc1.6E0028 ✕</text>
+              <text x="256" y="124" class="dg-sub">8-bit High L4.0 decodes in HW · 10-bit 6E often rejected</text>
+
+              <!-- Audio Track box -->
+              <rect x="614" y="56" width="198" height="80" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="624" y="74" class="dg-title" fill="#96601a">Audio Track</text>
+              <text x="624" y="92" class="dg-sub">mp4a (AAC) or Opus</text>
+              <text x="624" y="109" class="dg-sub">48,000 Hz sample clock</text>
+              <text x="624" y="126" class="dg-micro" fill="#96601a">Interleaved in mdat</text>
+
+              <!-- Horizontal Divider -->
+              <line x1="18" y1="162" x2="822" y2="162" stroke="#d5cfc2" stroke-width="1" />
+
+              <!-- BAND 2: MP4 Box Layout -->
+              <text x="18" y="182" class="dg-eyebrow" fill="#1f5673">2. MP4 BOX LAYOUT · TRAILING MOOV VS. FASTSTART VS. FRAGMENTED FMP4</text>
+
+              <!-- Row 1: Default trailing moov -->
+              <text x="18" y="205" class="dg-micro" fill="#b6382b">DEFAULT ENCODER (TRAILING moov)</text>
+              <rect x="18" y="212" width="54" height="26" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="45" y="229" text-anchor="middle" class="dg-micro" fill="#1f5673">ftyp</text>
+              <rect x="76" y="212" width="466" height="26" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <text x="309" y="229" text-anchor="middle" class="dg-sub">mdat · raw compressed NAL packets (AVCC length-prefixed, 99.8% of file)</text>
+              <rect x="546" y="212" width="136" height="26" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
+              <text x="614" y="229" text-anchor="middle" class="dg-micro" fill="#b6382b">moov (stbl + avcC)</text>
+              <text x="692" y="229" class="dg-sub" fill="#b6382b">extra Range fetch!</text>
+
+              <!-- Row 2: Faststart & fMP4 -->
+              <text x="18" y="262" class="dg-micro" fill="#246850">FAST-START (-movflags +faststart) &amp; FRAGMENTED STREAMING (fMP4)</text>
+              <rect x="18" y="270" width="46" height="26" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="41" y="287" text-anchor="middle" class="dg-micro" fill="#1f5673">ftyp</text>
+              <rect x="68" y="270" width="118" height="26" rx="2" fill="rgba(36,104,80,0.10)" stroke="#246850" />
+              <text x="127" y="287" text-anchor="middle" class="dg-micro" fill="#246850">moov (byte 0)</text>
+              <rect x="190" y="270" width="212" height="26" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <text x="296" y="287" text-anchor="middle" class="dg-sub">mdat (stco offsets shifted)</text>
+
+              <line x1="416" y1="268" x2="416" y2="300" stroke="#d5cfc2" stroke-width="1" />
+
+              <rect x="430" y="270" width="84" height="26" rx="2" fill="rgba(31,86,115,0.10)" stroke="#1f5673" />
+              <text x="472" y="287" text-anchor="middle" class="dg-micro" fill="#1f5673">init moov</text>
+              <rect x="518" y="270" width="94" height="26" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="565" y="287" text-anchor="middle" class="dg-micro" fill="#96601a">moof + mdat</text>
+              <rect x="616" y="270" width="94" height="26" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="663" y="287" text-anchor="middle" class="dg-micro" fill="#96601a">moof + mdat</text>
+              <text x="720" y="287" class="dg-sub" fill="#96601a">MSE / HLS / live</text>
+
+              <text x="18" y="316" class="dg-sub">A browser cannot decode a single pixel until it parses moov (or an fMP4 init segment) for SPS/PPS extradata and sample timestamps.</text>
+            </svg>
+            <figcaption>
+              Top: an <code>.mp4</code> file is only a container manifest wrapping separate codec tracks — the exact profile/bit-depth string decides hardware support. Bottom: moving <code>moov</code> to byte 0 (or chunking into <code>fMP4</code>) eliminates tail Range fetches on startup.
+            </figcaption>
+          </figure>
+
+          <ul class="story-list">
             <li>
               <strong>Elementary Bitstream Framing &amp; Extradata (<code>AVCC</code> vs. <code>Annex B</code>):</strong> Inside <code>mdat</code>, codecs shrink pixels 100×–300× into discrete packets (<strong>NAL units</strong> in H.264/HEVC). Before decoding frame 1, the silicon requires out-of-band setup headers: <strong><code>SPS</code></strong> (Sequence Parameter Set: coded dimensions, <code>4:2:0</code> chroma, bit depth, max reference frames) and <strong><code>PPS</code></strong> (Picture Parameter Set: entropy coding &amp; quantization defaults). Here lies the #1 WebCodecs integration bug: MP4 stores H.264 in <strong>AVCC format</strong> (4-byte big-endian length prefixes per NAL, with <code>SPS/PPS</code> stripped out into <code>moov</code>’s <code>avcC</code> box and passed via <code>VideoDecoderConfig.description</code>), whereas raw streams and WebRTC use <strong>Annex B</strong> (<code>0x00000001</code> start codes with <code>SPS/PPS</code> inline before keyframes). Mismatching the two fails silently or throws <code>EncodingError</code>.
             </li>
@@ -1593,43 +1673,133 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </ul>
 
           <figure class="story-diagram-card">
-            <svg class="story-svg-diagram" viewBox="0 0 840 168" role="img" aria-label="MP4 box layout comparing trailing moov, faststart moov at byte 0, and fragmented fMP4 streaming chunks">
-              <text x="18" y="20" class="dg-eyebrow" fill="#1f5673">INSIDE THE SHIPPING CRATE · MP4 BOX LAYOUT (ISO BMFF)</text>
+            <svg class="story-svg-diagram" viewBox="0 0 840 322" role="img" aria-label="Byte-level comparison of AVCC length-prefixed framing with out-of-band avcC versus Annex B start codes, above Closed-GOP IDR DPB flush versus Open-GOP I-frame backward reference hazard">
+              <defs>
+                <marker id="kf-arr-ch1-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#664478" />
+                </marker>
+                <marker id="kf-arr-ch1-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#246850" />
+                </marker>
+                <marker id="kf-arr-ch1-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#1f5673" />
+                </marker>
+                <marker id="kf-arr-ch1-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#b6382b" />
+                </marker>
+              </defs>
 
-              <!-- Row 1: Default trailing moov -->
-              <text x="18" y="45" class="dg-micro" fill="#b6382b">DEFAULT ENCODER (TRAILING moov)</text>
-              <rect x="18" y="52" width="54" height="26" rx="2" class="dg-box" stroke="#1f5673" />
-              <text x="45" y="69" text-anchor="middle" class="dg-micro" fill="#1f5673">ftyp</text>
-              <rect x="76" y="52" width="470" height="26" rx="2" class="dg-box" stroke="#cfc8ba" />
-              <text x="311" y="69" text-anchor="middle" class="dg-sub">mdat · raw compressed NAL packets (AVCC length-prefixed, 99.8% of file)</text>
-              <rect x="550" y="52" width="136" height="26" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
-              <text x="618" y="69" text-anchor="middle" class="dg-micro" fill="#b6382b">moov (stbl + avcC)</text>
-              <text x="696" y="69" class="dg-sub" fill="#b6382b">extra Range fetch!</text>
+              <!-- BAND 1: AVCC vs Annex B -->
+              <text x="18" y="20" class="dg-eyebrow" fill="#664478">1. ELEMENTARY BITSTREAM FRAMING · AVCC (MP4) VS. ANNEX B (RAW / WEBRTC)</text>
 
-              <!-- Row 2: Faststart -->
-              <text x="18" y="102" class="dg-micro" fill="#246850">FAST-START (-movflags +faststart) &amp; FRAGMENTED STREAMING (fMP4)</text>
-              <rect x="18" y="110" width="46" height="26" rx="2" class="dg-box" stroke="#1f5673" />
-              <text x="41" y="127" text-anchor="middle" class="dg-micro" fill="#1f5673">ftyp</text>
-              <rect x="68" y="110" width="118" height="26" rx="2" fill="rgba(36,104,80,0.10)" stroke="#246850" />
-              <text x="127" y="127" text-anchor="middle" class="dg-micro" fill="#246850">moov (byte 0)</text>
-              <rect x="190" y="110" width="212" height="26" rx="2" class="dg-box" stroke="#cfc8ba" />
-              <text x="296" y="127" text-anchor="middle" class="dg-sub">mdat (stco offsets shifted)</text>
+              <!-- Row A: AVCC -->
+              <text x="18" y="42" class="dg-micro" fill="#1f5673">AVCC (MP4 mdat) · 4-byte big-endian lengths + out-of-band SPS/PPS in moov.avcC</text>
+              <rect x="18" y="50" width="150" height="30" rx="2" fill="rgba(102,68,120,0.10)" stroke="#664478" />
+              <text x="93" y="69" text-anchor="middle" class="dg-micro" fill="#664478">avcC: [SPS][PPS]</text>
 
-              <line x1="416" y1="108" x2="416" y2="140" stroke="#d5cfc2" stroke-width="1" />
+              <path d="M168 65 L192 65" class="dg-wire" stroke="#664478" marker-end="url(#kf-arr-ch1-p)" />
 
-              <!-- Fragmented fMP4 -->
-              <rect x="430" y="110" width="84" height="26" rx="2" fill="rgba(31,86,115,0.10)" stroke="#1f5673" />
-              <text x="472" y="127" text-anchor="middle" class="dg-micro" fill="#1f5673">init moov</text>
-              <rect x="518" y="110" width="94" height="26" rx="2" class="dg-box" stroke="#96601a" />
-              <text x="565" y="127" text-anchor="middle" class="dg-micro" fill="#96601a">moof + mdat</text>
-              <rect x="616" y="110" width="94" height="26" rx="2" class="dg-box" stroke="#96601a" />
-              <text x="663" y="127" text-anchor="middle" class="dg-micro" fill="#96601a">moof + mdat</text>
-              <text x="720" y="127" class="dg-sub" fill="#96601a">MSE / HLS / live</text>
+              <rect x="196" y="50" width="54" height="30" rx="2" fill="rgba(150,96,26,0.10)" stroke="#96601a" />
+              <text x="223" y="69" text-anchor="middle" class="dg-micro" fill="#96601a">4B len</text>
+              <rect x="252" y="50" width="80" height="30" rx="2" fill="rgba(36,104,80,0.10)" stroke="#246850" />
+              <text x="292" y="69" text-anchor="middle" class="dg-micro" fill="#246850">IDR NAL</text>
+              <rect x="336" y="50" width="54" height="30" rx="2" fill="rgba(150,96,26,0.10)" stroke="#96601a" />
+              <text x="363" y="69" text-anchor="middle" class="dg-micro" fill="#96601a">4B len</text>
+              <rect x="392" y="50" width="66" height="30" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="425" y="69" text-anchor="middle" class="dg-micro" fill="#1f5673">P NAL</text>
+              <rect x="462" y="50" width="54" height="30" rx="2" fill="rgba(150,96,26,0.10)" stroke="#96601a" />
+              <text x="489" y="69" text-anchor="middle" class="dg-micro" fill="#96601a">4B len</text>
+              <rect x="518" y="50" width="66" height="30" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="551" y="69" text-anchor="middle" class="dg-micro" fill="#96601a">B NAL</text>
 
-              <text x="18" y="156" class="dg-sub">WebCodecs demuxer reads avcC (SPS/PPS) → VideoDecoderConfig.description, then feeds IDR/P/B NAL packets from mdat.</text>
+              <rect x="596" y="50" width="226" height="30" rx="2" fill="rgba(31,86,115,0.08)" stroke="#1f5673" />
+              <text x="709" y="69" text-anchor="middle" class="dg-micro" fill="#1f5673">Pass avcC → config.description</text>
+
+              <!-- Row B: Annex B -->
+              <text x="18" y="106" class="dg-micro" fill="#96601a">ANNEX B (Raw / WebRTC) · 0x00000001 start codes + inline SPS/PPS before keyframes</text>
+              <rect x="18" y="114" width="76" height="30" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
+              <text x="56" y="133" text-anchor="middle" class="dg-micro" fill="#b6382b">00 00 00 01</text>
+              <rect x="96" y="114" width="42" height="30" rx="2" fill="rgba(102,68,120,0.10)" stroke="#664478" />
+              <text x="117" y="133" text-anchor="middle" class="dg-micro" fill="#664478">SPS</text>
+              <rect x="142" y="114" width="76" height="30" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
+              <text x="180" y="133" text-anchor="middle" class="dg-micro" fill="#b6382b">00 00 00 01</text>
+              <rect x="220" y="114" width="42" height="30" rx="2" fill="rgba(102,68,120,0.10)" stroke="#664478" />
+              <text x="241" y="133" text-anchor="middle" class="dg-micro" fill="#664478">PPS</text>
+              <rect x="266" y="114" width="76" height="30" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
+              <text x="304" y="133" text-anchor="middle" class="dg-micro" fill="#b6382b">00 00 00 01</text>
+              <rect x="344" y="114" width="80" height="30" rx="2" fill="rgba(36,104,80,0.10)" stroke="#246850" />
+              <text x="384" y="133" text-anchor="middle" class="dg-micro" fill="#246850">IDR NAL</text>
+              <rect x="428" y="114" width="76" height="30" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
+              <text x="466" y="133" text-anchor="middle" class="dg-micro" fill="#b6382b">00 00 00 01</text>
+              <rect x="506" y="114" width="66" height="30" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="539" y="133" text-anchor="middle" class="dg-micro" fill="#1f5673">P NAL</text>
+
+              <rect x="584" y="114" width="238" height="30" rx="2" fill="rgba(182,56,43,0.08)" stroke="#b6382b" stroke-dasharray="3 2" />
+              <text x="703" y="133" text-anchor="middle" class="dg-micro" fill="#b6382b">Omit description (else EncodingError)</text>
+
+              <!-- Horizontal Divider -->
+              <line x1="18" y1="162" x2="822" y2="162" stroke="#d5cfc2" stroke-width="1" />
+
+              <!-- BAND 2: IDR Closed-GOP vs Open-GOP I-Frame -->
+              <text x="18" y="182" class="dg-eyebrow" fill="#246850">2. SEEK &amp; SPLICE BOUNDARIES · IDR KEYFRAME (DPB FLUSH) VS. OPEN-GOP I-FRAME</text>
+
+              <!-- Left Card: Closed-GOP IDR -->
+              <rect x="18" y="194" width="392" height="114" rx="2" class="dg-box" stroke="#246850" />
+              <text x="30" y="212" class="dg-micro" fill="#246850">CLOSED GOP · IDR FLUSHES DPB (CLEAN SEEK)</text>
+
+              <rect x="30" y="254" width="44" height="30" rx="2" fill="#efeae0" stroke="#cfc8ba" />
+              <text x="52" y="273" text-anchor="middle" class="dg-micro" fill="#6c675d">P₂</text>
+
+              <!-- Solid DPB Flush Wall -->
+              <line x1="90" y1="224" x2="90" y2="294" stroke="#246850" stroke-width="2" />
+              <rect x="64" y="220" width="52" height="15" rx="1" fill="#f9f6f0" stroke="#246850" />
+              <text x="90" y="231" text-anchor="middle" class="dg-micro" fill="#246850">FLUSH</text>
+
+              <rect x="108" y="254" width="48" height="30" rx="2" fill="rgba(36,104,80,0.14)" stroke="#246850" stroke-width="1.4" />
+              <text x="132" y="273" text-anchor="middle" class="dg-micro" fill="#246850">IDR₃</text>
+
+              <rect x="172" y="254" width="44" height="30" rx="2" fill="rgba(150,96,26,0.10)" stroke="#96601a" />
+              <text x="194" y="273" text-anchor="middle" class="dg-micro" fill="#96601a">B₄</text>
+
+              <rect x="232" y="254" width="44" height="30" rx="2" fill="rgba(31,86,115,0.10)" stroke="#1f5673" />
+              <text x="254" y="273" text-anchor="middle" class="dg-micro" fill="#1f5673">P₅</text>
+
+              <!-- Clean right-side reference arcs -->
+              <path d="M132 254 Q163 234, 190 252" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ch1-g)" />
+              <path d="M254 254 Q225 234, 198 252" class="dg-wire" stroke="#1f5673" stroke-dasharray="3 2" marker-end="url(#kf-arr-ch1-b)" />
+
+              <text x="290" y="264" class="dg-micro" fill="#246850">✓ 0 refs cross</text>
+              <text x="290" y="279" class="dg-sub">Safe seek / splice</text>
+
+              <!-- Right Card: Open-GOP I-frame -->
+              <rect x="430" y="194" width="392" height="114" rx="2" class="dg-box" stroke="#b6382b" />
+              <text x="442" y="212" class="dg-micro" fill="#b6382b">OPEN GOP · PLAIN I-FRAME (DPB RETAINED)</text>
+
+              <rect x="442" y="254" width="44" height="30" rx="2" fill="rgba(31,86,115,0.10)" stroke="#1f5673" />
+              <text x="464" y="273" text-anchor="middle" class="dg-micro" fill="#1f5673">P₂</text>
+
+              <!-- Dashed non-flushing boundary -->
+              <line x1="502" y1="224" x2="502" y2="294" stroke="#96601a" stroke-width="1.3" stroke-dasharray="3 3" />
+
+              <rect x="520" y="254" width="44" height="30" rx="2" fill="rgba(150,96,26,0.12)" stroke="#96601a" />
+              <text x="542" y="273" text-anchor="middle" class="dg-micro" fill="#96601a">I₃</text>
+
+              <rect x="580" y="254" width="44" height="30" rx="2" fill="rgba(182,56,43,0.14)" stroke="#b6382b" stroke-width="1.4" />
+              <text x="602" y="273" text-anchor="middle" class="dg-micro" fill="#b6382b">B₄</text>
+
+              <rect x="640" y="254" width="44" height="30" rx="2" fill="rgba(31,86,115,0.10)" stroke="#1f5673" />
+              <text x="662" y="273" text-anchor="middle" class="dg-micro" fill="#1f5673">P₅</text>
+
+              <!-- Red hazard arc jumping across I3 from P2 into B4 -->
+              <path d="M464 254 Q533 212, 598 252" class="dg-wire" stroke="#b6382b" stroke-dasharray="4 2" marker-end="url(#kf-arr-ch1-r)" />
+              <rect x="502" y="220" width="90" height="14" rx="1" fill="#f9f6f0" stroke="rgba(182,56,43,0.45)" />
+              <text x="547" y="230" text-anchor="middle" class="dg-micro" fill="#b6382b">B₄ refs P₂!</text>
+
+              <text x="698" y="264" class="dg-micro" fill="#b6382b">✗ Crosses I₃</text>
+              <text x="698" y="279" class="dg-sub">Corrupt if spliced</text>
             </svg>
             <figcaption>
-              A browser cannot decode a single pixel until it parses <code>moov</code> (or an <code>fMP4</code> init segment) for <code>SPS/PPS</code> extradata and sample timestamps.
+              Top: MP4 stores length-prefixed <code>AVCC</code> NALs with out-of-band <code>avcC</code> setup headers, whereas raw streams and WebRTC send <code>0x00000001</code> <code>Annex B</code> start codes inline. Bottom: only an <strong>IDR</strong> flushes the hardware DPB; open-GOP <code>I</code>-frames still allow trailing <code>B</code>-frames to reach backwards into the previous GOP.
             </figcaption>
           </figure>
 
