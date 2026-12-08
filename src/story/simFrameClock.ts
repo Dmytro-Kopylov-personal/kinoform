@@ -47,19 +47,19 @@ const MODEL_PRESETS: ReadonlyArray<ModelPreset> = [
 ];
 
 const PALETTE = {
-  bg: '#07080c',
-  card: '#0f172a',
-  cardDeep: '#090e1a',
-  border: '#1e293b',
-  text: '#e2e8f0',
-  muted: '#8b9bb4',
-  cyan: '#38bdf8',
-  emerald: '#34d399',
-  amber: '#fbbf24',
-  crimson: '#fb7185',
+  bg: '#f9f6f0',
+  card: '#f4f0e8',
+  cardDeep: '#efeae0',
+  border: '#d5cfc2',
+  text: '#171614',
+  muted: '#6c675d',
+  cyan: '#1f5673',
+  emerald: '#246850',
+  amber: '#96601a',
+  crimson: '#b6382b',
 } as const;
 
-const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
 function roundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -662,7 +662,7 @@ export class SimFrameClock {
     );
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(139, 155, 180, 0.55)';
+    ctx.fillStyle = PALETTE.muted;
     ctx.fillText('NOW ▼', layout.playheadX + 4, 15);
   }
 
@@ -672,29 +672,29 @@ export class SimFrameClock {
     const isDual = this.mode === 'dual-lane';
 
     // Track 1: Display Lane (120 Hz, 8.3 ms budget)
-    roundedRectPath(ctx, timelineLeft, track1Y, trackW, track1H, 7);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
+    roundedRectPath(ctx, timelineLeft, track1Y, trackW, track1H, 3);
+    ctx.fillStyle = PALETTE.card;
     ctx.fill();
     ctx.strokeStyle =
       !isDual && this.dropFlash > 0.25
-        ? 'rgba(251, 113, 133, 0.55)'
+        ? 'rgba(182, 56, 43, 0.65)'
         : isDual
-          ? 'rgba(56, 189, 248, 0.34)'
+          ? 'rgba(31, 86, 115, 0.42)'
           : PALETTE.border;
     ctx.lineWidth = 1;
     ctx.stroke();
 
     // Track 2: Worker Lane
     ctx.save();
-    roundedRectPath(ctx, timelineLeft, track2Y, trackW, track2H, 7);
-    ctx.fillStyle = isDual ? 'rgba(15, 23, 42, 0.62)' : 'rgba(11, 15, 26, 0.45)';
+    roundedRectPath(ctx, timelineLeft, track2Y, trackW, track2H, 3);
+    ctx.fillStyle = isDual ? PALETTE.card : PALETTE.cardDeep;
     ctx.fill();
     if (!isDual) {
       ctx.setLineDash([4, 4]);
     }
     ctx.strokeStyle = isDual
-      ? 'rgba(251, 191, 36, 0.32)'
-      : 'rgba(139, 155, 180, 0.16)';
+      ? 'rgba(150, 96, 26, 0.42)'
+      : PALETTE.border;
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.restore();
@@ -734,13 +734,13 @@ export class SimFrameClock {
       const x = this.timeToX(tMs, layout);
       if (x < timelineLeft || x > timelineRight) continue;
 
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      ctx.strokeStyle = 'rgba(23, 22, 20, 0.10)';
       ctx.beginPath();
       ctx.moveTo(Math.round(x) + 0.5, track1Y + 2);
       ctx.lineTo(Math.round(x) + 0.5, track1Y + track1H - 2);
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.065)';
+      ctx.strokeStyle = 'rgba(23, 22, 20, 0.06)';
       ctx.beginPath();
       ctx.moveTo(Math.round(x) + 0.5, track2Y + 2);
       ctx.lineTo(Math.round(x) + 0.5, track2Y + track2H - 2);
@@ -758,7 +758,7 @@ export class SimFrameClock {
       const yTop = track1BarY + track1BarH + 3;
 
       ctx.save();
-      ctx.strokeStyle = 'rgba(52, 211, 153, 0.72)';
+      ctx.strokeStyle = 'rgba(36, 104, 80, 0.78)';
       ctx.lineWidth = 1.25;
       ctx.setLineDash([2.5, 3]);
       ctx.beginPath();
@@ -796,24 +796,24 @@ export class SimFrameClock {
       const by = block.lane === 'main' ? track1BarY + 2 : track2BarY;
       const bh = block.lane === 'main' ? track1BarH - 4 : track2BarH;
 
-      roundedRectPath(ctx, x0, by, bw, bh, 4.5);
+      roundedRectPath(ctx, x0, by, bw, bh, 2);
       ctx.fillStyle =
         block.lane === 'main'
-          ? 'rgba(251, 191, 36, 0.24)'
-          : 'rgba(251, 191, 36, 0.19)';
+          ? 'rgba(150, 96, 26, 0.16)'
+          : 'rgba(150, 96, 26, 0.13)';
       ctx.fill();
       ctx.strokeStyle =
         block.lane === 'main'
-          ? 'rgba(251, 191, 36, 0.9)'
-          : 'rgba(251, 191, 36, 0.75)';
+          ? 'rgba(150, 96, 26, 0.85)'
+          : 'rgba(150, 96, 26, 0.7)';
       ctx.lineWidth = 1.25;
       ctx.stroke();
 
-      // Subtle diagonal progress texture inside the inference block
+      // Subtle engraved diagonal hatching inside the inference block
       ctx.save();
-      roundedRectPath(ctx, x0, by, bw, bh, 4.5);
+      roundedRectPath(ctx, x0, by, bw, bh, 2);
       ctx.clip();
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.12)';
+      ctx.strokeStyle = 'rgba(150, 96, 26, 0.14)';
       ctx.lineWidth = 1;
       for (let sx = x0 - bh; sx < x0 + bw + bh; sx += 11) {
         ctx.beginPath();
@@ -834,28 +834,25 @@ export class SimFrameClock {
       }
     }
 
-    // 4. VSync ticks in Track 1 (either clean cyan 0.4ms ticks or bright crimson DROP beats!)
+    // 4. VSync ticks in Track 1
     for (const tick of this.vsyncTicks) {
       const x = this.timeToX(tick.timeMs, layout);
       if (x < timelineLeft - 10 || x > timelineRight + 10) continue;
 
       if (tick.dropped) {
-        // Bright crimson vertical vsync drop line + DROP badge (cleanly below track header)
         ctx.save();
-        ctx.strokeStyle = 'rgba(251, 113, 133, 0.92)';
+        ctx.strokeStyle = 'rgba(182, 56, 43, 0.9)';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(x, track1Y + 34);
         ctx.lineTo(x, track1Y + track1H - 4);
         ctx.stroke();
 
-        // Crimson warning beacon at top of bar
         ctx.fillStyle = PALETTE.crimson;
         ctx.beginPath();
         ctx.arc(x, track1Y + 35, 2.8, 0, Math.PI * 2);
         ctx.fill();
 
-        // Crisp DROP micro-label in dedicated band below Track 1 header pill
         ctx.font = `700 7.5px ${FONT_MONO}`;
         ctx.fillStyle = PALETTE.crimson;
         ctx.textAlign = 'center';
@@ -863,41 +860,32 @@ export class SimFrameClock {
         ctx.fillText('DROP', x, track1Y + 23);
         ctx.restore();
       } else {
-        // Crisp cyan 0.4ms fast-lane shader/optical-flow tick
         const tickW = Math.max(3.5, FAST_SHADER_MS * pxPerMs + 2.2);
         const tickColor = tick.receivedHandoff ? PALETTE.emerald : PALETTE.cyan;
 
         ctx.save();
-        // Soft vertical glow behind tick
-        ctx.fillStyle = tick.receivedHandoff
-          ? 'rgba(52, 211, 153, 0.25)'
-          : 'rgba(56, 189, 248, 0.2)';
-        ctx.fillRect(x - 2, track1BarY - 1, tickW + 4, track1BarH + 2);
-
-        // Solid crisp tick pill
-        roundedRectPath(ctx, x, track1BarY, tickW, track1BarH, 1.8);
+        roundedRectPath(ctx, x, track1BarY, tickW, track1BarH, 1.5);
         ctx.fillStyle = tickColor;
         ctx.fill();
 
-        // Bright top highlight dot
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = '#f9f6f0';
         ctx.fillRect(x + 0.5, track1BarY + 1, Math.max(1.5, tickW - 1), 2.5);
         ctx.restore();
       }
     }
 
-    // 5. Left-edge obsidian fade-out mask for graceful Sam Rose scrolling decay
+    // 5. Left-edge paper fade-out mask
     const fadeGrad = ctx.createLinearGradient(timelineLeft, 0, timelineLeft + 34, 0);
     fadeGrad.addColorStop(0, PALETTE.bg);
-    fadeGrad.addColorStop(1, 'rgba(7, 8, 12, 0)');
+    fadeGrad.addColorStop(1, 'rgba(249, 246, 240, 0)');
     ctx.fillStyle = fadeGrad;
     ctx.fillRect(timelineLeft, track1Y, 36, track2Y + track2H - track1Y);
 
     // 6. Live NOW playhead cursor
     ctx.strokeStyle =
       this.mode === 'single-queue' && this.dropFlash > 0.25
-        ? 'rgba(251, 113, 133, 0.85)'
-        : 'rgba(56, 189, 248, 0.72)';
+        ? 'rgba(182, 56, 43, 0.85)'
+        : 'rgba(31, 86, 115, 0.78)';
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(playheadX, track1Y + 1);
@@ -934,7 +922,7 @@ export class SimFrameClock {
 
     if (this.mode === 'single-queue') {
       ctx.font = `500 10px ${FONT_MONO}`;
-      ctx.fillStyle = 'rgba(139, 155, 180, 0.42)';
+      ctx.fillStyle = 'rgba(108, 103, 93, 0.72)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(
@@ -960,10 +948,10 @@ export class SimFrameClock {
     const h = 16;
     const w = padL + textW + padR;
 
-    roundedRectPath(ctx, x, y, w, h, 4);
-    ctx.fillStyle = 'rgba(7, 8, 12, 0.86)';
+    roundedRectPath(ctx, x, y, w, h, 2);
+    ctx.fillStyle = PALETTE.bg;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+    ctx.strokeStyle = PALETTE.border;
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -983,12 +971,12 @@ export class SimFrameClock {
     const { hudX, hudY, hudW, hudH } = layout;
     const isDual = this.mode === 'dual-lane';
 
-    roundedRectPath(ctx, hudX, hudY, hudW, hudH, 8);
+    roundedRectPath(ctx, hudX, hudY, hudW, hudH, 3);
     ctx.fillStyle = PALETTE.card;
     ctx.fill();
     ctx.strokeStyle =
       !isDual && this.dropFlash > 0.3
-        ? 'rgba(251, 113, 133, 0.6)'
+        ? 'rgba(182, 56, 43, 0.65)'
         : PALETTE.border;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -998,7 +986,7 @@ export class SimFrameClock {
     const sectionH = hudH / 3;
 
     // Hairline dividers between the 3 HUD sections
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.strokeStyle = PALETTE.border;
     ctx.lineWidth = 1;
     for (let i = 1; i <= 2; i++) {
       const dy = Math.round(hudY + sectionH * i) + 0.5;
@@ -1030,7 +1018,7 @@ export class SimFrameClock {
     ctx.fillText('fps', innerX + fpsNumW + 5, s1Y + 23);
 
     ctx.font = `500 8.5px ${FONT_MONO}`;
-    ctx.fillStyle = isDual ? 'rgba(52, 211, 153, 0.8)' : 'rgba(251, 113, 133, 0.85)';
+    ctx.fillStyle = isDual ? PALETTE.emerald : PALETTE.crimson;
     ctx.fillText(
       isDual ? '0.4ms fast-lane locked' : 'blocked by main thread',
       innerX,
@@ -1052,8 +1040,8 @@ export class SimFrameClock {
     ctx.font = `500 8.5px ${FONT_MONO}`;
     ctx.fillStyle =
       this.missedVsyncCount === 0
-        ? 'rgba(52, 211, 153, 0.78)'
-        : 'rgba(251, 113, 133, 0.85)';
+        ? PALETTE.emerald
+        : PALETTE.crimson;
     ctx.fillText(
       isDual
         ? '0 drops · 120 Hz clean'
@@ -1087,14 +1075,14 @@ export class SimFrameClock {
     // Proportional O(N²) cost bar (1× vs 9.4× vs 28.6×)
     const barY = s3Y + 39;
     const barH = 6;
-    roundedRectPath(ctx, innerX, barY, innerW, barH, 3);
-    ctx.fillStyle = PALETTE.cardDeep;
+    roundedRectPath(ctx, innerX, barY, innerW, barH, 1.5);
+    ctx.fillStyle = '#e5dfd2';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.strokeStyle = PALETTE.border;
     ctx.stroke();
 
     const fillW = Math.max(8, innerW * this.model.attentionRatio);
-    roundedRectPath(ctx, innerX, barY, fillW, barH, 3);
+    roundedRectPath(ctx, innerX, barY, fillW, barH, 1.5);
     ctx.fillStyle = attnColor;
     ctx.fill();
   }

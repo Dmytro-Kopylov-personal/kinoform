@@ -768,10 +768,10 @@ export class Lab0PipelineView {
 
     const defs = document.createElementNS(SVG_NS, 'defs');
     const markerDefs: readonly { suffix: string; color: string }[] = [
-      { suffix: 'base', color: 'rgba(148, 163, 184, 0.55)' },
-      { suffix: 'active', color: '#38bdf8' },
-      { suffix: 'warn', color: '#fb7185' },
-      { suffix: 'dim', color: 'rgba(148, 163, 184, 0.16)' },
+      { suffix: 'base', color: 'rgba(23, 22, 20, 0.42)' },
+      { suffix: 'active', color: '#1f5673' },
+      { suffix: 'warn', color: '#b6382b' },
+      { suffix: 'dim', color: 'rgba(23, 22, 20, 0.14)' },
     ];
 
     for (const m of markerDefs) {

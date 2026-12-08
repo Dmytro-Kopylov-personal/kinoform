@@ -2,19 +2,19 @@ export type VideoRateOption = 24 | 30 | 60;
 export type DisplayRateOption = 60 | 120;
 
 const PALETTE = {
-  bg: '#07080c',
-  cardDeep: '#090e1a',
-  border: '#1e293b',
-  text: '#e2e8f0',
-  textBright: '#f8fafc',
-  muted: '#8b9bb4',
-  cyan: '#38bdf8',
-  emerald: '#34d399',
-  amber: '#fbbf24',
-  crimson: '#fb7185',
+  bg: '#f9f6f0',
+  cardDeep: '#efeae0',
+  border: '#d5cfc2',
+  text: '#3a3731',
+  textBright: '#171614',
+  muted: '#6c675d',
+  cyan: '#1f5673',
+  emerald: '#246850',
+  amber: '#96601a',
+  crimson: '#b6382b',
 } as const;
 
-const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const CANVAS_CSS_HEIGHT = 244;
 
 function roundedRect(
@@ -311,8 +311,8 @@ export class SimAvClock {
       const x = padX + info.startTick * tickW;
       const bw = info.count * tickW - 2;
       const isJudder = this.videoFps === 24 && this.displayHz === 60 && info.count !== 2;
-      roundedRect(ctx, x, topY, Math.max(6, bw), rowH, 5);
-      ctx.fillStyle = isJudder ? 'rgba(251, 191, 36, 0.2)' : 'rgba(56, 189, 248, 0.16)';
+      roundedRect(ctx, x, topY, Math.max(6, bw), rowH, 2);
+      ctx.fillStyle = isJudder ? 'rgba(150, 96, 26, 0.15)' : 'rgba(31, 86, 115, 0.11)';
       ctx.fill();
       ctx.strokeStyle = isJudder ? PALETTE.amber : PALETTE.cyan;
       ctx.lineWidth = 1;
@@ -337,7 +337,7 @@ export class SimAvClock {
     const tickRowY = topY + rowH + 6;
     for (let t = 0; t < vsyncCount; t++) {
       const x = padX + t * tickW;
-      ctx.fillStyle = t % 2 === 0 ? 'rgba(148, 163, 184, 0.35)' : 'rgba(148, 163, 184, 0.2)';
+      ctx.fillStyle = t % 2 === 0 ? 'rgba(23, 22, 20, 0.36)' : 'rgba(23, 22, 20, 0.18)';
       ctx.fillRect(x, tickRowY, 1.5, 10);
     }
     ctx.font = `500 9.5px ${FONT_MONO}`;
@@ -371,31 +371,31 @@ export class SimAvClock {
     const maxMs = 160;
     const msToX = (ms: number): number => padX + ((ms - minMs) / (maxMs - minMs)) * innerW;
 
-    // Background red danger track
-    roundedRect(ctx, padX, barY, innerW, barH, 6);
-    ctx.fillStyle = 'rgba(251, 113, 133, 0.14)';
+    // Background oxide danger track
+    roundedRect(ctx, padX, barY, innerW, barH, 2);
+    ctx.fillStyle = 'rgba(182, 56, 43, 0.10)';
     ctx.fill();
     ctx.strokeStyle = PALETTE.border;
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Acceptable green window: -45ms .. +125ms (notice asymmetry: humans tolerate late audio more than early audio!)
+    // Acceptable green window: -45ms .. +125ms
     const okLeft = msToX(-45);
     const okRight = msToX(125);
-    ctx.fillStyle = 'rgba(52, 211, 153, 0.2)';
+    ctx.fillStyle = 'rgba(36, 104, 80, 0.16)';
     ctx.fillRect(okLeft, barY + 1, okRight - okLeft, barH - 2);
-    ctx.strokeStyle = 'rgba(52, 211, 153, 0.55)';
+    ctx.strokeStyle = 'rgba(36, 104, 80, 0.55)';
     ctx.strokeRect(okLeft, barY + 1, okRight - okLeft, barH - 2);
 
     // Tight studio window: -15ms .. +45ms
     const tightLeft = msToX(-15);
     const tightRight = msToX(45);
-    ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
+    ctx.fillStyle = 'rgba(36, 104, 80, 0.20)';
     ctx.fillRect(tightLeft, barY + 1, tightRight - tightLeft, barH - 2);
 
     // Zero center line
     const zeroX = msToX(0);
-    ctx.strokeStyle = 'rgba(248, 250, 252, 0.45)';
+    ctx.strokeStyle = 'rgba(23, 22, 20, 0.48)';
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
     ctx.moveTo(zeroX, barY - 4);

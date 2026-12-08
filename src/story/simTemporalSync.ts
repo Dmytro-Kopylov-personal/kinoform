@@ -1,20 +1,20 @@
 export type TemporalSyncMode = 'stale' | 'recursive' | 'dual';
 
 const PALETTE = {
-  bg: '#07080c',
-  cardDeep: '#090e1a',
-  border: '#1e293b',
-  text: '#e2e8f0',
-  textBright: '#f8fafc',
-  muted: '#8b9bb4',
-  cyan: '#38bdf8',
-  emerald: '#34d399',
-  amber: '#fbbf24',
-  crimson: '#fb7185',
-  magenta: '#f472b6',
+  bg: '#f9f6f0',
+  cardDeep: '#efeae0',
+  border: '#d5cfc2',
+  text: '#3a3731',
+  textBright: '#171614',
+  muted: '#6c675d',
+  cyan: '#1f5673',
+  emerald: '#246850',
+  amber: '#96601a',
+  crimson: '#b6382b',
+  magenta: '#664478',
 } as const;
 
-const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const CANVAS_CSS_HEIGHT = 258;
 
 // Slow-motion educational cycle so each inference hop & catch-up is easy to read
@@ -302,13 +302,13 @@ export class SimTemporalSync {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillText(
-      'SPATIAL ALIGNMENT VIEW — LIVE VIDEO OBJECT (CYAN) VS. DEPTH FIELD SILHOUETTE (DASHED)',
+      'SPATIAL ALIGNMENT VIEW — LIVE VIDEO OBJECT (STEEL) VS. DEPTH FIELD SILHOUETTE (DASHED)',
       padX,
       12,
     );
 
     // Stage frame
-    roundedRect(ctx, stageX, stageY, stageW, stageH, 8);
+    roundedRect(ctx, stageX, stageY, stageW, stageH, 3);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = PALETTE.border;
@@ -316,7 +316,7 @@ export class SimTemporalSync {
     ctx.stroke();
 
     // Subtle measurement ticks inside viewport
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+    ctx.strokeStyle = 'rgba(23, 22, 20, 0.09)';
     ctx.lineWidth = 1;
     for (let i = 1; i < 8; i++) {
       const gx = stageX + (stageW * i) / 8;
@@ -336,7 +336,7 @@ export class SimTemporalSync {
       const capX = stageX + this.capturePos * stageW;
       ctx.save();
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
+      ctx.strokeStyle = 'rgba(150, 96, 26, 0.58)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.arc(capX, midY, radius, 0, Math.PI * 2);
@@ -373,7 +373,7 @@ export class SimTemporalSync {
 
       // Stale depth silhouette
       ctx.save();
-      ctx.fillStyle = `rgba(251, 113, 133, ${0.18 + this.snapFlash * 0.22})`;
+      ctx.fillStyle = `rgba(182, 56, 43, ${0.14 + this.snapFlash * 0.2})`;
       ctx.strokeStyle = PALETTE.crimson;
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 3]);
@@ -398,12 +398,12 @@ export class SimTemporalSync {
         const spread = melt * ring * 5.2;
         ctx.beginPath();
         ctx.arc(depthX, midY, radius + spread, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(251, 191, 36, ${(0.04 + 0.03 * (6 - ring)) * (0.45 + melt * 0.55)})`;
+        ctx.fillStyle = `rgba(150, 96, 26, ${(0.04 + 0.03 * (6 - ring)) * (0.45 + melt * 0.55)})`;
         ctx.fill();
       }
       ctx.save();
       ctx.strokeStyle = PALETTE.amber;
-      ctx.globalAlpha = Math.max(0.28, 1 - melt * 0.65);
+      ctx.globalAlpha = Math.max(0.32, 1 - melt * 0.62);
       ctx.lineWidth = 1.6 + melt * 4;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
@@ -423,7 +423,7 @@ export class SimTemporalSync {
       // Dual-Accumulator Catch-Up: razor-sharp, 1-hop locked onto live object!
       const depthX = liveX;
       ctx.save();
-      ctx.fillStyle = `rgba(52, 211, 153, ${0.14 + this.catchUpFlash * 0.22})`;
+      ctx.fillStyle = `rgba(36, 104, 80, ${0.12 + this.catchUpFlash * 0.2})`;
       ctx.strokeStyle = PALETTE.emerald;
       ctx.lineWidth = 2;
       ctx.setLineDash([6, 3]);
@@ -436,7 +436,7 @@ export class SimTemporalSync {
       // Show single-hop vector from anchorPos -> liveX
       const anchorX = stageX + this.anchorPos * stageW;
       if (Math.abs(liveX - anchorX) > 6) {
-        ctx.strokeStyle = 'rgba(52, 211, 153, 0.7)';
+        ctx.strokeStyle = 'rgba(36, 104, 80, 0.75)';
         ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.moveTo(anchorX, midY + radius + 12);
@@ -455,11 +455,11 @@ export class SimTemporalSync {
       ctx.restore();
     }
 
-    // Draw Live Video Object (always crisp cyan ring + crosshair)
+    // Draw Live Video Object (crisp steel ring + carbon crosshair)
     ctx.save();
     ctx.beginPath();
     ctx.arc(liveX, midY, radius, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.fillStyle = 'rgba(31, 86, 115, 0.12)';
     ctx.fill();
     ctx.strokeStyle = PALETTE.cyan;
     ctx.lineWidth = 2;
@@ -489,9 +489,9 @@ export class SimTemporalSync {
       dim: boolean,
     ): void => {
       ctx.save();
-      ctx.globalAlpha = dim ? 0.42 : 1;
-      roundedRect(ctx, x, barY, halfW, 52, 7);
-      ctx.fillStyle = PALETTE.cardDeep;
+      ctx.globalAlpha = dim ? 0.45 : 1;
+      roundedRect(ctx, x, barY, halfW, 52, 3);
+      ctx.fillStyle = '#f4f0e8';
       ctx.fill();
       ctx.strokeStyle = PALETTE.border;
       ctx.lineWidth = 1;
@@ -513,12 +513,12 @@ export class SimTemporalSync {
       const trackX = x + 10;
       const trackY = barY + 30;
       const trackW = halfW - 20;
-      roundedRect(ctx, trackX, trackY, trackW, 10, 4);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
+      roundedRect(ctx, trackX, trackY, trackW, 10, 2);
+      ctx.fillStyle = '#e5dfd2';
       ctx.fill();
 
       const fillW = Math.max(4, Math.round(trackW * Math.max(0, Math.min(1, valueFrac))));
-      roundedRect(ctx, trackX, trackY, fillW, 10, 4);
+      roundedRect(ctx, trackX, trackY, fillW, 10, 2);
       ctx.fillStyle = color;
       ctx.fill();
       ctx.restore();

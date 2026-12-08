@@ -90,10 +90,10 @@ const DEFAULT_NODE_W = 206;
 const DEFAULT_NODE_H = 132;
 
 const LANE_COLORS: Record<NodeSpec['lane'], string> = {
-  source: '#38bdf8',
-  fast: '#34d399',
-  slow: '#fbbf24',
-  sink: '#e2e8f0',
+  source: '#6ea8c2',
+  fast: '#6eb095',
+  slow: '#d49a4c',
+  sink: '#d5cfc2',
 };
 
 const PALETTE_ITEMS: ReadonlyArray<{ kind: NodeKind; label: string; lane: NodeSpec['lane'] }> = [
@@ -578,7 +578,7 @@ export class PatchCanvas {
     const baseColor = portType ? PORT_COLORS[portType] : '#94a3b8';
     const isActive = plan.activeEdgeIds.has(edge.id);
     const isReadback = plan.readbackEdgeIds.has(edge.id);
-    const strokeColor = isReadback ? '#fb7185' : baseColor;
+    const strokeColor = isReadback ? '#d96354' : baseColor;
 
     const { d, midX, midY } = computeWirePath(fromPos.x, fromPos.y, toPos.x, toPos.y);
 
@@ -628,9 +628,9 @@ export class PatchCanvas {
       bg.setAttribute('y', '-10');
       bg.setAttribute('width', '96');
       bg.setAttribute('height', '20');
-      bg.setAttribute('rx', '5');
-      bg.setAttribute('fill', 'rgba(127, 29, 29, 0.92)');
-      bg.setAttribute('stroke', '#fb7185');
+      bg.setAttribute('rx', '2');
+      bg.setAttribute('fill', '#3d1714');
+      bg.setAttribute('stroke', '#d96354');
       bg.setAttribute('stroke-width', '1');
 
       const label = document.createElementNS(SVG_NS, 'text');
@@ -638,7 +638,7 @@ export class PatchCanvas {
       label.setAttribute('x', '0');
       label.setAttribute('y', '3.5');
       label.setAttribute('text-anchor', 'middle');
-      label.setAttribute('fill', '#ffe4e6');
+      label.setAttribute('fill', '#f7e2df');
       label.setAttribute('font-size', '9');
       label.setAttribute('font-weight', '700');
       label.textContent = 'CPU READBACK';
@@ -761,7 +761,7 @@ export class PatchCanvas {
     if (!startPos) return;
 
     const portType = this.findOutputPortType(this.graph, fromNode, fromPort);
-    const color = portType ? PORT_COLORS[portType] : '#38bdf8';
+    const color = portType ? PORT_COLORS[portType] : '#6ea8c2';
 
     this.wireSession = {
       pointerId,

@@ -24,20 +24,20 @@ const GOP_FRAMES: readonly GopFrame[] = [
 ];
 
 const PALETTE = {
-  bg: '#07080c',
-  card: '#0f172a',
-  cardDeep: '#090e1a',
-  border: '#1e293b',
-  text: '#e2e8f0',
-  textBright: '#f8fafc',
-  muted: '#8b9bb4',
-  cyan: '#38bdf8',
-  emerald: '#34d399',
-  amber: '#fbbf24',
-  crimson: '#fb7185',
+  bg: '#f9f6f0',
+  card: '#f4f0e8',
+  cardDeep: '#efeae0',
+  border: '#d5cfc2',
+  text: '#3a3731',
+  textBright: '#171614',
+  muted: '#6c675d',
+  cyan: '#1f5673',
+  emerald: '#246850',
+  amber: '#96601a',
+  crimson: '#b6382b',
 } as const;
 
-const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const CANVAS_CSS_HEIGHT = 276;
 
 function kindColor(kind: 'I' | 'P' | 'B'): string {
@@ -695,12 +695,12 @@ export class SimFrameAnatomy {
       const isHover = f.pts === this.hoveredPts;
 
       ctx.save();
-      roundedRect(ctx, x, cardY, cardW, cardH, 7);
+      roundedRect(ctx, x, cardY, cardW, cardH, 3);
       ctx.fillStyle = isSelected
-        ? 'rgba(56, 189, 248, 0.14)'
+        ? 'rgba(31, 86, 115, 0.11)'
         : inChain
-          ? 'rgba(15, 23, 42, 0.96)'
-          : 'rgba(11, 15, 25, 0.65)';
+          ? '#f4f0e8'
+          : '#efeae0';
       ctx.fill();
 
       ctx.strokeStyle = isSelected
@@ -708,9 +708,9 @@ export class SimFrameAnatomy {
         : inChain
           ? col
           : isHover
-            ? 'rgba(148, 163, 184, 0.5)'
+            ? '#8a8376'
             : PALETTE.border;
-      ctx.globalAlpha = isSelected ? 1 : inChain ? 0.72 : 0.45;
+      ctx.globalAlpha = isSelected ? 1 : inChain ? 0.85 : 0.65;
       ctx.lineWidth = isSelected ? 2 : 1;
       ctx.stroke();
       ctx.restore();
@@ -748,7 +748,7 @@ export class SimFrameAnatomy {
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.font = `700 ${cardW < 42 ? 8 : 9}px ${FONT_MONO}`;
-        ctx.fillStyle = isSelected ? '#07080c' : col;
+        ctx.fillStyle = isSelected ? '#f9f6f0' : col;
         ctx.fillText(String(stepNum), bxPos, cardY + 10.5);
       }
 
@@ -870,15 +870,15 @@ export class SimFrameAnatomy {
       const p = panels[i];
       const x = padX + i * (cardW + gap);
 
-      roundedRect(ctx, x, topY, cardW, thumbH + 38, 7);
-      ctx.fillStyle = PALETTE.cardDeep;
+      roundedRect(ctx, x, topY, cardW, thumbH + 38, 3);
+      ctx.fillStyle = PALETTE.card;
       ctx.fill();
       ctx.strokeStyle = i === 0 && this.rangeMode === 'mismatched' ? PALETTE.crimson : PALETTE.border;
       ctx.lineWidth = 1;
       ctx.stroke();
 
       ctx.save();
-      roundedRect(ctx, x + 4, topY + 4, cardW - 8, thumbH - 4, 4);
+      roundedRect(ctx, x + 4, topY + 4, cardW - 8, thumbH - 4, 2);
       ctx.clip();
       ctx.imageSmoothingEnabled = i < 2;
       ctx.drawImage(p.img, x + 4, topY + 4, cardW - 8, thumbH - 4);
@@ -915,14 +915,14 @@ export class SimFrameAnatomy {
       ctx.textBaseline = 'middle';
       ctx.fillText(label, padX, y + 7);
 
-      roundedRect(ctx, trackX, y, trackW, 13, 4);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      roundedRect(ctx, trackX, y, trackW, 13, 2);
+      ctx.fillStyle = '#e7e0d2';
       ctx.fill();
 
       const fillW = Math.max(8, Math.round(trackW * Math.min(1, frac)));
-      roundedRect(ctx, trackX, y, fillW, 13, 4);
+      roundedRect(ctx, trackX, y, fillW, 13, 2);
       ctx.fillStyle = color;
-      ctx.globalAlpha = 0.85;
+      ctx.globalAlpha = 0.88;
       ctx.fill();
       ctx.globalAlpha = 1;
 

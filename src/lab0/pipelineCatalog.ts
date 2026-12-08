@@ -7,25 +7,25 @@ export const MEMORY_DOMAIN_META: Record<
   BITSTREAM: {
     label: 'BITSTREAM',
     short: 'BITSTREAM',
-    color: '#fbbf24',
+    color: '#664478',
     summary: 'Entropy-coded container packets and NAL units (~1–20 MB/s).',
   },
   HW_SURFACE: {
     label: 'HW SURFACE',
     short: 'HW SURF',
-    color: '#22d3ee',
+    color: '#96601a',
     summary: 'OS-managed YUV planar surfaces (IOSurface / DMABuf / DXGI NV12).',
   },
   GPU_VRAM: {
     label: 'GPU VRAM',
     short: 'GPU VRAM',
-    color: '#34d399',
+    color: '#1f5673',
     summary: 'Zero-copy WebGPU textures, compute buffers, and swapchain targets.',
   },
   CPU_HEAP: {
     label: 'CPU HEAP',
     short: 'CPU TRAP',
-    color: '#fb7185',
+    color: '#b6382b',
     summary: 'Synchronized GPU→CPU readback into JS ArrayBuffer / ImageData.',
   },
 };

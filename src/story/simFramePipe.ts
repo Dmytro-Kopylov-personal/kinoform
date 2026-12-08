@@ -1,20 +1,20 @@
 export type FramePipeMode = 'zero-copy' | 'readback' | 'leak';
 
 const PALETTE = {
-  bg: '#07080c',
-  card: '#0f172a',
-  cardDeep: '#090e1a',
-  border: '#1e293b',
-  borderSoft: 'rgba(148, 163, 184, 0.16)',
-  text: '#e2e8f0',
-  muted: '#8b9bb4',
-  cyan: '#38bdf8',
-  emerald: '#34d399',
-  amber: '#fbbf24',
-  crimson: '#fb7185',
+  bg: '#f9f6f0',
+  card: '#f4f0e8',
+  cardDeep: '#efeae0',
+  border: '#d5cfc2',
+  borderSoft: '#ddd7ca',
+  text: '#171614',
+  muted: '#6c675d',
+  cyan: '#1f5673',
+  emerald: '#246850',
+  amber: '#96601a',
+  crimson: '#b6382b',
 } as const;
 
-const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 
 function roundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -879,12 +879,12 @@ export class SimFramePipe {
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-    // Background obsidian fill
+    // Background paper-plate fill
     ctx.fillStyle = PALETTE.bg;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle Swiss engineering dot grid
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.08)';
+    // Subtle engraved millimeter dot grid
+    ctx.fillStyle = 'rgba(23, 22, 20, 0.08)';
     for (let gx = 16; gx < w; gx += 24) {
       for (let gy = 16; gy < h; gy += 24) {
         ctx.fillRect(gx, gy, 1, 1);
@@ -969,15 +969,15 @@ export class SimFramePipe {
       const textW = ctx.measureText(pill.text).width;
       const pillW = textW + 16;
       cursorX -= pillW;
-      roundedRectPath(ctx, cursorX, y, pillW, pillH, 5);
-      ctx.fillStyle = PALETTE.cardDeep;
+      roundedRectPath(ctx, cursorX, y, pillW, pillH, 2);
+      ctx.fillStyle = PALETTE.card;
       ctx.fill();
       ctx.strokeStyle =
         pill.color === PALETTE.crimson
-          ? 'rgba(251, 113, 133, 0.55)'
+          ? 'rgba(182, 56, 43, 0.52)'
           : pill.color === PALETTE.amber
-            ? 'rgba(251, 191, 36, 0.45)'
-            : 'rgba(148, 163, 184, 0.22)';
+            ? 'rgba(150, 96, 26, 0.45)'
+            : PALETTE.border;
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -1001,7 +1001,7 @@ export class SimFramePipe {
       bitstream.x + bitstream.w,
       decoder.x,
       mainY,
-      isBlocked ? 'rgba(251, 113, 133, 0.55)' : 'rgba(56, 189, 248, 0.38)',
+      isBlocked ? 'rgba(182, 56, 43, 0.65)' : 'rgba(31, 86, 115, 0.55)',
       false,
     );
 
@@ -1012,10 +1012,10 @@ export class SimFramePipe {
       gpu.x,
       mainY,
       isReadback
-        ? 'rgba(148, 163, 184, 0.16)'
+        ? 'rgba(108, 103, 93, 0.26)'
         : isBlocked
-          ? 'rgba(148, 163, 184, 0.16)'
-          : 'rgba(52, 211, 153, 0.55)',
+          ? 'rgba(108, 103, 93, 0.26)'
+          : 'rgba(36, 104, 80, 0.68)',
       isReadback,
     );
 
@@ -1026,10 +1026,10 @@ export class SimFramePipe {
       display.x,
       mainY,
       isReadback
-        ? 'rgba(251, 191, 36, 0.4)'
+        ? 'rgba(150, 96, 26, 0.55)'
         : isBlocked
-          ? 'rgba(148, 163, 184, 0.16)'
-          : 'rgba(52, 211, 153, 0.55)',
+          ? 'rgba(108, 103, 93, 0.26)'
+          : 'rgba(36, 104, 80, 0.68)',
       false,
     );
 
@@ -1039,8 +1039,8 @@ export class SimFramePipe {
     ctx.setLineDash([5, 4]);
     ctx.lineDashOffset = isReadback ? -this.dashOffset : 0;
     ctx.strokeStyle = isReadback
-      ? 'rgba(251, 113, 133, 0.85)'
-      : 'rgba(139, 155, 180, 0.28)';
+      ? 'rgba(182, 56, 43, 0.85)'
+      : 'rgba(108, 103, 93, 0.34)';
 
     // Down pipe (HW Decoder/GPU junction -> CPU HEAP)
     ctx.beginPath();
@@ -1051,8 +1051,8 @@ export class SimFramePipe {
     // Up pipe (CPU HEAP -> GPU VRAM bottom)
     ctx.lineDashOffset = isReadback ? this.dashOffset : 0;
     ctx.strokeStyle = isReadback
-      ? 'rgba(251, 191, 36, 0.72)'
-      : 'rgba(139, 155, 180, 0.22)';
+      ? 'rgba(150, 96, 26, 0.78)'
+      : 'rgba(108, 103, 93, 0.26)';
     ctx.beginPath();
     ctx.moveTo(upPipeX, cpu.y);
     ctx.lineTo(upPipeX, gpu.y + gpu.h);
@@ -1065,14 +1065,14 @@ export class SimFramePipe {
       downPipeX,
       cpu.y - 2,
       Math.PI * 0.5,
-      isReadback ? PALETTE.crimson : 'rgba(139, 155, 180, 0.35)',
+      isReadback ? PALETTE.crimson : 'rgba(108, 103, 93, 0.42)',
     );
     this.drawArrowHead(
       ctx,
       upPipeX,
       gpu.y + gpu.h + 2,
       -Math.PI * 0.5,
-      isReadback ? PALETTE.amber : 'rgba(139, 155, 180, 0.3)',
+      isReadback ? PALETTE.amber : 'rgba(108, 103, 93, 0.34)',
     );
 
     // Label on the vertical bus pipe
@@ -1084,7 +1084,7 @@ export class SimFramePipe {
     ctx.fillStyle = isReadback ? PALETTE.crimson : PALETTE.muted;
     ctx.fillText('PCIe / UMA Bus', busMidX, busMidY - 6);
     ctx.font = `500 9px ${FONT_MONO}`;
-    ctx.fillStyle = isReadback ? 'rgba(251, 113, 133, 0.92)' : 'rgba(139, 155, 180, 0.58)';
+    ctx.fillStyle = isReadback ? 'rgba(182, 56, 43, 0.92)' : 'rgba(108, 103, 93, 0.72)';
     ctx.fillText(
       isReadback ? '498 MB/s · STALL' : '0 MB/s (bypassed)',
       busMidX,
@@ -1143,7 +1143,7 @@ export class SimFramePipe {
     accentColor: string,
     borderHighlight?: string,
   ): void {
-    roundedRectPath(ctx, box.x, box.y, box.w, box.h, 7);
+    roundedRectPath(ctx, box.x, box.y, box.w, box.h, 3);
     ctx.fillStyle = PALETTE.card;
     ctx.fill();
     ctx.strokeStyle = borderHighlight ?? PALETTE.border;
@@ -1152,7 +1152,7 @@ export class SimFramePipe {
 
     // Top subtle hairline accent
     ctx.fillStyle = accentColor;
-    ctx.fillRect(box.x + 8, box.y, Math.max(0, box.w - 16), 1.5);
+    ctx.fillRect(box.x, box.y, box.w, 2);
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
@@ -1181,7 +1181,7 @@ export class SimFramePipe {
     const barAreaW = bitstream.w - 20;
     const barAreaH = 38;
 
-    roundedRectPath(ctx, barAreaX, barAreaY, barAreaW, barAreaH, 4);
+    roundedRectPath(ctx, barAreaX, barAreaY, barAreaW, barAreaH, 2);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = PALETTE.borderSoft;
@@ -1198,8 +1198,8 @@ export class SimFramePipe {
       const bx = barAreaX + 5 + i * step;
       const by = barAreaY + barAreaH - 5 - bh;
       ctx.fillStyle = isKeyframe
-        ? 'rgba(56, 189, 248, 0.78)'
-        : 'rgba(56, 189, 248, 0.34)';
+        ? 'rgba(31, 86, 115, 0.82)'
+        : 'rgba(31, 86, 115, 0.34)';
       ctx.fillRect(bx, by, Math.max(2, step - 3), bh);
     }
 
@@ -1209,7 +1209,7 @@ export class SimFramePipe {
     const hookTextY = hookTopY + 18;
 
     ctx.save();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.38)';
+    ctx.strokeStyle = 'rgba(31, 86, 115, 0.45)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(hookX, hookTopY + 2);
@@ -1223,7 +1223,7 @@ export class SimFramePipe {
 
     if (layout.w >= 520) {
       ctx.font = `500 9px ${FONT_MONO}`;
-      ctx.fillStyle = 'rgba(139, 155, 180, 0.88)';
+      ctx.fillStyle = PALETTE.muted;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText('← RTCRtpScriptTransform hooks here', hookX + 5, hookTextY);
@@ -1243,9 +1243,9 @@ export class SimFramePipe {
         ? PALETTE.amber
         : PALETTE.cyan;
     const borderColor = exhausted
-      ? 'rgba(251, 113, 133, 0.72)'
+      ? 'rgba(182, 56, 43, 0.78)'
       : leaked > 0
-        ? 'rgba(251, 191, 36, 0.45)'
+        ? 'rgba(150, 96, 26, 0.52)'
         : PALETTE.border;
 
     this.drawStationCard(
@@ -1318,17 +1318,17 @@ export class SimFramePipe {
 
       // Cell hairline border (brightens briefly when a slot first locks/leaks)
       const freshLock = slot.state === 'leaked' && slot.lockAge < 0.35;
-      roundedRectPath(ctx, sx, sy, slotW, slotH, 3.5);
+      roundedRectPath(ctx, sx, sy, slotW, slotH, 2);
       ctx.strokeStyle =
         slot.state === 'leaked'
           ? freshLock
-            ? '#f8fafc'
+            ? '#171614'
             : i >= 5 || exhausted
-              ? 'rgba(251, 113, 133, 0.75)'
-              : 'rgba(251, 191, 36, 0.65)'
+              ? 'rgba(182, 56, 43, 0.78)'
+              : 'rgba(150, 96, 26, 0.65)'
           : slot.state === 'active'
-            ? 'rgba(56, 189, 248, 0.65)'
-            : 'rgba(148, 163, 184, 0.16)';
+            ? 'rgba(31, 86, 115, 0.68)'
+            : PALETTE.border;
       ctx.lineWidth = freshLock ? 1.5 : 1;
       ctx.stroke();
 
@@ -1338,10 +1338,10 @@ export class SimFramePipe {
       ctx.textBaseline = 'middle';
       ctx.fillStyle =
         slot.state === 'leaked'
-          ? '#07080c'
+          ? '#f9f6f0'
           : slot.state === 'active'
-            ? '#07080c'
-            : 'rgba(139, 155, 180, 0.5)';
+            ? '#f9f6f0'
+            : PALETTE.muted;
       ctx.fillText(
         slot.state === 'leaked' ? '×' : String(i + 1),
         sx + slotW * 0.5,
@@ -1369,13 +1369,13 @@ export class SimFramePipe {
     const innerW = gpu.w - 20;
     const innerH = 38;
 
-    roundedRectPath(ctx, innerX, innerY, innerW, innerH, 4);
+    roundedRectPath(ctx, innerX, innerY, innerW, innerH, 2);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = isZero
-      ? 'rgba(52, 211, 153, 0.28)'
+      ? 'rgba(36, 104, 80, 0.34)'
       : isReadback
-        ? 'rgba(251, 191, 36, 0.28)'
+        ? 'rgba(150, 96, 26, 0.34)'
         : PALETTE.borderSoft;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -1397,7 +1397,7 @@ export class SimFramePipe {
     ctx.fillText(statusText, innerX + innerW * 0.5, innerY + innerH * 0.5 - 5);
 
     ctx.font = `500 8.5px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(139, 155, 180, 0.72)';
+    ctx.fillStyle = PALETTE.muted;
     const subStatus = isZero
       ? 'direct GPU handle · 0 copies'
       : isReadback
@@ -1425,7 +1425,7 @@ export class SimFramePipe {
       'DISPLAY',
       '60–120 Hz',
       accent,
-      this.stallFlash > 0.35 || exhausted ? 'rgba(251, 113, 133, 0.65)' : PALETTE.border,
+      this.stallFlash > 0.35 || exhausted ? 'rgba(182, 56, 43, 0.72)' : PALETTE.border,
     );
 
     const innerX = display.x + 10;
@@ -1433,7 +1433,7 @@ export class SimFramePipe {
     const innerW = display.w - 20;
     const innerH = 38;
 
-    roundedRectPath(ctx, innerX, innerY, innerW, innerH, 4);
+    roundedRectPath(ctx, innerX, innerY, innerW, innerH, 2);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = PALETTE.borderSoft;
@@ -1456,7 +1456,7 @@ export class SimFramePipe {
     }
 
     ctx.font = `500 8.5px ${FONT_MONO}`;
-    ctx.fillStyle = isStalling ? 'rgba(251, 113, 133, 0.85)' : 'rgba(52, 211, 153, 0.8)';
+    ctx.fillStyle = isStalling ? PALETTE.crimson : PALETTE.emerald;
     const sub =
       this.mode === 'zero-copy'
         ? '0 drops · locked'
@@ -1487,10 +1487,10 @@ export class SimFramePipe {
       if (p.stage === 'cpu-queue') queued++;
     }
 
-    roundedRectPath(ctx, cpu.x, cpu.y, cpu.w, cpu.h, 7);
-    ctx.fillStyle = isReadback ? 'rgba(30, 12, 22, 0.92)' : PALETTE.card;
+    roundedRectPath(ctx, cpu.x, cpu.y, cpu.w, cpu.h, 3);
+    ctx.fillStyle = isReadback ? '#f8eae6' : PALETTE.card;
     ctx.fill();
-    ctx.strokeStyle = isReadback ? 'rgba(251, 113, 133, 0.72)' : PALETTE.border;
+    ctx.strokeStyle = isReadback ? 'rgba(182, 56, 43, 0.72)' : PALETTE.border;
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -1503,7 +1503,7 @@ export class SimFramePipe {
 
     ctx.font = `600 9.5px ${FONT_MONO}`;
     ctx.textAlign = 'right';
-    ctx.fillStyle = isReadback ? PALETTE.crimson : 'rgba(139, 155, 180, 0.55)';
+    ctx.fillStyle = isReadback ? PALETTE.crimson : PALETTE.muted;
     ctx.fillText(
       isReadback ? `QUEUE ${queued} · 8.3 MB/f` : 'IDLE (0 copies)',
       cpu.x + cpu.w - 10,
@@ -1516,17 +1516,17 @@ export class SimFramePipe {
     const stripW = cpu.w - 20;
     const stripH = 19;
 
-    roundedRectPath(ctx, stripX, stripY, stripW, stripH, 4);
+    roundedRectPath(ctx, stripX, stripY, stripW, stripH, 2);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = isReadback
-      ? 'rgba(251, 113, 133, 0.35)'
-      : 'rgba(148, 163, 184, 0.12)';
+      ? 'rgba(182, 56, 43, 0.42)'
+      : PALETTE.borderSoft;
     ctx.stroke();
 
     if (!isReadback) {
       ctx.font = `500 8.5px ${FONT_MONO}`;
-      ctx.fillStyle = 'rgba(139, 155, 180, 0.45)';
+      ctx.fillStyle = 'rgba(108, 103, 93, 0.72)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(
@@ -1535,15 +1535,15 @@ export class SimFramePipe {
         stripY + stripH * 0.5 + 0.5,
       );
     } else {
-      // Visual crimson queue cells showing backlogged RGBA pixel buffers
+      // Visual oxide queue cells showing backlogged RGBA pixel buffers
       const blocks = Math.min(6, Math.max(1, queued));
       const bw = Math.min(38, (stripW - 16) / 6 - 4);
       for (let i = 0; i < blocks; i++) {
         const bx = stripX + 6 + i * (bw + 4);
-        roundedRectPath(ctx, bx, stripY + 3, bw, stripH - 6, 2.5);
-        ctx.fillStyle = 'rgba(251, 113, 133, 0.32)';
+        roundedRectPath(ctx, bx, stripY + 3, bw, stripH - 6, 1.5);
+        ctx.fillStyle = 'rgba(182, 56, 43, 0.22)';
         ctx.fill();
-        ctx.strokeStyle = 'rgba(251, 113, 133, 0.8)';
+        ctx.strokeStyle = 'rgba(182, 56, 43, 0.8)';
         ctx.lineWidth = 1;
         ctx.stroke();
       }
@@ -1569,26 +1569,17 @@ export class SimFramePipe {
         }
       }
 
-      // Outer radial glow
+      // Crisp drafting-ink frame marker (no neon bloom)
       ctx.save();
       ctx.globalAlpha = p.alpha;
-      const grad = ctx.createRadialGradient(pos.x, pos.y, 1, pos.x, pos.y, 12);
-      grad.addColorStop(0, p.color);
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y, 12, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Core glowing frame pill
       ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.arc(pos.x, pos.y, 4.4, 0, Math.PI * 2);
+      ctx.arc(pos.x, pos.y, 4.6, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = '#f9f6f0';
       ctx.beginPath();
-      ctx.arc(pos.x, pos.y, 1.7, 0, Math.PI * 2);
+      ctx.arc(pos.x, pos.y, 1.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -1630,10 +1621,10 @@ export class SimFramePipe {
     const pulse = 0.78 + 0.22 * Math.sin(this.elapsed * 7);
 
     ctx.save();
-    roundedRectPath(ctx, bx, by, bannerW, bannerH, 6);
-    ctx.fillStyle = 'rgba(30, 10, 18, 0.96)';
+    roundedRectPath(ctx, bx, by, bannerW, bannerH, 2);
+    ctx.fillStyle = '#f8eae6';
     ctx.fill();
-    ctx.strokeStyle = `rgba(251, 113, 133, ${pulse.toFixed(2)})`;
+    ctx.strokeStyle = `rgba(182, 56, 43, ${pulse.toFixed(2)})`;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 

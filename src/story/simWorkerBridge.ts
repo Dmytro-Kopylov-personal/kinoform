@@ -1,20 +1,20 @@
 export type BridgeMode = 'clone' | 'transfer' | 'sab' | 'offscreen';
 
 const PALETTE = {
-  bg: '#07080c',
-  cardDeep: '#090e1a',
-  border: '#1e293b',
-  text: '#e2e8f0',
-  textBright: '#f8fafc',
-  muted: '#8b9bb4',
-  cyan: '#38bdf8',
-  emerald: '#34d399',
-  amber: '#fbbf24',
-  crimson: '#fb7185',
-  violet: '#a78bfa',
+  bg: '#f9f6f0',
+  cardDeep: '#f4f0e8',
+  border: '#d5cfc2',
+  text: '#3a3731',
+  textBright: '#171614',
+  muted: '#6c675d',
+  cyan: '#1f5673',
+  emerald: '#246850',
+  amber: '#96601a',
+  crimson: '#b6382b',
+  violet: '#664478',
 } as const;
 
-const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const CANVAS_CSS_HEIGHT = 248;
 
 interface BridgeSpec {
@@ -297,7 +297,7 @@ export class SimWorkerBridge {
     );
 
     // Main Thread box
-    roundedRect(ctx, leftX, boxY, boxW, boxH, 8);
+    roundedRect(ctx, leftX, boxY, boxW, boxH, 3);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = this.mode === 'clone' ? PALETTE.crimson : PALETTE.border;
@@ -316,20 +316,20 @@ export class SimWorkerBridge {
     const bufY = boxY + 52;
     const bufW = boxW - 20;
     const bufH = 58;
-    roundedRect(ctx, bufX, bufY, bufW, bufH, 6);
+    roundedRect(ctx, bufX, bufY, bufW, bufH, 2);
     if (this.mode === 'clone') {
-      ctx.fillStyle = 'rgba(251, 113, 133, 0.14)';
+      ctx.fillStyle = 'rgba(182, 56, 43, 0.10)';
       ctx.strokeStyle = PALETTE.crimson;
     } else if (this.mode === 'transfer') {
       const detached = this.phase > 0.35;
-      ctx.fillStyle = detached ? 'rgba(15, 23, 42, 0.5)' : 'rgba(52, 211, 153, 0.14)';
-      ctx.strokeStyle = detached ? 'rgba(148, 163, 184, 0.35)' : PALETTE.emerald;
+      ctx.fillStyle = detached ? '#ebe5d9' : 'rgba(36, 104, 80, 0.11)';
+      ctx.strokeStyle = detached ? '#b6ae9e' : PALETTE.emerald;
     } else if (this.mode === 'sab') {
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.1)';
+      ctx.fillStyle = 'rgba(150, 96, 26, 0.10)';
       ctx.strokeStyle = PALETTE.amber;
     } else {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.6)';
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
+      ctx.fillStyle = '#efeae0';
+      ctx.strokeStyle = 'rgba(31, 86, 115, 0.45)';
     }
     ctx.fill();
     ctx.stroke();
@@ -366,7 +366,7 @@ export class SimWorkerBridge {
     }
 
     // Worker Thread box
-    roundedRect(ctx, rightX, boxY, boxW, boxH, 8);
+    roundedRect(ctx, rightX, boxY, boxW, boxH, 3);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = spec.accent;
@@ -381,8 +381,8 @@ export class SimWorkerBridge {
     ctx.fillText(compact ? 'Own GPUDevice' : 'Own event loop · Own GPUDevice', rightX + 10, boxY + 29);
 
     const wBufX = rightX + 10;
-    roundedRect(ctx, wBufX, bufY, bufW, bufH, 6);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    roundedRect(ctx, wBufX, bufY, bufW, bufH, 2);
+    ctx.fillStyle = '#efeae0';
     ctx.fill();
     ctx.strokeStyle = spec.accent;
     ctx.stroke();
@@ -421,8 +421,8 @@ export class SimWorkerBridge {
       // Shared memory block sitting across the boundary
       const sW = Math.min(130, chanRight - chanLeft - 8);
       const sX = (chanLeft + chanRight - sW) * 0.5;
-      roundedRect(ctx, sX, midY - 22, sW, 44, 6);
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
+      roundedRect(ctx, sX, midY - 22, sW, 44, 2);
+      ctx.fillStyle = 'rgba(150, 96, 26, 0.11)';
       ctx.fill();
       ctx.stroke();
       ctx.font = `600 10px ${FONT_MONO}`;
@@ -501,7 +501,7 @@ export class SimWorkerBridge {
     for (let i = 0; i < stats.length; i++) {
       const [k, v, col] = stats[i];
       const sx = padX + i * (statW + statGap);
-      roundedRect(ctx, sx, statY, statW, 48, 6);
+      roundedRect(ctx, sx, statY, statW, 48, 2);
       ctx.fillStyle = PALETTE.cardDeep;
       ctx.fill();
       ctx.strokeStyle = PALETTE.border;

@@ -21,20 +21,20 @@ const VIT_SPECS: readonly VitSpec[] = [
 ];
 
 const PALETTE = {
-  bg: '#07080c',
-  cardDeep: '#090e1a',
-  border: '#1e293b',
-  text: '#e2e8f0',
-  textBright: '#f8fafc',
-  muted: '#8b9bb4',
-  cyan: '#38bdf8',
-  emerald: '#34d399',
-  amber: '#fbbf24',
-  crimson: '#fb7185',
-  violet: '#a78bfa',
+  bg: '#f9f6f0',
+  cardDeep: '#f4f0e8',
+  border: '#d5cfc2',
+  text: '#3a3731',
+  textBright: '#171614',
+  muted: '#6c675d',
+  cyan: '#1f5673',
+  emerald: '#246850',
+  amber: '#96601a',
+  crimson: '#b6382b',
+  violet: '#664478',
 } as const;
 
-const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT_MONO = "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const DESKTOP_CSS_HEIGHT = 276;
 const COMPACT_CSS_HEIGHT = 472;
 const COMPACT_BREAKPOINT = 640;
@@ -269,8 +269,8 @@ export class SimVitPatch {
     );
 
     // Subtle silhouette subject behind grid so it looks like a real video frame being tokenized
-    roundedRect(ctx, gx, gy, gridSize, gridSize, 6);
-    ctx.fillStyle = PALETTE.cardDeep;
+    roundedRect(ctx, gx, gy, gridSize, gridSize, 2);
+    ctx.fillStyle = '#efeae0';
     ctx.fill();
     ctx.save();
     ctx.clip();
@@ -279,15 +279,15 @@ export class SimVitPatch {
     const subX = gx + gridSize * 0.52;
     const subY = gy + gridSize * 0.48;
     const grad = ctx.createRadialGradient(subX, subY, 4, subX, subY, gridSize * 0.42);
-    grad.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
-    grad.addColorStop(0.55, 'rgba(167, 139, 250, 0.14)');
-    grad.addColorStop(1, 'rgba(7, 8, 12, 0)');
+    grad.addColorStop(0, 'rgba(31, 86, 115, 0.22)');
+    grad.addColorStop(0.55, 'rgba(102, 68, 120, 0.11)');
+    grad.addColorStop(1, 'rgba(239, 234, 224, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(gx, gy, gridSize, gridSize);
 
     // Draw patch grid lines
     const cell = gridSize / spec.grid;
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.strokeStyle = 'rgba(23, 22, 20, 0.14)';
     ctx.lineWidth = 0.75;
     for (let i = 1; i < spec.grid; i++) {
       const p = gx + i * cell;
@@ -313,10 +313,10 @@ export class SimVitPatch {
     const stride = spec.grid <= 18 ? 2 : 3;
     const rayColor =
       spec.tone === 'ok'
-        ? 'rgba(56, 189, 248, 0.24)'
+        ? 'rgba(31, 86, 115, 0.26)'
         : spec.tone === 'amber'
-          ? 'rgba(251, 191, 36, 0.22)'
-          : 'rgba(251, 113, 133, 0.20)';
+          ? 'rgba(150, 96, 26, 0.24)'
+          : 'rgba(182, 56, 43, 0.22)';
 
     ctx.strokeStyle = rayColor;
     ctx.lineWidth = 0.85;
@@ -332,8 +332,8 @@ export class SimVitPatch {
       }
     }
 
-    // Highlight query patch cell brightly
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
+    // Highlight query patch cell sharply
+    ctx.fillStyle = 'rgba(31, 86, 115, 0.38)';
     ctx.fillRect(gx + qCol * cell + 0.5, gy + qRow * cell + 0.5, cell - 1, cell - 1);
     ctx.strokeStyle = PALETTE.textBright;
     ctx.lineWidth = 1.4;
@@ -341,7 +341,7 @@ export class SimVitPatch {
     ctx.restore();
 
     // Outer frame border
-    roundedRect(ctx, gx, gy, gridSize, gridSize, 6);
+    roundedRect(ctx, gx, gy, gridSize, gridSize, 2);
     ctx.strokeStyle = PALETTE.border;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -377,7 +377,7 @@ export class SimVitPatch {
     );
 
     // Card A: Planar NCHW [1, 3, H, W] (FP32 input) + Weight precision
-    roundedRect(ctx, rx, memY, rw, memH, 7);
+    roundedRect(ctx, rx, memY, rw, memH, 3);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = PALETTE.border;
@@ -388,7 +388,7 @@ export class SimVitPatch {
     const tightCard = rw < 380;
 
     ctx.save();
-    roundedRect(ctx, rx + 1, memY + 1, rw - 2, memH - 2, 6);
+    roundedRect(ctx, rx + 1, memY + 1, rw - 2, memH - 2, 2);
     ctx.clip();
 
     ctx.font = `600 ${tightCard ? 9.5 : 10.5}px ${FONT_MONO}`;
@@ -409,14 +409,14 @@ export class SimVitPatch {
     const planeGap = 4;
     const planeW = (stripW - planeGap * 2) / 3;
     const planes: ReadonlyArray<[string, string, string]> = [
-      ['R plane', 'rgba(251, 113, 133, 0.24)', PALETTE.crimson],
-      ['G plane', 'rgba(52, 211, 153, 0.22)', PALETTE.emerald],
-      ['B plane', 'rgba(56, 189, 248, 0.24)', PALETTE.cyan],
+      ['R plane', 'rgba(182, 56, 43, 0.12)', PALETTE.crimson],
+      ['G plane', 'rgba(36, 104, 80, 0.12)', PALETTE.emerald],
+      ['B plane', 'rgba(31, 86, 115, 0.12)', PALETTE.cyan],
     ];
     for (let i = 0; i < 3; i++) {
       const [lbl, fill, stroke] = planes[i];
       const px = stripX + i * (planeW + planeGap);
-      roundedRect(ctx, px, stripY, planeW, 24, 4);
+      roundedRect(ctx, px, stripY, planeW, 24, 2);
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.strokeStyle = stroke;
@@ -446,7 +446,7 @@ export class SimVitPatch {
     // Card B: O(N) Linear MLP vs O(N^2) Self-Attention scaling bars
     const scY = memY + memH + 12;
     const scH = 102;
-    roundedRect(ctx, rx, scY, rw, scH, 7);
+    roundedRect(ctx, rx, scY, rw, scH, 3);
     ctx.fillStyle = PALETTE.cardDeep;
     ctx.fill();
     ctx.strokeStyle = PALETTE.border;
@@ -478,18 +478,18 @@ export class SimVitPatch {
 
       const barY = y + 16;
       const barW = rw - 20;
-      roundedRect(ctx, rx + 10, barY, barW, 11, 4);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      roundedRect(ctx, rx + 10, barY, barW, 11, 2);
+      ctx.fillStyle = '#e5dfd2';
       ctx.fill();
 
       const fillW = Math.max(8, Math.round(barW * Math.min(1, barVal / maxVal)));
-      roundedRect(ctx, rx + 10, barY, fillW, 11, 4);
+      roundedRect(ctx, rx + 10, barY, fillW, 11, 2);
       ctx.fillStyle = color;
       ctx.fill();
     };
 
     ctx.save();
-    roundedRect(ctx, rx + 1, scY + 1, rw - 2, scH - 2, 6);
+    roundedRect(ctx, rx + 1, scY + 1, rw - 2, scH - 2, 2);
     ctx.clip();
     drawScaleRow(
       scY + 12,

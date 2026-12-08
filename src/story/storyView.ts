@@ -1594,37 +1594,37 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <figure class="story-diagram-card">
             <svg class="story-svg-diagram" viewBox="0 0 840 168" role="img" aria-label="MP4 box layout comparing trailing moov, faststart moov at byte 0, and fragmented fMP4 streaming chunks">
-              <text x="18" y="20" class="dg-eyebrow" fill="#38bdf8">INSIDE THE SHIPPING CRATE · MP4 BOX LAYOUT (ISO BMFF)</text>
+              <text x="18" y="20" class="dg-eyebrow" fill="#1f5673">INSIDE THE SHIPPING CRATE · MP4 BOX LAYOUT (ISO BMFF)</text>
 
               <!-- Row 1: Default trailing moov -->
-              <text x="18" y="45" class="dg-micro" fill="#fb7185">DEFAULT ENCODER (TRAILING moov)</text>
-              <rect x="18" y="52" width="54" height="26" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="45" y="69" text-anchor="middle" class="dg-micro" fill="#38bdf8">ftyp</text>
-              <rect x="76" y="52" width="470" height="26" rx="4" class="dg-box" stroke="#1e293b" />
+              <text x="18" y="45" class="dg-micro" fill="#b6382b">DEFAULT ENCODER (TRAILING moov)</text>
+              <rect x="18" y="52" width="54" height="26" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="45" y="69" text-anchor="middle" class="dg-micro" fill="#1f5673">ftyp</text>
+              <rect x="76" y="52" width="470" height="26" rx="2" class="dg-box" stroke="#cfc8ba" />
               <text x="311" y="69" text-anchor="middle" class="dg-sub">mdat · raw compressed NAL packets (AVCC length-prefixed, 99.8% of file)</text>
-              <rect x="550" y="52" width="136" height="26" rx="4" fill="rgba(251,113,133,0.14)" stroke="#fb7185" />
-              <text x="618" y="69" text-anchor="middle" class="dg-micro" fill="#fb7185">moov (stbl + avcC)</text>
-              <text x="696" y="69" class="dg-sub" fill="#fb7185">extra Range fetch!</text>
+              <rect x="550" y="52" width="136" height="26" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" />
+              <text x="618" y="69" text-anchor="middle" class="dg-micro" fill="#b6382b">moov (stbl + avcC)</text>
+              <text x="696" y="69" class="dg-sub" fill="#b6382b">extra Range fetch!</text>
 
               <!-- Row 2: Faststart -->
-              <text x="18" y="102" class="dg-micro" fill="#34d399">FAST-START (-movflags +faststart) &amp; FRAGMENTED STREAMING (fMP4)</text>
-              <rect x="18" y="110" width="46" height="26" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="41" y="127" text-anchor="middle" class="dg-micro" fill="#38bdf8">ftyp</text>
-              <rect x="68" y="110" width="118" height="26" rx="4" fill="rgba(52,211,153,0.14)" stroke="#34d399" />
-              <text x="127" y="127" text-anchor="middle" class="dg-micro" fill="#34d399">moov (byte 0)</text>
-              <rect x="190" y="110" width="212" height="26" rx="4" class="dg-box" stroke="#1e293b" />
+              <text x="18" y="102" class="dg-micro" fill="#246850">FAST-START (-movflags +faststart) &amp; FRAGMENTED STREAMING (fMP4)</text>
+              <rect x="18" y="110" width="46" height="26" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="41" y="127" text-anchor="middle" class="dg-micro" fill="#1f5673">ftyp</text>
+              <rect x="68" y="110" width="118" height="26" rx="2" fill="rgba(36,104,80,0.10)" stroke="#246850" />
+              <text x="127" y="127" text-anchor="middle" class="dg-micro" fill="#246850">moov (byte 0)</text>
+              <rect x="190" y="110" width="212" height="26" rx="2" class="dg-box" stroke="#cfc8ba" />
               <text x="296" y="127" text-anchor="middle" class="dg-sub">mdat (stco offsets shifted)</text>
 
-              <line x1="416" y1="108" x2="416" y2="140" stroke="rgba(148,163,184,0.22)" stroke-width="1" />
+              <line x1="416" y1="108" x2="416" y2="140" stroke="#d5cfc2" stroke-width="1" />
 
               <!-- Fragmented fMP4 -->
-              <rect x="430" y="110" width="84" height="26" rx="4" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" />
-              <text x="472" y="127" text-anchor="middle" class="dg-micro" fill="#38bdf8">init moov</text>
-              <rect x="518" y="110" width="94" height="26" rx="4" class="dg-box" stroke="#fbbf24" />
-              <text x="565" y="127" text-anchor="middle" class="dg-micro" fill="#fbbf24">moof + mdat</text>
-              <rect x="616" y="110" width="94" height="26" rx="4" class="dg-box" stroke="#fbbf24" />
-              <text x="663" y="127" text-anchor="middle" class="dg-micro" fill="#fbbf24">moof + mdat</text>
-              <text x="720" y="127" class="dg-sub" fill="#fbbf24">MSE / HLS / live</text>
+              <rect x="430" y="110" width="84" height="26" rx="2" fill="rgba(31,86,115,0.10)" stroke="#1f5673" />
+              <text x="472" y="127" text-anchor="middle" class="dg-micro" fill="#1f5673">init moov</text>
+              <rect x="518" y="110" width="94" height="26" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="565" y="127" text-anchor="middle" class="dg-micro" fill="#96601a">moof + mdat</text>
+              <rect x="616" y="110" width="94" height="26" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="663" y="127" text-anchor="middle" class="dg-micro" fill="#96601a">moof + mdat</text>
+              <text x="720" y="127" class="dg-sub" fill="#96601a">MSE / HLS / live</text>
 
               <text x="18" y="156" class="dg-sub">WebCodecs demuxer reads avcC (SPS/PPS) → VideoDecoderConfig.description, then feeds IDR/P/B NAL packets from mdat.</text>
             </svg>
@@ -1893,88 +1893,88 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             <svg class="story-svg-diagram" viewBox="0 0 840 348" role="img" aria-label="GPU 8x8 parallel workgroup tiling above asynchronous CPU to GPU command pipelining versus a readback stall bubble">
               <defs>
                 <marker id="kf-arr-g-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#1f5673" />
                 </marker>
                 <marker id="kf-arr-g-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#b6382b" />
                 </marker>
               </defs>
 
-              <!-- BAND 1: Parallel 8x8 GPU Workgroup Tiling (full width, zero cramping) -->
-              <text x="18" y="20" class="dg-eyebrow" fill="#38bdf8">1. PARALLEL GPU TILING · @workgroup_size(8, 8)</text>
+              <!-- BAND 1: Parallel 8x8 GPU Workgroup Tiling -->
+              <text x="18" y="20" class="dg-eyebrow" fill="#1f5673">1. PARALLEL GPU TILING · @workgroup_size(8, 8)</text>
 
-              <rect x="18" y="32" width="236" height="90" rx="6" class="dg-box" stroke="#1e293b" />
-              <g stroke="rgba(56,189,248,0.3)" stroke-width="0.9" fill="rgba(56,189,248,0.06)">
-                <rect x="28" y="42" width="32" height="20" rx="2" /><rect x="64" y="42" width="32" height="20" rx="2" />
-                <rect x="100" y="42" width="32" height="20" rx="2" /><rect x="136" y="42" width="32" height="20" rx="2" />
-                <rect x="172" y="42" width="32" height="20" rx="2" /><rect x="208" y="42" width="36" height="20" rx="2" />
-                <rect x="28" y="66" width="32" height="20" rx="2" /><rect x="64" y="66" width="32" height="20" rx="2" />
-                <rect x="100" y="66" width="32" height="20" rx="2" fill="rgba(52,211,153,0.24)" stroke="#34d399" stroke-width="1.4" />
-                <rect x="136" y="66" width="32" height="20" rx="2" /><rect x="172" y="66" width="32" height="20" rx="2" />
-                <rect x="208" y="66" width="36" height="20" rx="2" />
-                <rect x="28" y="90" width="32" height="20" rx="2" /><rect x="64" y="90" width="32" height="20" rx="2" />
-                <rect x="100" y="90" width="32" height="20" rx="2" /><rect x="136" y="90" width="32" height="20" rx="2" />
-                <rect x="172" y="90" width="32" height="20" rx="2" /><rect x="208" y="90" width="36" height="20" rx="2" />
+              <rect x="18" y="32" width="236" height="90" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <g stroke="rgba(31,86,115,0.34)" stroke-width="0.9" fill="rgba(31,86,115,0.06)">
+                <rect x="28" y="42" width="32" height="20" rx="1" /><rect x="64" y="42" width="32" height="20" rx="1" />
+                <rect x="100" y="42" width="32" height="20" rx="1" /><rect x="136" y="42" width="32" height="20" rx="1" />
+                <rect x="172" y="42" width="32" height="20" rx="1" /><rect x="208" y="42" width="36" height="20" rx="1" />
+                <rect x="28" y="66" width="32" height="20" rx="1" /><rect x="64" y="66" width="32" height="20" rx="1" />
+                <rect x="100" y="66" width="32" height="20" rx="1" fill="rgba(36,104,80,0.18)" stroke="#246850" stroke-width="1.4" />
+                <rect x="136" y="66" width="32" height="20" rx="1" /><rect x="172" y="66" width="32" height="20" rx="1" />
+                <rect x="208" y="66" width="36" height="20" rx="1" />
+                <rect x="28" y="90" width="32" height="20" rx="1" /><rect x="64" y="90" width="32" height="20" rx="1" />
+                <rect x="100" y="90" width="32" height="20" rx="1" /><rect x="136" y="90" width="32" height="20" rx="1" />
+                <rect x="172" y="90" width="32" height="20" rx="1" /><rect x="208" y="90" width="36" height="20" rx="1" />
               </g>
-              <text x="116" y="79" text-anchor="middle" class="dg-micro" fill="#34d399">8×8</text>
+              <text x="116" y="79" text-anchor="middle" class="dg-micro" fill="#246850">8×8</text>
 
               <!-- Right-side clean explanation callout for Band 1 -->
-              <rect x="274" y="32" width="548" height="90" rx="6" class="dg-box" stroke="#1e293b" />
-              <text x="292" y="54" class="dg-title" fill="#f8fafc">One WGSL function runs for every pixel simultaneously</text>
+              <rect x="274" y="32" width="548" height="90" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <text x="292" y="54" class="dg-title" fill="#171614">One WGSL function runs for every pixel simultaneously</text>
               <text x="292" y="74" class="dg-sub">• Each highlighted 8×8 tile launches 64 GPU threads in lockstep (no serial JS loop).</text>
               <text x="292" y="92" class="dg-sub">• For a 1920×1080 frame: 240 × 135 = 32,400 tiles execute across GPU cores in parallel.</text>
-              <text x="292" y="111" class="dg-badge" fill="#34d399">2.07M pixels processed in &lt;0.25 ms (vs. ~30 ms serial CPU loop)</text>
+              <text x="292" y="111" class="dg-badge" fill="#246850">2.07M pixels processed in &lt;0.25 ms (vs. ~30 ms serial CPU loop)</text>
 
               <!-- Horizontal Band Divider -->
-              <line x1="18" y1="138" x2="822" y2="138" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+              <line x1="18" y1="138" x2="822" y2="138" stroke="#d5cfc2" stroke-width="1" />
 
               <!-- BAND 2A: Async CPU/GPU Command Pipelining -->
-              <text x="18" y="158" class="dg-eyebrow" fill="#34d399">2A. ASYNC PIPELINING (ZERO READBACK) — CPU &amp; GPU OVERLAP SMOOTHLY</text>
+              <text x="18" y="158" class="dg-eyebrow" fill="#246850">2A. ASYNC PIPELINING (ZERO READBACK) — CPU &amp; GPU OVERLAP SMOOTHLY</text>
               <text x="18" y="185" class="dg-sub">CPU</text>
-              <rect x="64" y="170" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="120" y="185" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F1</text>
-              <rect x="200" y="170" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="256" y="185" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F2</text>
-              <rect x="336" y="170" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="392" y="185" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F3</text>
-              <text x="472" y="185" class="dg-badge" fill="#34d399">device.queue.submit() returns in &lt;0.1 ms</text>
+              <rect x="64" y="170" width="112" height="22" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="120" y="185" text-anchor="middle" class="dg-micro" fill="#1f5673">Encode F1</text>
+              <rect x="200" y="170" width="112" height="22" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="256" y="185" text-anchor="middle" class="dg-micro" fill="#1f5673">Encode F2</text>
+              <rect x="336" y="170" width="112" height="22" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="392" y="185" text-anchor="middle" class="dg-micro" fill="#1f5673">Encode F3</text>
+              <text x="472" y="185" class="dg-badge" fill="#246850">device.queue.submit() returns in &lt;0.1 ms</text>
 
               <text x="18" y="218" class="dg-sub">GPU</text>
-              <rect x="132" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="198" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F1</text>
-              <rect x="272" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="338" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F2</text>
-              <rect x="412" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="478" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F3</text>
-              <rect x="552" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="618" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F4</text>
+              <rect x="132" y="203" width="132" height="22" rx="2" class="dg-box-accent" />
+              <text x="198" y="218" text-anchor="middle" class="dg-micro" fill="#171614">Execute F1</text>
+              <rect x="272" y="203" width="132" height="22" rx="2" class="dg-box-accent" />
+              <text x="338" y="218" text-anchor="middle" class="dg-micro" fill="#171614">Execute F2</text>
+              <rect x="412" y="203" width="132" height="22" rx="2" class="dg-box-accent" />
+              <text x="478" y="218" text-anchor="middle" class="dg-micro" fill="#171614">Execute F3</text>
+              <rect x="552" y="203" width="132" height="22" rx="2" class="dg-box-accent" />
+              <text x="618" y="218" text-anchor="middle" class="dg-micro" fill="#171614">Execute F4</text>
 
-              <path d="M120 192 L148 203" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
-              <path d="M256 192 L284 203" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
-              <path d="M392 192 L420 203" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
+              <path d="M120 192 L148 203" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-g-cyan)" />
+              <path d="M256 192 L284 203" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-g-cyan)" />
+              <path d="M392 192 L420 203" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-g-cyan)" />
 
               <!-- BAND 2B: Synchronous Readback Stall Bubble -->
-              <text x="18" y="252" class="dg-eyebrow" fill="#fb7185">2B. SYNCHRONOUS READBACK (mapAsync / getImageData) — PIPELINE STALL BUBBLE</text>
+              <text x="18" y="252" class="dg-eyebrow" fill="#b6382b">2B. SYNCHRONOUS READBACK (mapAsync / getImageData) — PIPELINE STALL BUBBLE</text>
               <text x="18" y="279" class="dg-sub">CPU</text>
-              <rect x="64" y="264" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="120" y="279" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F1</text>
-              <rect x="184" y="264" width="248" height="22" rx="4" fill="rgba(251,113,133,0.14)" stroke="#fb7185" stroke-dasharray="4 3" />
-              <text x="308" y="279" text-anchor="middle" class="dg-micro" fill="#fb7185">CPU STALLED WAITING FOR GPU…</text>
-              <rect x="440" y="264" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="496" y="279" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F2</text>
+              <rect x="64" y="264" width="112" height="22" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="120" y="279" text-anchor="middle" class="dg-micro" fill="#1f5673">Encode F1</text>
+              <rect x="184" y="264" width="248" height="22" rx="2" fill="rgba(182,56,43,0.10)" stroke="#b6382b" stroke-dasharray="4 3" />
+              <text x="308" y="279" text-anchor="middle" class="dg-micro" fill="#b6382b">CPU STALLED WAITING FOR GPU…</text>
+              <rect x="440" y="264" width="112" height="22" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="496" y="279" text-anchor="middle" class="dg-micro" fill="#1f5673">Encode F2</text>
 
               <text x="18" y="331" class="dg-sub">GPU</text>
-              <rect x="132" y="316" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="198" y="331" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F1</text>
-              <rect x="272" y="316" width="222" height="22" rx="4" fill="rgba(251,113,133,0.10)" stroke="#fb7185" stroke-dasharray="4 3" />
-              <text x="383" y="331" text-anchor="middle" class="dg-micro" fill="#fb7185">GPU IDLE (BUBBLE)</text>
-              <rect x="502" y="316" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="568" y="331" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F2</text>
+              <rect x="132" y="316" width="132" height="22" rx="2" class="dg-box-accent" />
+              <text x="198" y="331" text-anchor="middle" class="dg-micro" fill="#171614">Execute F1</text>
+              <rect x="272" y="316" width="222" height="22" rx="2" fill="rgba(182,56,43,0.07)" stroke="#b6382b" stroke-dasharray="4 3" />
+              <text x="383" y="331" text-anchor="middle" class="dg-micro" fill="#b6382b">GPU IDLE (BUBBLE)</text>
+              <rect x="502" y="316" width="132" height="22" rx="2" class="dg-box-accent" />
+              <text x="568" y="331" text-anchor="middle" class="dg-micro" fill="#171614">Execute F2</text>
 
-              <!-- Clean orthogonal-curved arrow + halo pill so arrow never cuts across text -->
-              <path d="M264 316 C286 300, 412 302, 436 287" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-g-red)" />
-              <rect x="292" y="292" width="124" height="16" rx="4" fill="#07080c" stroke="rgba(251,113,133,0.4)" />
-              <text x="354" y="303" text-anchor="middle" class="dg-micro" fill="#fb7185">mapAsync() resolves</text>
+              <!-- Clean orthogonal-curved arrow + paper halo pill so arrow never cuts across text -->
+              <path d="M264 316 C286 300, 412 302, 436 287" class="dg-wire" stroke="#b6382b" marker-end="url(#kf-arr-g-red)" />
+              <rect x="292" y="292" width="124" height="16" rx="2" fill="#f9f6f0" stroke="rgba(182,56,43,0.45)" />
+              <text x="354" y="303" text-anchor="middle" class="dg-micro" fill="#b6382b">mapAsync() resolves</text>
             </svg>
             <figcaption>
               Top: a WGSL compute shader dispatches thousands of 8×8 thread tiles simultaneously across pixels. Bottom: WebGPU sustains 120 fps by overlapping CPU encoding with GPU execution; reading pixels back drains both queues.
@@ -1993,90 +1993,90 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             <svg class="story-svg-diagram" viewBox="0 0 840 258" role="img" aria-label="Tracing one RGBA pixel into a normalized planar NCHW tensor, and the 4-stage browser ML cold-start to steady-state lifecycle">
               <defs>
                 <marker id="kf-arr-ml-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#1f5673" />
                 </marker>
                 <marker id="kf-arr-ml-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#96601a" />
                 </marker>
                 <marker id="kf-arr-ml-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#246850" />
                 </marker>
               </defs>
 
               <!-- BAND 1: Tracing 1 Concrete Pixel -> NCHW Tensor -->
-              <text x="18" y="20" class="dg-eyebrow" fill="#38bdf8">1. ONE PIXEL TRACED END-TO-END · INTERLEAVED RGBA → PLANAR NCHW (BATCH × CH × H × W)</text>
+              <text x="18" y="20" class="dg-eyebrow" fill="#1f5673">1. ONE PIXEL TRACED END-TO-END · INTERLEAVED RGBA → PLANAR NCHW (BATCH × CH × H × W)</text>
 
               <!-- Box 1: Raw Pixel -->
-              <rect x="18" y="32" width="150" height="72" rx="6" class="dg-box" stroke="#38bdf8" />
-              <rect x="28" y="42" width="14" height="14" rx="3" fill="#38bdf8" />
-              <text x="48" y="53" class="dg-title" fill="#f8fafc">Raw Pixel</text>
-              <text x="28" y="72" class="dg-micro" fill="#38bdf8">[56, 189, 248, 255]</text>
+              <rect x="18" y="32" width="150" height="72" rx="2" class="dg-box" stroke="#1f5673" />
+              <rect x="28" y="42" width="14" height="14" rx="2" fill="#38bdf8" stroke="#1f5673" stroke-width="0.7" />
+              <text x="48" y="53" class="dg-title" fill="#171614">Raw Pixel</text>
+              <text x="28" y="72" class="dg-micro" fill="#1f5673">[56, 189, 248, 255]</text>
               <text x="28" y="89" class="dg-sub">RGBA uint8 (0..255)</text>
 
-              <path d="M168 68 L188 68" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-ml-c)" />
+              <path d="M168 68 L188 68" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-ml-c)" />
 
               <!-- Box 2: Drop Alpha & Scale -->
-              <rect x="192" y="32" width="150" height="72" rx="6" class="dg-box" stroke="#1e293b" />
-              <text x="202" y="52" class="dg-title" fill="#e2e8f0">Drop A &amp; ÷ 255</text>
-              <text x="202" y="72" class="dg-micro" fill="#e2e8f0">[0.22, 0.74, 0.97]</text>
+              <rect x="192" y="32" width="150" height="72" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <text x="202" y="52" class="dg-title" fill="#171614">Drop A &amp; ÷ 255</text>
+              <text x="202" y="72" class="dg-micro" fill="#3a3731">[0.22, 0.74, 0.97]</text>
               <text x="202" y="89" class="dg-sub">f32 in [0.0, 1.0]</text>
 
-              <path d="M342 68 L362 68" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-ml-c)" />
+              <path d="M342 68 L362 68" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-ml-c)" />
 
               <!-- Box 3: ImageNet Normalize -->
-              <rect x="366" y="32" width="174" height="72" rx="6" class="dg-box" stroke="#fbbf24" />
-              <text x="376" y="52" class="dg-title" fill="#fbbf24">(c − μ) / σ Norm</text>
-              <text x="376" y="72" class="dg-micro" fill="#fbbf24">[−1.16, +1.27, +2.52]</text>
+              <rect x="366" y="32" width="174" height="72" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="376" y="52" class="dg-title" fill="#96601a">(c − μ) / σ Norm</text>
+              <text x="376" y="72" class="dg-micro" fill="#96601a">[−1.16, +1.27, +2.52]</text>
               <text x="376" y="89" class="dg-sub">ImageNet mean / std</text>
 
-              <path d="M540 68 L560 68" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ml-g)" />
+              <path d="M540 68 L560 68" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ml-g)" />
 
               <!-- Box 4: Planar NCHW -->
-              <rect x="564" y="32" width="258" height="72" rx="6" class="dg-box-accent" />
-              <text x="576" y="50" class="dg-title" fill="#f8fafc">Planar NCHW [1, 3, H, W]</text>
-              <rect x="576" y="60" width="74" height="18" rx="3" fill="rgba(251,113,133,0.22)" stroke="#fb7185" />
-              <text x="613" y="72" text-anchor="middle" class="dg-micro" fill="#fb7185">R plane</text>
-              <rect x="656" y="60" width="74" height="18" rx="3" fill="rgba(52,211,153,0.2)" stroke="#34d399" />
-              <text x="693" y="72" text-anchor="middle" class="dg-micro" fill="#34d399">G plane</text>
-              <rect x="736" y="60" width="74" height="18" rx="3" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" />
-              <text x="773" y="72" text-anchor="middle" class="dg-micro" fill="#38bdf8">B plane</text>
+              <rect x="564" y="32" width="258" height="72" rx="2" class="dg-box-accent" />
+              <text x="576" y="50" class="dg-title" fill="#171614">Planar NCHW [1, 3, H, W]</text>
+              <rect x="576" y="60" width="74" height="18" rx="2" fill="rgba(182,56,43,0.12)" stroke="#b6382b" />
+              <text x="613" y="72" text-anchor="middle" class="dg-micro" fill="#b6382b">R plane</text>
+              <rect x="656" y="60" width="74" height="18" rx="2" fill="rgba(36,104,80,0.12)" stroke="#246850" />
+              <text x="693" y="72" text-anchor="middle" class="dg-micro" fill="#246850">G plane</text>
+              <rect x="736" y="60" width="74" height="18" rx="2" fill="rgba(31,86,115,0.12)" stroke="#1f5673" />
+              <text x="773" y="72" text-anchor="middle" class="dg-micro" fill="#1f5673">B plane</text>
               <text x="576" y="95" class="dg-sub">Contiguous per-channel f32 input buffer</text>
 
               <!-- Divider -->
-              <line x1="18" y1="122" x2="822" y2="122" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+              <line x1="18" y1="122" x2="822" y2="122" stroke="#d5cfc2" stroke-width="1" />
 
               <!-- BAND 2: Cold Start vs Steady State Lifecycle -->
-              <text x="18" y="142" class="dg-eyebrow" fill="#fbbf24">2. LIFECYCLE — WHY FRAME 1 TAKES ~2,000 MS AND FRAME 2 TAKES ~18 MS</text>
+              <text x="18" y="142" class="dg-eyebrow" fill="#96601a">2. LIFECYCLE — WHY FRAME 1 TAKES ~2,000 MS AND FRAME 2 TAKES ~18 MS</text>
 
-              <rect x="18" y="156" width="178" height="82" rx="6" class="dg-box" stroke="#38bdf8" />
-              <text x="30" y="176" class="dg-title" fill="#38bdf8">1. Fetch .onnx</text>
+              <rect x="18" y="156" width="178" height="82" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="30" y="176" class="dg-title" fill="#1f5673">1. Fetch .onnx</text>
               <text x="30" y="194" class="dg-sub">12–50 MB over HTTPS</text>
               <text x="30" y="210" class="dg-sub">Cached in Cache / OPFS</text>
-              <text x="30" y="228" class="dg-micro" fill="#8b9bb4">Once per model</text>
+              <text x="30" y="228" class="dg-micro" fill="#6c675d">Once per model</text>
 
-              <path d="M196 197 L218 197" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-ml-c)" />
+              <path d="M196 197 L218 197" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-ml-c)" />
 
-              <rect x="222" y="156" width="180" height="82" rx="6" class="dg-box" stroke="#1e293b" />
-              <text x="234" y="176" class="dg-title" fill="#e2e8f0">2. Parse &amp; Fuse</text>
+              <rect x="222" y="156" width="180" height="82" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <text x="234" y="176" class="dg-title" fill="#171614">2. Parse &amp; Fuse</text>
               <text x="234" y="194" class="dg-sub">Conv + Norm + Act → 1 op</text>
               <text x="234" y="210" class="dg-sub">Allocates VRAM arena</text>
-              <text x="234" y="228" class="dg-micro" fill="#8b9bb4">Once at session init</text>
+              <text x="234" y="228" class="dg-micro" fill="#6c675d">Once at session init</text>
 
-              <path d="M402 197 L424 197" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-ml-a)" />
+              <path d="M402 197 L424 197" class="dg-wire" stroke="#96601a" marker-end="url(#kf-arr-ml-a)" />
 
-              <rect x="428" y="156" width="194" height="82" rx="6" fill="rgba(251,191,36,0.08)" stroke="#fbbf24" stroke-width="1.3" />
-              <text x="440" y="176" class="dg-title" fill="#fbbf24">3. Compile WGSL</text>
+              <rect x="428" y="156" width="194" height="82" rx="2" fill="rgba(150,96,26,0.09)" stroke="#96601a" stroke-width="1.2" />
+              <text x="440" y="176" class="dg-title" fill="#96601a">3. Compile WGSL</text>
               <text x="440" y="194" class="dg-sub">Metal / DXIL / SPIR-V</text>
               <text x="440" y="210" class="dg-sub">Re-runs if shape changes!</text>
-              <text x="440" y="228" class="dg-micro" fill="#fbbf24">Frame 1 spike (~1–3 s)</text>
+              <text x="440" y="228" class="dg-micro" fill="#96601a">Frame 1 spike (~1–3 s)</text>
 
-              <path d="M622 197 L644 197" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ml-g)" />
+              <path d="M622 197 L644 197" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ml-g)" />
 
-              <rect x="648" y="156" width="174" height="82" rx="6" fill="rgba(52,211,153,0.08)" stroke="#34d399" stroke-width="1.3" />
-              <text x="660" y="176" class="dg-title" fill="#34d399">4. Steady Loop</text>
+              <rect x="648" y="156" width="174" height="82" rx="2" fill="rgba(36,104,80,0.09)" stroke="#246850" stroke-width="1.2" />
+              <text x="660" y="176" class="dg-title" fill="#246850">4. Steady Loop</text>
               <text x="660" y="194" class="dg-sub">Cached GPU pipelines</text>
               <text x="660" y="210" class="dg-sub">Async in Web Worker</text>
-              <text x="660" y="228" class="dg-micro" fill="#34d399">15–50 ms / tick (∞)</text>
+              <text x="660" y="228" class="dg-micro" fill="#246850">15–50 ms / tick (∞)</text>
             </svg>
             <figcaption>
               Top: every pixel is scaled, normalized (ImageNet mean/std for ViTs; simple <code>[0, 1]</code> scaling for models like YOLOv8n), and unpacked into planar channels. Bottom: always measure latency <em>after</em> Frame 1 — initial WGSL shader compilation (and any dynamic resolution change) triggers a one-time multi-second spike.
@@ -2200,72 +2200,72 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             <svg class="story-svg-diagram" viewBox="0 0 840 208" role="img" aria-label="Complete end-to-end browser video architecture from inbound sources through GPU processing to outbound export and transport">
               <defs>
                 <marker id="kf-arr-d-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#1f5673" />
                 </marker>
                 <marker id="kf-arr-d-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#246850" />
                 </marker>
                 <marker id="kf-arr-d-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#96601a" />
                 </marker>
                 <marker id="kf-arr-d-v" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#a78bfa" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#664478" />
                 </marker>
               </defs>
 
               <text x="20" y="20" class="dg-eyebrow">COMPLETE BROWSER VIDEO MAP — INBOUND · GPU COMPUTE · OUTBOUND</text>
 
               <!-- Column 1: Inbound -->
-              <rect x="20" y="36" width="208" height="34" rx="6" class="dg-box" stroke="#38bdf8" />
-              <text x="32" y="51" class="dg-title" fill="#38bdf8">MSE / HLS / &lt;video&gt;</text>
+              <rect x="20" y="36" width="208" height="34" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="32" y="51" class="dg-title" fill="#1f5673">MSE / HLS / &lt;video&gt;</text>
               <text x="32" y="64" class="dg-sub">Adaptive HTTP fMP4 segments</text>
 
-              <rect x="20" y="80" width="208" height="34" rx="6" class="dg-box" stroke="#34d399" />
-              <text x="32" y="95" class="dg-title" fill="#34d399">Camera / Screen Stream</text>
+              <rect x="20" y="80" width="208" height="34" rx="2" class="dg-box" stroke="#246850" />
+              <text x="32" y="95" class="dg-title" fill="#246850">Camera / Screen Stream</text>
               <text x="32" y="108" class="dg-sub">TrackProcessor · VideoFrame</text>
 
-              <rect x="20" y="124" width="208" height="34" rx="6" class="dg-box" stroke="#fbbf24" />
-              <text x="32" y="139" class="dg-title" fill="#fbbf24">File Demux + VideoDecoder</text>
+              <rect x="20" y="124" width="208" height="34" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="32" y="139" class="dg-title" fill="#96601a">File Demux + VideoDecoder</text>
               <text x="32" y="152" class="dg-sub">Frame-accurate WebCodecs</text>
 
-              <rect x="20" y="168" width="208" height="28" rx="6" class="dg-box" stroke="#a78bfa" />
-              <text x="32" y="186" class="dg-title" fill="#a78bfa">WebRTC + EncodedTransform</text>
+              <rect x="20" y="168" width="208" height="28" rx="2" class="dg-box" stroke="#664478" />
+              <text x="32" y="186" class="dg-title" fill="#664478">WebRTC + EncodedTransform</text>
 
               <!-- Center: GPU Processing -->
-              <rect x="304" y="54" width="232" height="114" rx="8" class="dg-box-accent" />
-              <text x="320" y="77" class="dg-title" fill="#f8fafc">Hardware Surface &amp; GPU</text>
+              <rect x="304" y="54" width="232" height="114" rx="2" class="dg-box-accent" />
+              <text x="320" y="77" class="dg-title" fill="#171614">Hardware Surface &amp; GPU</text>
               <text x="320" y="96" class="dg-sub">• NV12 OS Surface (Zero-Copy)</text>
               <text x="320" y="114" class="dg-sub">• WebGPU importExternalTexture</text>
               <text x="320" y="132" class="dg-sub">• WGSL Shaders + Worker ML</text>
-              <text x="320" y="152" class="dg-badge" fill="#34d399">Pixels stay in VRAM</text>
+              <text x="320" y="152" class="dg-badge" fill="#246850">Pixels stay in VRAM</text>
 
               <!-- Column 3: Outbound -->
-              <rect x="612" y="36" width="208" height="34" rx="6" class="dg-box" stroke="#38bdf8" />
-              <text x="624" y="51" class="dg-title" fill="#38bdf8">GPUCanvasContext</text>
+              <rect x="612" y="36" width="208" height="34" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="624" y="51" class="dg-title" fill="#1f5673">GPUCanvasContext</text>
               <text x="624" y="64" class="dg-sub">60 / 120 Hz live display</text>
 
-              <rect x="612" y="80" width="208" height="34" rx="6" class="dg-box" stroke="#34d399" />
-              <text x="624" y="95" class="dg-title" fill="#34d399">VideoEncoder → Mux → OPFS</text>
+              <rect x="612" y="80" width="208" height="34" rx="2" class="dg-box" stroke="#246850" />
+              <text x="624" y="95" class="dg-title" fill="#246850">VideoEncoder → Mux → OPFS</text>
               <text x="624" y="108" class="dg-sub">Zero-OOM MP4/WebM export</text>
 
-              <rect x="612" y="124" width="208" height="34" rx="6" class="dg-box" stroke="#fbbf24" />
-              <text x="624" y="139" class="dg-title" fill="#fbbf24">MediaRecorder Blob</text>
+              <rect x="612" y="124" width="208" height="34" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="624" y="139" class="dg-title" fill="#96601a">MediaRecorder Blob</text>
               <text x="624" y="152" class="dg-sub">Quick captureStream() clips</text>
 
-              <rect x="612" y="168" width="208" height="28" rx="6" class="dg-box" stroke="#a78bfa" />
-              <text x="624" y="186" class="dg-title" fill="#a78bfa">WebRTC / WebTransport Out</text>
+              <rect x="612" y="168" width="208" height="28" rx="2" class="dg-box" stroke="#664478" />
+              <text x="624" y="186" class="dg-title" fill="#664478">WebRTC / WebTransport Out</text>
 
               <!-- Arrows In -->
-              <path d="M228 53 C262 53, 266 86, 300 86" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
-              <path d="M228 97 L300 105" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-d-g)" />
-              <path d="M228 141 L300 128" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-d-a)" />
-              <path d="M228 182 C262 182, 266 148, 300 148" class="dg-wire" stroke="#a78bfa" marker-end="url(#kf-arr-d-v)" />
+              <path d="M228 53 C262 53, 266 86, 300 86" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-d-c)" />
+              <path d="M228 97 L300 105" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-d-g)" />
+              <path d="M228 141 L300 128" class="dg-wire" stroke="#96601a" marker-end="url(#kf-arr-d-a)" />
+              <path d="M228 182 C262 182, 266 148, 300 148" class="dg-wire" stroke="#664478" marker-end="url(#kf-arr-d-v)" />
 
               <!-- Arrows Out -->
-              <path d="M536 86 C572 86, 574 53, 608 53" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
-              <path d="M536 105 L608 97" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-d-g)" />
-              <path d="M536 128 L608 141" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-d-a)" />
-              <path d="M536 148 C572 148, 574 182, 608 182" class="dg-wire" stroke="#a78bfa" marker-end="url(#kf-arr-d-v)" />
+              <path d="M536 86 C572 86, 574 53, 608 53" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-d-c)" />
+              <path d="M536 105 L608 97" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-d-g)" />
+              <path d="M536 128 L608 141" class="dg-wire" stroke="#96601a" marker-end="url(#kf-arr-d-a)" />
+              <path d="M536 148 C572 148, 574 182, 608 182" class="dg-wire" stroke="#664478" marker-end="url(#kf-arr-d-v)" />
             </svg>
             <figcaption>
               Every browser video app — players, editors, live filters, and vision tools — is just a different route through the same hardware surface and GPU center.
@@ -2381,61 +2381,60 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             <svg class="story-svg-diagram" viewBox="0 0 840 202" role="img" aria-label="3-level coarse-to-fine optical flow pyramid shrinking a 16-pixel jump to 4 pixels at Level 2 then refining up to 16.2 pixels at Level 0">
               <defs>
                 <marker id="kf-arr-pyr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#96601a" />
                 </marker>
                 <marker id="kf-arr-pyr-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#1f5673" />
                 </marker>
                 <marker id="kf-arr-pyr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#246850" />
                 </marker>
               </defs>
 
               <text x="18" y="20" class="dg-eyebrow">COARSE-TO-FINE LUCAS-KANADE PYRAMID · TRACKING A FAST 16 PX MOVE IN &lt;0.2 MS</text>
 
               <!-- Level 2: 64x36 (Coarse) -->
-              <rect x="20" y="40" width="218" height="122" rx="7" class="dg-box" stroke="#fbbf24" />
-              <text x="32" y="58" class="dg-title" fill="#fbbf24">LEVEL 2 · 64×36 (¼ Scale)</text>
+              <rect x="20" y="40" width="218" height="122" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="32" y="58" class="dg-title" fill="#96601a">LEVEL 2 · 64×36 (¼ Scale)</text>
               <text x="32" y="73" class="dg-sub">16 px move shrinks to 4.0 px</text>
-              <!-- Visual mini pixel grid + 5x5 window + 4px vector -->
-              <rect x="36" y="86" width="184" height="58" rx="4" fill="#070a12" stroke="rgba(148,163,184,0.18)" />
-              <rect x="74" y="96" width="44" height="38" rx="3" fill="rgba(251,191,36,0.12)" stroke="#fbbf24" stroke-dasharray="3 2" />
-              <circle cx="88" cy="115" r="4" fill="#8b9bb4" />
-              <circle cx="110" cy="115" r="4" fill="#fbbf24" />
-              <path d="M93 115 L105 115" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-pyr-a)" />
-              <text x="122" y="113" class="dg-micro" fill="#fbbf24">Δ = 4.0 px</text>
+              <rect x="36" y="86" width="184" height="58" rx="2" fill="#efeae0" stroke="#cfc8ba" />
+              <rect x="74" y="96" width="44" height="38" rx="1" fill="rgba(150,96,26,0.12)" stroke="#96601a" stroke-dasharray="3 2" />
+              <circle cx="88" cy="115" r="4" fill="#6c675d" />
+              <circle cx="110" cy="115" r="4" fill="#96601a" />
+              <path d="M93 115 L105 115" class="dg-wire" stroke="#96601a" marker-end="url(#kf-arr-pyr-a)" />
+              <text x="122" y="113" class="dg-micro" fill="#96601a">Δ = 4.0 px</text>
               <text x="122" y="126" class="dg-sub">fits 5×5 ✓</text>
 
               <!-- Arrow L2 -> L1 -->
-              <path d="M238 101 L296 101" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-pyr-a)" />
-              <text x="270" y="91" text-anchor="middle" class="dg-micro" fill="#fbbf24">×2 scale</text>
+              <path d="M238 101 L296 101" class="dg-wire" stroke="#96601a" marker-end="url(#kf-arr-pyr-a)" />
+              <text x="270" y="91" text-anchor="middle" class="dg-micro" fill="#96601a">×2 scale</text>
 
               <!-- Level 1: 128x72 (Mid) -->
-              <rect x="302" y="40" width="218" height="122" rx="7" class="dg-box" stroke="#38bdf8" />
-              <text x="314" y="58" class="dg-title" fill="#38bdf8">LEVEL 1 · 128×72 (½ Scale)</text>
+              <rect x="302" y="40" width="218" height="122" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="314" y="58" class="dg-title" fill="#1f5673">LEVEL 1 · 128×72 (½ Scale)</text>
               <text x="314" y="73" class="dg-sub">Pre-warp 8.0 px + 0.1 residual</text>
-              <rect x="318" y="86" width="184" height="58" rx="4" fill="#070a12" stroke="rgba(148,163,184,0.18)" />
-              <path d="M336 115 L392 115" class="dg-wire" stroke="#fbbf24" stroke-dasharray="3 2" />
-              <path d="M392 115 L414 110" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-pyr-c)" />
-              <circle cx="336" cy="115" r="3.5" fill="#8b9bb4" />
-              <circle cx="418" cy="109" r="4" fill="#38bdf8" />
-              <text x="428" y="112" class="dg-micro" fill="#38bdf8">8.1 px</text>
+              <rect x="318" y="86" width="184" height="58" rx="2" fill="#efeae0" stroke="#cfc8ba" />
+              <path d="M336 115 L392 115" class="dg-wire" stroke="#96601a" stroke-dasharray="3 2" />
+              <path d="M392 115 L414 110" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-pyr-c)" />
+              <circle cx="336" cy="115" r="3.5" fill="#6c675d" />
+              <circle cx="418" cy="109" r="4" fill="#1f5673" />
+              <text x="428" y="112" class="dg-micro" fill="#1f5673">8.1 px</text>
               <text x="428" y="125" class="dg-sub">+0.1 resid</text>
 
               <!-- Arrow L1 -> L0 -->
-              <path d="M520 101 L578 101" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-pyr-c)" />
-              <text x="552" y="91" text-anchor="middle" class="dg-micro" fill="#38bdf8">×2 scale</text>
+              <path d="M520 101 L578 101" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-pyr-c)" />
+              <text x="552" y="91" text-anchor="middle" class="dg-micro" fill="#1f5673">×2 scale</text>
 
               <!-- Level 0: 256x144 (Fine) -->
-              <rect x="584" y="40" width="236" height="122" rx="7" class="dg-box-accent" />
-              <text x="596" y="58" class="dg-title" fill="#34d399">LEVEL 0 · 256×144 (Fine Flow)</text>
+              <rect x="584" y="40" width="236" height="122" rx="2" class="dg-box-accent" />
+              <text x="596" y="58" class="dg-title" fill="#246850">LEVEL 0 · 256×144 (Fine Flow)</text>
               <text x="596" y="73" class="dg-sub">Sub-pixel lock + temporal blend</text>
-              <rect x="600" y="86" width="204" height="58" rx="4" fill="#070a12" stroke="rgba(52,211,153,0.35)" />
-              <path d="M616 115 L686 108" class="dg-wire" stroke="#38bdf8" stroke-dasharray="3 2" />
-              <path d="M686 108 L704 106" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-pyr-g)" />
-              <circle cx="616" cy="115" r="3.5" fill="#8b9bb4" />
-              <circle cx="708" cy="106" r="4.5" fill="#34d399" />
-              <text x="720" y="109" class="dg-micro" fill="#34d399">16.2 px</text>
+              <rect x="600" y="86" width="204" height="58" rx="2" fill="#efeae0" stroke="rgba(36,104,80,0.38)" />
+              <path d="M616 115 L686 108" class="dg-wire" stroke="#1f5673" stroke-dasharray="3 2" />
+              <path d="M686 108 L704 106" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-pyr-g)" />
+              <circle cx="616" cy="115" r="3.5" fill="#6c675d" />
+              <circle cx="708" cy="106" r="4.5" fill="#246850" />
+              <text x="720" y="109" class="dg-micro" fill="#246850">16.2 px</text>
               <text x="720" y="123" class="dg-sub">sub-pixel</text>
 
               <text x="20" y="186" class="dg-sub">Result: dense rgba16float velocity field (vx, vy, magnitude, confidence) feeds both flow accumulators every frame.</text>
@@ -2524,85 +2523,85 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             <svg class="story-svg-diagram" viewBox="0 0 840 248" role="img" aria-label="1969 IBM phase-only kinoform optics contrasted with amplitude masks, and digital Sobel depth-gradient refraction into RGB chromatic dispersion">
               <defs>
                 <marker id="kf-arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#1f5673" />
                 </marker>
                 <marker id="kf-arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#246850" />
                 </marker>
                 <marker id="kf-arr-red-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#b6382b" />
                 </marker>
                 <marker id="kf-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#96601a" />
                 </marker>
               </defs>
 
               <!-- LEFT PANEL: 1969 Physical Optics (Amplitude Mask vs Phase Kinoform) -->
-              <text x="18" y="20" class="dg-eyebrow" fill="#34d399">1. IBM 1969: AMPLITUDE MASK VS. PHASE KINOFORM</text>
+              <text x="18" y="20" class="dg-eyebrow" fill="#246850">1. IBM 1969: AMPLITUDE MASK VS. PHASE KINOFORM</text>
 
               <!-- Top sub-box: Amplitude Mask -->
-              <rect x="18" y="32" width="380" height="84" rx="6" class="dg-box" stroke="#1e293b" />
-              <text x="30" y="48" class="dg-micro" fill="#fb7185">AMPLITUDE MASK (BLOCKS LIGHT)</text>
+              <rect x="18" y="32" width="380" height="84" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <text x="30" y="48" class="dg-micro" fill="#b6382b">AMPLITUDE MASK (BLOCKS LIGHT)</text>
               <!-- Incoming rays -->
-              <line x1="34" y1="68" x2="152" y2="68" stroke="#64748b" stroke-width="1.4" />
-              <line x1="34" y1="84" x2="152" y2="84" stroke="#64748b" stroke-width="1.4" />
-              <line x1="34" y1="100" x2="152" y2="100" stroke="#64748b" stroke-width="1.4" />
+              <line x1="34" y1="68" x2="152" y2="68" stroke="#857f74" stroke-width="1.4" />
+              <line x1="34" y1="84" x2="152" y2="84" stroke="#857f74" stroke-width="1.4" />
+              <line x1="34" y1="100" x2="152" y2="100" stroke="#857f74" stroke-width="1.4" />
               <!-- Opaque blocker bars -->
-              <rect x="154" y="58" width="12" height="18" fill="#fb7185" opacity="0.8" />
-              <rect x="154" y="92" width="12" height="18" fill="#fb7185" opacity="0.8" />
+              <rect x="154" y="58" width="12" height="18" fill="#b6382b" opacity="0.88" />
+              <rect x="154" y="92" width="12" height="18" fill="#b6382b" opacity="0.88" />
               <!-- Only center ray passes -->
-              <line x1="166" y1="84" x2="290" y2="84" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#kf-arr-cyan)" />
+              <line x1="166" y1="84" x2="290" y2="84" stroke="#1f5673" stroke-width="1.4" marker-end="url(#kf-arr-cyan)" />
               <text x="298" y="79" class="dg-sub">~70% light</text>
               <text x="298" y="93" class="dg-sub">thrown away</text>
 
               <!-- Bottom sub-box: Phase Kinoform -->
-              <rect x="18" y="128" width="380" height="102" rx="6" class="dg-box-accent" />
-              <text x="30" y="145" class="dg-micro" fill="#34d399">PHASE KINOFORM (BENDS WAVEFRONT — 100% TRANSMISSION)</text>
+              <rect x="18" y="128" width="380" height="102" rx="2" class="dg-box-accent" />
+              <text x="30" y="145" class="dg-micro" fill="#246850">PHASE KINOFORM (BENDS WAVEFRONT — 100% TRANSMISSION)</text>
               <!-- Incoming parallel wavefronts -->
-              <line x1="34" y1="168" x2="146" y2="168" stroke="#38bdf8" stroke-width="1.4" />
-              <line x1="34" y1="186" x2="146" y2="186" stroke="#38bdf8" stroke-width="1.4" />
-              <line x1="34" y1="204" x2="146" y2="204" stroke="#38bdf8" stroke-width="1.4" />
+              <line x1="34" y1="168" x2="146" y2="168" stroke="#1f5673" stroke-width="1.4" />
+              <line x1="34" y1="186" x2="146" y2="186" stroke="#1f5673" stroke-width="1.4" />
+              <line x1="34" y1="204" x2="146" y2="204" stroke="#1f5673" stroke-width="1.4" />
               <!-- Etched transparent staircase phase profile -->
-              <path d="M150 156 L160 156 L160 172 L168 172 L168 188 L176 188 L176 208 L166 208 L166 218 L150 218 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.3" />
+              <path d="M150 156 L160 156 L160 172 L168 172 L168 188 L176 188 L176 208 L166 208 L166 218 L150 218 Z" fill="rgba(31,86,115,0.16)" stroke="#1f5673" stroke-width="1.3" />
               <!-- Bent focusing rays attached directly to each etched step -->
-              <path d="M160 168 L288 184" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
-              <path d="M168 186 L288 186" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
-              <path d="M176 204 L288 188" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
-              <circle cx="295" cy="186" r="5" fill="#34d399" opacity="0.85" />
+              <path d="M160 168 L288 184" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ok)" />
+              <path d="M168 186 L288 186" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ok)" />
+              <path d="M176 204 L288 188" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ok)" />
+              <circle cx="295" cy="186" r="5" fill="#246850" opacity="0.9" />
               <text x="308" y="182" class="dg-sub">Phase gradient</text>
               <text x="308" y="196" class="dg-sub">steers light</text>
 
               <!-- Vertical Divider -->
-              <line x1="418" y1="12" x2="418" y2="234" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+              <line x1="418" y1="12" x2="418" y2="234" stroke="#d5cfc2" stroke-width="1" />
 
               <!-- RIGHT PANEL: Digital Kinoform (Depth Slope -> Normal -> RGB Dispersion) -->
-              <text x="438" y="20" class="dg-eyebrow" fill="#38bdf8">2. DIGITAL KINOFORM: DEPTH SLOPE → NORMAL</text>
+              <text x="438" y="20" class="dg-eyebrow" fill="#1f5673">2. DIGITAL KINOFORM: DEPTH SLOPE → NORMAL</text>
 
-              <rect x="438" y="32" width="384" height="198" rx="6" class="dg-box" stroke="#1e293b" />
+              <rect x="438" y="32" width="384" height="198" rx="2" class="dg-box" stroke="#cfc8ba" />
               <!-- 1D Depth height profile curve -->
               <text x="454" y="52" class="dg-sub">DepthField(x) height profile across a foreground edge:</text>
-              <path d="M454 152 L564 152 C600 152, 610 88, 656 88 L802 88" fill="none" stroke="#34d399" stroke-width="2.4" />
-              <path d="M454 152 L564 152 C600 152, 610 88, 656 88 L802 88 L802 164 L454 164 Z" fill="rgba(52,211,153,0.08)" />
-              <text x="458" y="144" class="dg-micro" fill="#8b9bb4">background (far)</text>
-              <text x="694" y="80" class="dg-micro" fill="#34d399">foreground (near)</text>
+              <path d="M454 152 L564 152 C600 152, 610 88, 656 88 L802 88" fill="none" stroke="#246850" stroke-width="2.2" />
+              <path d="M454 152 L564 152 C600 152, 610 88, 656 88 L802 88 L802 164 L454 164 Z" fill="rgba(36,104,80,0.09)" />
+              <text x="458" y="144" class="dg-micro" fill="#6c675d">background (far)</text>
+              <text x="694" y="80" class="dg-micro" fill="#246850">foreground (near)</text>
 
               <!-- Tangent slope & tilted surface normal N at inflection point (606, 120) -->
-              <circle cx="606" cy="120" r="4.5" fill="#f8fafc" />
-              <path d="M606 120 L566 94" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-amber)" />
-              <text x="454" y="74" class="dg-micro" fill="#fbbf24">3×3 Sobel Normal N</text>
+              <circle cx="606" cy="120" r="4.5" fill="#171614" />
+              <path d="M606 120 L566 94" class="dg-wire" stroke="#96601a" marker-end="url(#kf-arr-amber)" />
+              <text x="454" y="74" class="dg-micro" fill="#96601a">3×3 Sobel Normal N</text>
               <text x="454" y="87" class="dg-sub">tilts at steep slope</text>
 
               <!-- Chromatic R/G/B refracted UV sample offsets -->
-              <path d="M606 120 L674 124" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-red-p)" />
-              <path d="M606 120 L676 136" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
-              <path d="M606 120 L674 148" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
-              <text x="684" y="128" class="dg-micro" fill="#fb7185">uvR (+disp)</text>
-              <text x="684" y="140" class="dg-micro" fill="#34d399">uvG (base)</text>
-              <text x="684" y="152" class="dg-micro" fill="#38bdf8">uvB (−disp)</text>
+              <path d="M606 120 L674 124" class="dg-wire" stroke="#b6382b" marker-end="url(#kf-arr-red-p)" />
+              <path d="M606 120 L676 136" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ok)" />
+              <path d="M606 120 L674 148" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-cyan)" />
+              <text x="684" y="128" class="dg-micro" fill="#b6382b">uvR (+disp)</text>
+              <text x="684" y="140" class="dg-micro" fill="#246850">uvG (base)</text>
+              <text x="684" y="152" class="dg-micro" fill="#1f5673">uvB (−disp)</text>
 
               <!-- Bottom 4-field VRAM summary strip -->
-              <rect x="454" y="176" width="352" height="40" rx="5" fill="#070a12" stroke="rgba(56,189,248,0.3)" />
-              <text x="466" y="193" class="dg-micro" fill="#f8fafc">render.wgsl · 1 pass · draw(3) · ~0.12 ms @ 120 Hz</text>
+              <rect x="454" y="176" width="352" height="40" rx="2" fill="#efeae0" stroke="rgba(31,86,115,0.34)" />
+              <text x="466" y="193" class="dg-micro" fill="#171614">render.wgsl · 1 pass · draw(3) · ~0.12 ms @ 120 Hz</text>
               <text x="466" y="208" class="dg-sub">Samples frameTex + depthTex + flowTex + mask/feedback in VRAM</text>
             </svg>
             <figcaption>
@@ -2691,71 +2690,71 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             <svg class="story-svg-diagram" viewBox="0 0 840 264" role="img" aria-label="YOLOv8n raw box cloud suppressed via IoU NMS into a 16-byte aligned 256-byte GPU BoxBuffer that drives a VRAM-only ROI crop">
               <defs>
                 <marker id="kf-arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#b6382b" />
                 </marker>
                 <marker id="kf-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#246850" />
                 </marker>
               </defs>
 
               <!-- BAND 1: Raw YOLO 8400 Boxes -> IoU NMS -> Top 8 -->
-              <text x="18" y="20" class="dg-eyebrow" fill="#fbbf24">1. WORKER POST-PROCESSING: 8,400 CANDIDATES → IoU NMS → TOP 8 BOXES</text>
+              <text x="18" y="20" class="dg-eyebrow" fill="#96601a">1. WORKER POST-PROCESSING: 8,400 CANDIDATES → IoU NMS → TOP 8 BOXES</text>
 
               <!-- Mini visual of overlapping candidate boxes -->
-              <rect x="18" y="30" width="174" height="72" rx="6" class="dg-box" stroke="#1e293b" />
-              <rect x="44" y="40" width="62" height="44" fill="none" stroke="rgba(251,191,36,0.35)" stroke-dasharray="2 2" />
-              <rect x="50" y="44" width="60" height="42" fill="none" stroke="rgba(251,191,36,0.45)" stroke-dasharray="2 2" />
-              <rect x="47" y="42" width="62" height="44" fill="none" stroke="#fbbf24" stroke-width="1.5" />
-              <rect x="122" y="52" width="44" height="36" fill="none" stroke="rgba(251,191,36,0.4)" stroke-dasharray="2 2" />
-              <rect x="126" y="54" width="42" height="34" fill="none" stroke="#fbbf24" stroke-width="1.3" />
-              <text x="26" y="96" class="dg-micro" fill="#fbbf24">[1, 84, 8400] raw</text>
+              <rect x="18" y="30" width="174" height="72" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <rect x="44" y="40" width="62" height="44" fill="none" stroke="rgba(150,96,26,0.4)" stroke-dasharray="2 2" />
+              <rect x="50" y="44" width="60" height="42" fill="none" stroke="rgba(150,96,26,0.5)" stroke-dasharray="2 2" />
+              <rect x="47" y="42" width="62" height="44" fill="none" stroke="#96601a" stroke-width="1.5" />
+              <rect x="122" y="52" width="44" height="36" fill="none" stroke="rgba(150,96,26,0.45)" stroke-dasharray="2 2" />
+              <rect x="126" y="54" width="42" height="34" fill="none" stroke="#96601a" stroke-width="1.3" />
+              <text x="26" y="96" class="dg-micro" fill="#96601a">[1, 84, 8400] raw</text>
 
-              <path d="M192 66 L248 66" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
-              <text x="220" y="57" text-anchor="middle" class="dg-micro" fill="#34d399">IoU NMS</text>
+              <path d="M192 66 L248 66" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-em)" />
+              <text x="220" y="57" text-anchor="middle" class="dg-micro" fill="#246850">IoU NMS</text>
 
               <!-- Clean single winner boxes -->
-              <rect x="252" y="30" width="166" height="72" rx="6" class="dg-box" stroke="#34d399" />
-              <rect x="276" y="42" width="62" height="44" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="1.6" />
-              <text x="280" y="53" class="dg-micro" fill="#38bdf8">#0 · 0.91</text>
-              <rect x="352" y="54" width="42" height="32" fill="rgba(251,191,36,0.1)" stroke="#fbbf24" stroke-width="1.3" />
-              <text x="355" y="65" class="dg-micro" fill="#fbbf24">#1</text>
-              <text x="262" y="96" class="dg-micro" fill="#34d399">≤ 8 crisp boxes</text>
+              <rect x="252" y="30" width="166" height="72" rx="2" class="dg-box" stroke="#246850" />
+              <rect x="276" y="42" width="62" height="44" fill="rgba(31,86,115,0.10)" stroke="#1f5673" stroke-width="1.5" />
+              <text x="280" y="53" class="dg-micro" fill="#1f5673">#0 · 0.91</text>
+              <rect x="352" y="54" width="42" height="32" fill="rgba(150,96,26,0.10)" stroke="#96601a" stroke-width="1.3" />
+              <text x="355" y="65" class="dg-micro" fill="#96601a">#1</text>
+              <text x="262" y="96" class="dg-micro" fill="#246850">≤ 8 crisp boxes</text>
 
               <!-- Contrast pill on right: Naive vs Kinoform -->
-              <rect x="442" y="30" width="380" height="72" rx="6" fill="rgba(251,113,133,0.06)" stroke="rgba(251,113,133,0.35)" stroke-dasharray="4 3" />
-              <text x="456" y="49" class="dg-micro" fill="#fb7185">NAIVE CASCADE: 8.3 MB GPU→CPU + Canvas2D crop + re-upload</text>
+              <rect x="442" y="30" width="380" height="72" rx="2" fill="rgba(182,56,43,0.07)" stroke="rgba(182,56,43,0.45)" stroke-dasharray="4 3" />
+              <text x="456" y="49" class="dg-micro" fill="#b6382b">NAIVE CASCADE: 8.3 MB GPU→CPU + Canvas2D crop + re-upload</text>
               <text x="456" y="66" class="dg-sub">2× full bus copies · GC pressure · breaks 120 Hz pacing</text>
-              <text x="456" y="88" class="dg-badge" fill="#34d399">KINOFORM: upload 256 B coords (32,000× smaller)</text>
+              <text x="456" y="88" class="dg-badge" fill="#246850">KINOFORM: upload 256 B coords (32,000× smaller)</text>
 
               <!-- BAND 2: Exact 256-Byte GPU Storage Buffer Layout -->
-              <text x="18" y="126" class="dg-eyebrow" fill="#34d399">2. EXACT 256-BYTE GPU BOXBUFFER MEMORY LAYOUT (16-BYTE WGSL ALIGNED)</text>
+              <text x="18" y="126" class="dg-eyebrow" fill="#246850">2. EXACT 256-BYTE GPU BOXBUFFER MEMORY LAYOUT (16-BYTE WGSL ALIGNED)</text>
 
-              <rect x="18" y="136" width="236" height="44" rx="5" class="dg-box" stroke="#38bdf8" />
-              <text x="28" y="153" class="dg-micro" fill="#38bdf8">bytes 0..15 · boxes[0] (vec4&lt;f32&gt;)</text>
+              <rect x="18" y="136" width="236" height="44" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="28" y="153" class="dg-micro" fill="#1f5673">bytes 0..15 · boxes[0] (vec4&lt;f32&gt;)</text>
               <text x="28" y="169" class="dg-sub">x0, y0, x1, y1 (normalized UV rect)</text>
 
-              <rect x="260" y="136" width="236" height="44" rx="5" class="dg-box" stroke="#34d399" />
-              <text x="270" y="153" class="dg-micro" fill="#34d399">bytes 16..31 · boxes[1] (vec4&lt;f32&gt;)</text>
+              <rect x="260" y="136" width="236" height="44" rx="2" class="dg-box" stroke="#246850" />
+              <text x="270" y="153" class="dg-micro" fill="#246850">bytes 16..31 · boxes[1] (vec4&lt;f32&gt;)</text>
               <text x="270" y="169" class="dg-sub">score, classId, 0.0, 0.0 (pad)</text>
 
-              <rect x="502" y="136" width="154" height="44" rx="5" class="dg-box" stroke="#1e293b" />
-              <text x="514" y="153" class="dg-micro" fill="#8b9bb4">bytes 32..223</text>
+              <rect x="502" y="136" width="154" height="44" rx="2" class="dg-box" stroke="#cfc8ba" />
+              <text x="514" y="153" class="dg-micro" fill="#6c675d">bytes 32..223</text>
               <text x="514" y="169" class="dg-sub">boxes[2..13] (#1..#6)</text>
 
-              <rect x="662" y="136" width="160" height="44" rx="5" class="dg-box" stroke="#fbbf24" />
-              <text x="672" y="153" class="dg-micro" fill="#fbbf24">bytes 224..255</text>
+              <rect x="662" y="136" width="160" height="44" rx="2" class="dg-box" stroke="#96601a" />
+              <text x="672" y="153" class="dg-micro" fill="#96601a">bytes 224..255</text>
               <text x="672" y="169" class="dg-sub">boxes[14..15] (#7)</text>
 
               <!-- BAND 3: VRAM Affine Crop Execution -->
-              <path d="M136 180 L136 212 L214 212" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-em)" />
-              <path d="M366 180 L366 188" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
-              <rect x="220" y="192" width="292" height="54" rx="6" class="dg-box-accent" />
-              <text x="234" y="212" class="dg-title" fill="#f8fafc">roiCrop.wgsl · @workgroup_size(8, 8)</text>
+              <path d="M136 180 L136 212 L214 212" class="dg-wire" stroke="#1f5673" marker-end="url(#kf-arr-em)" />
+              <path d="M366 180 L366 188" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-em)" />
+              <rect x="220" y="192" width="292" height="54" rx="2" class="dg-box-accent" />
+              <text x="234" y="212" class="dg-title" fill="#171614">roiCrop.wgsl · @workgroup_size(8, 8)</text>
               <text x="234" y="230" class="dg-sub">Reads boxes[0..1] + samples frameTex · 0.04 ms</text>
 
-              <path d="M512 219 L574 219" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
-              <rect x="580" y="192" width="242" height="54" rx="6" class="dg-box" stroke="#38bdf8" />
-              <text x="594" y="212" class="dg-title" fill="#38bdf8">roiTex · 320×320 rgba8unorm</text>
+              <path d="M512 219 L574 219" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-em)" />
+              <rect x="580" y="192" width="242" height="54" rx="2" class="dg-box" stroke="#1f5673" />
+              <text x="594" y="212" class="dg-title" fill="#1f5673">roiTex · 320×320 rgba8unorm</text>
               <text x="594" y="230" class="dg-sub">Zero CPU copy → PiP / Stage 2 ML</text>
             </svg>
             <figcaption>
