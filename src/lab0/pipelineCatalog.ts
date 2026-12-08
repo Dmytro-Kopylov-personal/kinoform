@@ -261,7 +261,7 @@ while (running) {
       'Thin JS handle pointing to an OS hardware surface (NV12/I420 IOSurface, D3D11 texture, or DMABuf). Supports zero-copy transfer across Workers via postMessage(frame, [frame]) and direct zero-copy import into WebGPU.',
     gotchas: [
       'MUST call frame.close() deterministically immediately after GPU command submission; waiting for JS GC exhausts the finite OS decoder surface pool (8–16 slots) and deadlocks playback.',
-      'codedWidth/codedHeight include 16px macroblock alignment padding; always use displayWidth/displayHeight and visibleRect when computing UV bounds.',
+      'codedWidth/codedHeight include codec block alignment padding (16px H.264 macroblocks, up to 64–128px HEVC/AV1 superblocks); always use displayWidth/displayHeight and visibleRect when computing UV bounds.',
       'Calling frame.copyTo() forces an expensive GPU→CPU YUV readback into ArrayBuffer; keep frames on GPU via importExternalTexture() instead.',
     ],
     support: {
@@ -294,7 +294,7 @@ while (running) {
     summary:
       'Binds a VideoFrame or HTMLVideoElement directly to a WebGPU pipeline with zero CPU memory copies. The GPU driver performs hardware BT.709/BT.2020 YUV→RGB matrix conversion and chroma upsampling transparently inside WGSL.',
     gotchas: [
-      'STRICT LIFETIME: GPUExternalTexture expires automatically at the end of the current JS task/microtask (or immediately upon frame.close()). Never cache it or its GPUBindGroup across await or rAF.',
+      'STRICT LIFETIME: For HTMLVideoElement sources, GPUExternalTexture expires at the end of the current JS task; for VideoFrame sources, it expires as soon as frame.close() is called. Never cache it or its GPUBindGroup across await or rAF.',
       'Cannot be bound as a storage texture or render attachment; WGSL must declare texture_external and sample exclusively via textureSampleBaseClampToEdge(tex, samp, uv).',
       'Always encode commands and call device.queue.submit([encoder.finish()]) synchronously in the same tick before calling frame.close().',
     ],
@@ -372,15 +372,25 @@ pass.end();`,
       safari: '26+',
       firefox: '141+ Win / 147+ macOS',
     },
-    snippet: `// Worker thread: decoupled GPUDevice + latest-frame-wins AI queue
+    snippet: `// Worker thread: dedicated GPUDevice + latest-frame-wins AI queue
 const session = await ort.InferenceSession.create(modelUrl, {
   executionProviders: ['webgpu'],
   graphOptimizationLevel: 'all',
 });
 async function inferLatest(inputTensor: ort.Tensor): Promise<void> {
-  const out = await session.run({ pixel_values: inputTensor });
-  const field = new Float32Array(out.depth.data as Float32Array);
-  self.postMessage({ type: 'field', data: field }, [field.buffer]);
+  try {
+    const out = await session.run({ pixel_values: inputTensor });
+    const depth = out.predicted_depth;
+    try {
+      const raw = (await depth.getData()) as Float32Array; // async GPU->CPU read
+      const copy = new Float32Array(raw);
+      self.postMessage({ type: 'field', data: copy }, [copy.buffer]);
+    } finally {
+      for (const t of Object.values(out)) t.dispose();
+    }
+  } finally {
+    inputTensor.dispose();
+  }
 }`,
   },
   {

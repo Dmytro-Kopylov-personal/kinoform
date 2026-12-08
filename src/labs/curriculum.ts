@@ -59,7 +59,7 @@ export const KINOFORM_LABS: readonly LabStep[] = [
     experiment:
       'Load Depth Anything V2 Small on the Depth node, then switch I/O Mode between Worker Isolated, Zero-Copy (Main), and Naive CPU while watching the telemetry bar and graph wires.',
     observe:
-      'In Naive CPU, the Frame → Depth wire pulses crimson (CPU READBACK), readbacks/frame jump from 0 to 2, and display p99 frame time spikes as the main thread waits on host synchronization.',
+      'In Naive CPU, both the incoming Frame → Depth and outgoing Depth I/O wires pulse crimson (CPU READBACK), readbacks/tick jump from 0 to 2, and display p99 frame time spikes as the main thread waits on host synchronization.',
     nextLabId: 'lab2',
   },
   {
@@ -121,7 +121,7 @@ export const KINOFORM_LABS: readonly LabStep[] = [
     presetId: 'full-studio',
     focusNodeKind: 'outputStage',
     objective:
-      'Compose Depth, MODNet Matte, MoveNet Pose, YOLOv8n Detect, GPU ROI Crop, Optical Flow, and HDR Feedback Trails in one inspectable WebGPU graph.',
+      'Compose Depth, MODNet Matte, MoveNet Pose, Optical Flow, and HDR Feedback Trails (plus optional YOLOv8n Detect + GPU ROI Crop from the palette) in one inspectable WebGPU graph.',
     experiment:
       'Rewire fields across Feedback Trail and Output Stage, click any wire to audit its format, VRAM footprint, and Hz in Wire X-Ray, and copy the URL hash to share the patch.',
     observe:
@@ -142,7 +142,7 @@ export const NODE_TECH_DOCS: Record<ExtendedNodeKind, NodeTechDoc> = {
   videoSource: {
     laneLabel: 'SOURCE · 60–120 Hz',
     memoryDomain: 'HW_SURFACE',
-    contract: 'GPUExternalTexture / Synth -> rgba8unorm 960×540 (2,073 KB)',
+    contract: 'GPUExternalTexture / Synth -> rgba8unorm 960×540 (2,074 KB)',
     mechanics: [
       'Live webcam and video elements enter via device.importExternalTexture(), binding the hardware decoder surface with zero CPU copies.',
       'Because GPUExternalTexture expires at the end of the current JS microtask turn, blitExternal.wgsl persists it into a durable rgba8unorm 960×540 VRAM texture.',
@@ -186,7 +186,7 @@ export const NODE_TECH_DOCS: Record<ExtendedNodeKind, NodeTechDoc> = {
       'Runs trimap-free MODNet portrait matting inside an isolated Web Worker to infer continuous foreground alpha in [0, 1].',
       'Unpacks worker output into anchorMaskTex via unpackMask.wgsl and optionally projects it forward every display frame with warpDepth.wgsl.',
       'Drives crisp silhouette emitters in feedback.wgsl and Sobel matte boundary rims in render.wgsl without stalling the render thread.',
-      'Adjusting mask input size M (192–384px) trades fine hair-edge resolution directly against slow-lane inference latency.',
+      'Adjusting mask input size M (256–512px) trades fine hair-edge resolution directly against slow-lane inference latency.',
     ],
     wgslFile: 'src/shaders/warpDepth.wgsl',
     wgslSource: warpDepthWgsl,
@@ -205,10 +205,10 @@ export const NODE_TECH_DOCS: Record<ExtendedNodeKind, NodeTechDoc> = {
   detectModel: {
     laneLabel: 'SLOW NEURAL · 8–25 Hz (ASYNC)',
     memoryDomain: 'GPU_VRAM',
-    contract: 'YOLOv8n [1,3,320,320] -> storage vec4<f32>[16] (0.25 KB)',
+    contract: 'YOLOv8n [1,3,640,640] -> storage vec4<f32>[16] (256 B)',
     mechanics: [
-      'Runs YOLOv8n object detection asynchronously in a Web Worker with 320×320 letterbox preprocessing and NMS filtering.',
-      'Packs up to 8 detections into a 256-byte BoxBuffer (array<vec4<f32>, 16>: rect [x0,y0,x1,y1] + meta [score,classId,0,0]).',
+      'Runs YOLOv8n/YOLO11n object detection asynchronously in a Web Worker with 640×640 letterbox preprocessing and Greedy NMS (8,400 anchors → top 8).',
+      'Packs up to 8 detections into a 256-byte BoxBuffer (array<vec4<f32>, 16>: rect [x0,y0,x1,y1] + boxInfo [score,classId,0,0]).',
       'Separates semantic box localization from pixel extraction so downstream GPU shaders read coordinates directly from VRAM.',
       'Feeds roiCrop.wgsl for zero-readback GPU cropping and render.wgsl Mode 10 for selective refraction and corner-bracket telemetry.',
     ],
@@ -216,10 +216,10 @@ export const NODE_TECH_DOCS: Record<ExtendedNodeKind, NodeTechDoc> = {
   roiCrop: {
     laneLabel: 'FAST GPU · 60–120 Hz',
     memoryDomain: 'GPU_VRAM',
-    contract: 'frameTex + BoxBuffer (0.25 KB) -> rgba8unorm 320×320 (410 KB)',
+    contract: 'frameTex + BoxBuffer (256 B) -> rgba8unorm 320×320 (410 KB)',
     mechanics: [
-      'Pure WGSL compute shader that reads primary detection boxes[0] directly from the GPU BoxBuffer.',
-      'Samples frameTex with hardware bilinear filtering and writes an aspect-normalized 320×320 rgba8unorm crop straight into VRAM.',
+      'Pure WGSL compute shader that reads primary detection boxes[0] and score boxes[1].x directly from the GPU BoxBuffer.',
+      'Samples frameTex with hardware bilinear filtering and writes a stretched 320×320 rgba8unorm ROI crop straight into VRAM.',
       'Eliminates 2D canvas drawImage() / getImageData() roundtrips, establishing a zero-readback multi-model cascade primitive.',
       'Falls back cleanly to a centered crop when no detection exceeds confidence threshold so downstream bindings stay deterministic.',
     ],
@@ -385,8 +385,8 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
             toLabel,
             portType,
             format: 'rgba8unorm (32 bpp) → CPU Float32',
-            dimensions: `960×540 → ${modelSize}×${modelSize}`,
-            vramKB: 2073,
+            dimensions: `Source → ${modelSize}×${modelSize}`,
+            vramKB: 2074,
             cadenceHz: formatSlowHz(slowDepthMs, 'Slow Lane (Standby)'),
             transferPath: 'VRAM → CPU Heap Readback → ORT Tensor → VRAM',
             isReadback: true,
@@ -401,7 +401,7 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
             portType,
             format: 'rgba8unorm → GPUBuffer fp32 NCHW',
             dimensions: `960×540 → [1,3,${modelSize},${modelSize}]`,
-            vramKB: 2073,
+            vramKB: 2074,
             cadenceHz: formatSlowHz(slowDepthMs, 'Slow Lane (Standby)'),
             transferPath: 'VRAM → packDepth.wgsl → WebGPU ORT Tensor (Zero-Copy)',
             isReadback: false,
@@ -414,10 +414,10 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
           toLabel,
           portType,
           format: 'rgba8unorm → Transferable ImageBitmap',
-          dimensions: `960×540 → ${modelSize}×${modelSize}`,
-          vramKB: 2073,
+          dimensions: `Source → ${modelSize}×${modelSize}`,
+          vramKB: 2074,
           cadenceHz: formatSlowHz(slowDepthMs, 'Slow Lane (Standby)'),
-          transferPath: 'VRAM → Transferable ImageBitmap → Worker GPUDevice',
+          transferPath: 'Source → Transferable ImageBitmap → Worker GPUDevice',
           isReadback: false,
           notes: `Worker-isolated WebGPU inference (${patchTokens.toLocaleString()} ViT patches) decouples slow dispatch latency from main-thread ${formatDisplayHz(displayFps)} pacing.`,
         };
@@ -430,10 +430,10 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
           toLabel,
           portType,
           format: 'rgba8unorm → Transferable ImageBitmap',
-          dimensions: `960×540 → ${maskSize}×${maskSize}`,
-          vramKB: 2073,
+          dimensions: `Source → ${maskSize}×${maskSize}`,
+          vramKB: 2074,
           cadenceHz: formatSlowHz(maskMs, 'Slow Lane (Idle)'),
-          transferPath: 'VRAM → Transferable ImageBitmap → Worker MODNet',
+          transferPath: 'Source → Transferable ImageBitmap → Worker MODNet',
           isReadback: false,
           notes: `Async MODNet portrait matte worker ingests ${maskSize}×${maskSize} frames without blocking fast GPU shaders.`,
         };
@@ -446,10 +446,10 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
           toLabel,
           portType,
           format: 'rgba8unorm → Transferable ImageBitmap',
-          dimensions: '960×540 → 192×192',
-          vramKB: 2073,
+          dimensions: 'Source → 192×192',
+          vramKB: 2074,
           cadenceHz: formatSlowHz(poseMs, 'Slow Lane (Idle)'),
-          transferPath: 'VRAM → Transferable ImageBitmap → Worker MoveNet',
+          transferPath: 'Source → Transferable ImageBitmap → Worker MoveNet',
           isReadback: false,
           notes: 'Async MoveNet Lightning worker resizes to 192×192 off the main thread and returns 17 COCO keypoints.',
         };
@@ -462,12 +462,12 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
           toLabel,
           portType,
           format: 'rgba8unorm → Transferable ImageBitmap',
-          dimensions: '960×540 → 320×320',
-          vramKB: 2073,
+          dimensions: 'Source → 640×640',
+          vramKB: 2074,
           cadenceHz: formatSlowHz(detectMs, 'Slow Lane (Idle)'),
-          transferPath: 'VRAM → Transferable ImageBitmap → Worker YOLOv8n',
+          transferPath: 'Source → Transferable ImageBitmap → Worker YOLOv8n',
           isReadback: false,
-          notes: 'Async YOLOv8n worker runs 320×320 letterbox detection and publishes compact BoxBuffer coordinates to VRAM.',
+          notes: 'Async YOLOv8n worker runs 640×640 letterbox detection (8,400 anchors → Greedy NMS) and publishes a 256 B BoxBuffer to VRAM.',
         };
       }
 
@@ -478,7 +478,7 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
         portType,
         format: 'rgba8unorm (32 bpp)',
         dimensions: '960×540',
-        vramKB: 2073,
+        vramKB: 2074,
         cadenceHz: fastHz,
         transferPath: 'VRAM → VRAM (Zero-Copy BindGroup)',
         isReadback: false,
@@ -514,12 +514,12 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
           toLabel,
           portType,
           format: 'rgba16float (64 bpp)',
-          dimensions: '320×180',
-          vramKB: 461,
-          cadenceHz: `${formatDisplayHz(displayFps)} (Analytical GPU)`,
+          dimensions: '960×540 (anchor 320×180)',
+          vramKB: 4147,
+          cadenceHz: `${formatDisplayHz(displayFps)} write · cadence-sampled`,
           transferPath: 'VRAM → VRAM (Zero-Copy Synth Depth)',
           isReadback: false,
-          notes: 'Exact procedural depth written on GPU alongside synthetic RGB—zero inference lag, useful as ground-truth reference.',
+          notes: 'Exact analytical depth written by synth.wgsl at 960×540 (4,147 KB) and downsampled into the 320×180 anchor on cadence ticks—zero neural lag.',
         };
       }
 
@@ -536,12 +536,14 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
         transferPath: isReadback
           ? 'CPU Heap → queue.writeBuffer → unpackDepth.wgsl → VRAM'
           : ioMode === 'zero-copy'
-            ? 'VRAM Tensor → unpackDepth.wgsl → warpDepth.wgsl (Zero-Copy)'
-            : 'Worker Float32Array → queue.writeBuffer → warpDepth.wgsl → VRAM',
+            ? 'VRAM Tensor → depthBounds.wgsl → unpackDepth.wgsl → warpDepth.wgsl'
+            : 'Worker Float32Array → queue.writeBuffer → unpackDepth.wgsl → warpDepth.wgsl',
         isReadback,
         notes: isReadback
           ? 'READBACK TAX: Depth tensor was copied back to CPU before GPU re-upload. Switch to Worker Isolated or Zero-Copy.'
-          : 'GPU min/max normalized depth anchor warped in a single edge-preserving hop every display frame for 120 Hz alignment.',
+          : ioMode === 'zero-copy'
+            ? 'GPU min/max normalized depth anchor warped in a single edge-preserving hop every display frame for 120 Hz alignment.'
+            : 'Worker-smoothed normalized depth anchor uploaded once per slow tick, then warped on GPU every display frame for 120 Hz alignment.',
       };
     }
 
@@ -570,11 +572,11 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
         portType,
         format: 'storage<vec4<f32>[17]> (16 B/pt)',
         dimensions: '17 keypoints (272 B)',
-        vramKB: 0.27,
+        vramKB: 272 / 1024,
         cadenceHz: formatSlowHz(poseMs, 'Idle (Not Loaded)'),
         transferPath: 'Worker Float32Array (272 B) → queue.writeBuffer → GPU Storage',
         isReadback: false,
-        notes: '17 COCO keypoints packed as (u, v, score, speed); tiny 0.27 KB transfer directly feeds GPU feedback orbs and dipole fields.',
+        notes: '17 COCO keypoints packed as (u, v, score, speed); tiny 272 B transfer directly feeds GPU feedback orbs and dipole fields.',
       };
     }
 

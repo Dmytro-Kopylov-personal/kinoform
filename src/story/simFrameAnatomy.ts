@@ -585,7 +585,7 @@ export class SimFrameAnatomy {
         `<strong>Frame ${f.pts} (${f.kind})</strong>: requires <strong>${chain.length} decode${chain.length === 1 ? '' : 's'}</strong> (${chainStr} · ${totalKb} KB vs 8,294 KB raw = ${ratio}× smaller) — ${orderNote}`;
     } else if (this.rangeMode === 'correct') {
       this.captionEl.innerHTML =
-        `<strong>NV12 (YUV 4:2:0)</strong>: full-res Y (2.07 MB) + quarter-sample UV (1.04 MB) = <strong>3.11 MB/frame</strong> vs 8.29 MB RGBA (62% less GPU memory).`;
+        `<strong>NV12 (YUV 4:2:0)</strong>: full-res Y (2.07 MB) + quarter-sample UV (1.04 MB) = <strong>3.11 MB/frame</strong> vs 8.29 MB RGBA (62% less GPU memory; preview exaggerates 2×2 chroma blocks to 4×4 for visibility).`;
     } else {
       this.captionEl.innerHTML =
         `<strong>Color-range bug</strong>: TV limited-range Y (16–235) read as full 0–255 lifts true #000 blacks into muddy gray — WebGPU’s importExternalTexture avoids this automatically.`;

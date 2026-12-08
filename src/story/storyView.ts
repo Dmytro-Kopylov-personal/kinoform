@@ -244,10 +244,11 @@ interface StoryDomRefs {
   ch3LoadDepthHint: HTMLButtonElement;
   ch3StatusNote: HTMLElement;
 
-  // Chapter 04 controls
+  // Chapter 08 (slot ch4) controls
   ch4ViewBtns: Map<'refract' | 'contours' | 'trails', HTMLButtonElement>;
   ch4IntensitySlider: HTMLInputElement;
   ch4IntensityVal: HTMLElement;
+  ch4LoadDepthHint: HTMLButtonElement;
   ch4LoadMask: HTMLButtonElement;
   ch4StatusNote: HTMLElement;
 
@@ -310,7 +311,7 @@ export class StoryView {
         const desc = document.createElement('p');
         desc.className = 'story-nogpu-desc';
         desc.textContent =
-          'Part I interactive Canvas2D simulations and the 12-stage Reference work in any browser. Open Kinoform in Chrome/Edge 113+ or Safari 26+ with WebGPU enabled to run live WGSL shaders and ONNX WebGPU models.';
+          'Part I interactive Canvas2D simulations and the 12-stage Reference work in any browser. Open Kinoform in Chrome/Edge 113+, Safari 26+, or Firefox 141+ (Win) / 147+ (macOS) with WebGPU enabled to run live WGSL shaders and ONNX WebGPU models.';
         overlay.append(title, desc);
         slot.appendChild(overlay);
       }
@@ -476,6 +477,13 @@ export class StoryView {
     }
     setTextIfChanged(r.ch4IntensityVal, state.intensity.toFixed(2));
 
+    r.ch4LoadDepthHint.hidden = !this.hasWebGpu || state.depthReady;
+    r.ch4LoadDepthHint.disabled = !this.hasWebGpu || state.depthLoading;
+    setTextIfChanged(
+      r.ch4LoadDepthHint,
+      state.depthLoading ? 'Loading Depth…' : 'Load Depth',
+    );
+
     r.ch4LoadMask.disabled = !this.hasWebGpu || state.maskLoading || state.maskReady;
     setTextIfChanged(
       r.ch4LoadMask,
@@ -625,6 +633,7 @@ export class StoryView {
       ch4ViewBtns,
       ch4IntensitySlider: this.must<HTMLInputElement>('[data-input="ch4-intensity"]'),
       ch4IntensityVal: this.must<HTMLElement>('[data-readout="ch4-intensity"]'),
+      ch4LoadDepthHint: this.must<HTMLButtonElement>('[data-action="ch4-load-depth"]'),
       ch4LoadMask: this.must<HTMLButtonElement>('[data-action="load-mask"]'),
       ch4StatusNote: this.must<HTMLElement>('[data-status="ch4"]'),
 
@@ -842,6 +851,14 @@ export class StoryView {
           setTextIfChanged(r.ch4IntensityVal, val.toFixed(2));
           this.callbacks.onSetIntensity(val);
         }
+      },
+      { signal },
+    );
+    r.ch4LoadDepthHint.addEventListener(
+      'click',
+      () => {
+        this.ensureChapterActive('ch4');
+        this.callbacks.onLoadDepth();
       },
       { signal },
     );
@@ -1066,10 +1083,12 @@ video.requestVideoFrameCallback(onVideoFrame);`,
   error: (err) => console.error('Decode error:', err),
 });
 
-// Always enforce backpressure before feeding demuxed EncodedVideoChunks
-if (decoder.decodeQueueSize < 8) {
-  decoder.decode(encodedChunk);
-}`,
+// Apply pull backpressure before feeding demuxed EncodedVideoChunks —
+// NEVER drop a compressed chunk mid-GOP or dependent P/B frames corrupt until the next IDR!
+while (decoder.decodeQueueSize >= 8) {
+  await new Promise<void>((r) => decoder.addEventListener('dequeue', () => r(), { once: true }));
+}
+decoder.decode(encodedChunk);`,
       },
       {
         id: 'webrtc-transform',
@@ -1097,24 +1116,40 @@ self.onrtctransform = (event) => {
         id: 'worker',
         label: 'Kinoform · Worker-Isolated Depth Session',
         lang: 'ts',
-        code: `// Dedicated Worker owns its own GPUDevice so 47 ms ViT passes never stall 120 Hz display.
-// Note: OffscreenCanvas getImageData() on a tiny 252×252 crop is only 0.25 MB (~1 ms off-thread),
-// completely unlike pulling 8.3 MB @ 60 Hz on the main UI thread!
+        code: `// Dedicated Worker owns its own GPUDevice so 17–82 ms ViT passes never stall 120 Hz display.
+// Request adapter limits up front so large ONNX weight storage buffers never fail allocation:
+const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+const device = await adapter!.requestDevice({
+  requiredFeatures: adapter!.features.has('shader-f16') ? ['shader-f16'] : [],
+  requiredLimits: {
+    maxStorageBufferBindingSize: adapter!.limits.maxStorageBufferBindingSize,
+    maxBufferSize: adapter!.limits.maxBufferSize,
+  },
+});
+ort.env.webgpu.device = device;
+ort.env.wasm.numThreads = 1; // Never spawn em-pthread sub-workers under COOP/COEP
+
 const session = await ort.InferenceSession.create(modelBytes, {
   executionProviders: ['webgpu'],
   graphOptimizationLevel: 'all',
 });
 
 self.onmessage = async ({ data }) => {
-  const { bitmap, seqId } = data;
+  const { frameBitmap, modelSize, seqId } = data; // Full frame resized to modelSize (e.g. 252×252)
+  const tensor = packBitmapToNchwFloat32(frameBitmap, modelSize); // FP32 ImageNet mean/std
   try {
-    const tensor = preprocessSmallCropToNchw(bitmap); // 252×252 ImageNet mean/std
     const out = await session.run({ pixel_values: tensor });
-    // Relative inverse depth -> EMA-smoothed [0, 1] float array to prevent flicker
-    const depth = normalizeWithEmaBounds(out.predicted_depth.data);
-    self.postMessage({ type: 'result', seqId, depth }, [depth.buffer]);
+    try {
+      // WebGPU outputs live in VRAM — always use async getData() (never sync .data)!
+      const raw = (await out.predicted_depth.getData()) as Float32Array;
+      const depth = normalizeWithEmaBounds(raw); // EMA bounds prevent contrast flicker
+      self.postMessage({ type: 'result', seqId, depth }, [depth.buffer]);
+    } finally {
+      for (const t of Object.values(out)) t.dispose(); // Prevent silent VRAM leaks
+    }
   } finally {
-    bitmap.close(); // Release GPU-backed ImageBitmap immediately
+    tensor.dispose();
+    frameBitmap.close(); // Release GPU-backed ImageBitmap immediately
   }
 };`,
       },
@@ -1123,14 +1158,26 @@ self.onmessage = async ({ data }) => {
         label: 'Alternative · Shared-Device Zero-Copy IO Binding',
         lang: 'ts',
         code: `// Kinoform also supports sharing one GPUDevice directly with ONNX Runtime WebGPU
-// (0 CPU readbacks — packDepth.wgsl writes NCHW FP32 straight into a GPUBuffer):
+// (0 CPU readbacks — packDepth.wgsl writes NCHW FP32 straight into modelInputBuf):
 ort.env.webgpu.device = gpuDevice;
+const session = await ort.InferenceSession.create(modelBytes, {
+  executionProviders: ['webgpu'],
+  preferredOutputLocation: 'gpu-buffer', // Keep predicted_depth strictly in VRAM!
+  graphOptimizationLevel: 'all',
+});
+
 const inputTensor = ort.Tensor.fromGpuBuffer(modelInputBuf, {
   dataType: 'float32',
   dims: [1, 3, modelSize, modelSize],
 });
-// Tradeoff: zero CPU copies, but heavy ViT compute shares the main GPU queue with display!
-const out = await session.run({ pixel_values: inputTensor });`,
+try {
+  // Tradeoff: zero CPU copies, but heavy ViT compute shares the main GPU queue with display!
+  const out = await session.run({ pixel_values: inputTensor });
+  const depthGpuBuf = out.predicted_depth.gpuBuffer; // Feed directly into depthBounds.wgsl
+  // Dispose out.predicted_depth right after device.queue.submit() consumes depthGpuBuf!
+} finally {
+  inputTensor.dispose();
+}`,
       },
     ]);
 
@@ -1222,11 +1269,11 @@ self.onmessage = async ({ data }) => {
 //   Cross-Origin-Opener-Policy: same-origin
 //   Cross-Origin-Embedder-Policy: require-corp
 //
-// On static hosts without those headers (e.g., default GitHub Pages),
-// WebGPU still works at full speed — just keep WASM fallback single-threaded:
-if (!self.crossOriginIsolated) {
-  ort.env.wasm.numThreads = 1; // Prevents SharedArrayBuffer runtime errors
-}`,
+// WebGPU runs at full speed WITHOUT COOP/COEP (including on default GitHub Pages).
+// Inside bundled module Workers, Kinoform also pins numThreads = 1 so COOP/COEP
+// never spawns nested em-pthread sub-workers that collide with custom onmessage handlers:
+ort.env.wasm.proxy = false;
+ort.env.wasm.numThreads = 1;`,
       },
     ]);
 
@@ -1301,12 +1348,14 @@ encoder.configure({
 
 // Use real elapsed microseconds (never frameIndex * 16_667, which drifts on 120 Hz or skips)
 const startMs = performance.now();
-function captureRenderedFrame(gpuCanvas: HTMLCanvasElement, frameCount: number) {
+let encodedCount = 0;
+function captureRenderedFrame(gpuCanvas: HTMLCanvasElement) {
   if (encoder.encodeQueueSize >= 4) return; // Backpressure prevents encoder OOM
   const timestampUs = Math.round((performance.now() - startMs) * 1000);
   // Capture synchronously right after GPU queue.submit() in the same frame!
   const frame = new VideoFrame(gpuCanvas, { timestamp: timestampUs });
-  encoder.encode(frame, { keyFrame: frameCount % 120 === 0 });
+  encoder.encode(frame, { keyFrame: encodedCount % 120 === 0 });
+  encodedCount += 1;
   frame.close();
 }`,
       },
@@ -1355,7 +1404,7 @@ fn projectDepth(@builtin(global_invocation_id) gid: vec3<u32>) {
   let v = clamp(textureSampleLevel(accumFlowTex, linearSampler, uv, 0.0).xy * params.advectGain, vec2(-0.25), vec2(0.25));
   let warpedAnchor = sampleDepthEdgePreserving(srcDepthTex, clamp(uv - v, vec2(0.0), vec2(1.0)));
   let prevWarped = textureSampleLevel(prevDisplayTex, linearSampler, uv, 0.0);
-  // Short 3-frame crossfade eliminates any residual pop when a fresh anchor lands
+  // 4-frame initial crossfade (alpha=0.32 for frames < 4, then 0.58 EMA) eliminates residual pop
   textureStore(dstDepthTex, vec2<i32>(gid.xy), mix(prevWarped, warpedAnchor, params.blendAlpha));
 }`,
       },
@@ -1511,7 +1560,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            If you have never worked with video in the browser, the single most useful mental model is also the most surprising:
+            The single most useful mental model for browser video is also the most counterintuitive:
             a video file is <strong>not</strong> a stack of PNGs waiting for JavaScript to read, and even a decoded frame is <strong>not</strong> an array of RGB pixels.
           </p>
 
@@ -1524,24 +1573,65 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <h3 class="story-h3">1. The Shipping Crate and the Dependency Graph</h3>
 
+          <p>
+            Two different layers sit inside every video file, and conflating them causes half of all browser video failures:
+          </p>
+
           <ul class="story-list">
             <li>
-              <strong>Container (MP4, WebM):</strong> the outer envelope that interleaves audio and video tracks, stores presentation timestamps, and carries a seek index (the <code>moov</code> atom in MP4, or <code>Cues</code> in WebM). It knows nothing about pixels; a lightweight binary parser called a <strong>demuxer</strong> strips this envelope to extract individual compressed packets + timestamps.
-              <em>Practical gotcha:</em> many encoders write MP4’s <code>moov</code> index at the <strong>end</strong> of the file — unless remuxed with <code>faststart</code> (which moves the index to byte 0), the browser must issue an extra partial HTTP Range request to the tail of the file before decoding frame 1.
+              <strong>Container ≠ Codec (The <code>.mp4</code> Fallacy):</strong> <strong>MP4</strong> (<code>ISO BMFF</code>) and <strong>WebM</strong> (<code>EBML/Matroska</code>) are only multiplexed shipping manifests — they interleave audio and video tracks, store timestamps, and carry a seek index, knowing nothing about pixels. The exact same <code>.mp4</code> envelope can carry <code>H.264</code> (<code>avc1</code>), <code>HEVC</code> (<code>hvc1</code>), <code>AV1</code> (<code>av01</code>), or <code>VP9</code> (<code>vp09</code>). That is why <code>canPlayType('video/mp4')</code> lies: whether OS hardware silicon can decode a stream depends on the full <strong>codec profile, level, and bit-depth string</strong> (for example, <code>avc1.640028</code> is H.264 High Profile Level 4.0 8-bit, whereas 10-bit <code>avc1.6E0028</code> is rejected by many hardware decoders).
             </li>
             <li>
-              <strong>Compressed Bitstream (H.264, VP9, AV1, HEVC):</strong> codecs shrink video 100×–300× into discrete packets (called <strong>NAL units</strong> — Network Abstraction Layer packets — in H.264/HEVC, each carrying either decoder setup headers like <code>SPS/PPS</code> or a compressed frame slice) grouped into <strong>GOPs (Groups of Pictures)</strong> made of three frame types:
-              <strong>I-frames</strong> (full self-contained keyframes — the only places you can jump to directly on a seek),
-              <strong>P-frames</strong> (motion vectors + residual diffs from an earlier frame), and
-              <strong>B-frames</strong> (bi-directional diffs that reference <em>both</em> past and future frames).
+              <strong>Inside an MP4 (<code>ftyp</code>, <code>moov</code>, <code>mdat</code> &amp; <code>fMP4</code>):</strong> An MP4 file is a flat tree of length-prefixed boxes (“atoms”). <code>ftyp</code> declares file brands, <code>mdat</code> holds the raw compressed packet payload (99.8% of the file), and <code>moov</code> holds the seek index (<code>stbl</code> sample tables) plus codec setup headers. Because encoders do not know every chunk’s byte size until encoding finishes, most default to writing <code>moov</code> at the <strong>end</strong> of the file — forcing browsers to issue an extra HTTP Range request to the tail before decoding frame 1. Remuxing with <code>-movflags +faststart</code> moves <code>moov</code> to byte 0 and shifts every <code>stco</code>/<code>co64</code> chunk offset forward by <code>sizeof(moov)</code>. Streaming pipelines (MSE / HLS / DASH) and crash-safe recorders instead use <strong>fragmented MP4 (<code>fMP4</code>)</strong>, slicing media into self-contained <code>moof</code> + <code>mdat</code> chunks so playback can start immediately without a global index.
+            </li>
+            <li>
+              <strong>Elementary Bitstream Framing &amp; Extradata (<code>AVCC</code> vs. <code>Annex B</code>):</strong> Inside <code>mdat</code>, codecs shrink pixels 100×–300× into discrete packets (<strong>NAL units</strong> in H.264/HEVC). Before decoding frame 1, the silicon requires out-of-band setup headers: <strong><code>SPS</code></strong> (Sequence Parameter Set: coded dimensions, <code>4:2:0</code> chroma, bit depth, max reference frames) and <strong><code>PPS</code></strong> (Picture Parameter Set: entropy coding &amp; quantization defaults). Here lies the #1 WebCodecs integration bug: MP4 stores H.264 in <strong>AVCC format</strong> (4-byte big-endian length prefixes per NAL, with <code>SPS/PPS</code> stripped out into <code>moov</code>’s <code>avcC</code> box and passed via <code>VideoDecoderConfig.description</code>), whereas raw streams and WebRTC use <strong>Annex B</strong> (<code>0x00000001</code> start codes with <code>SPS/PPS</code> inline before keyframes). Mismatching the two fails silently or throws <code>EncodingError</code>.
+            </li>
+            <li>
+              <strong>GOP Dependency Graph, IDR Seeking &amp; DPB Reorder Delay:</strong> Compressed frames form <strong>GOPs (Groups of Pictures)</strong> of <strong>I-frames</strong> (self-contained), <strong>P-frames</strong> (forward motion + residual diffs), and <strong>B-frames</strong> (bi-directional diffs referencing <em>both</em> past and future frames). Only an <strong>IDR</strong> (Instantaneous Decoder Refresh) keyframe flushes the hardware <strong>Decoded Picture Buffer (DPB)</strong> — plain open-GOP I-frames still allow trailing B-frames to reference pre-I frames — making IDR frames the only clean seek and splice boundaries. Because a B-frame cannot decode until its future P-frame arrives, <strong>Decode Timestamp (DTS) ≠ Presentation Timestamp (PTS)</strong>: a 2-B-frame hierarchy forces <code>33–133 ms</code> of DPB reorder buffering (which is why WebRTC and cloud gaming strip B-frames so <code>DTS == PTS</code>), and seeking mid-GOP can force the decoder to chew through 30+ ancestor frames just to reconstruct one target frame.
             </li>
           </ul>
 
-          <p>
-            B-frames introduce one of video’s strangest invariants: <strong>Decode Timestamp (DTS) ≠ Presentation Timestamp (PTS)</strong>.
-            If Frame 1 (<code>B</code>) depends on Frame 3 (<code>P</code>), the wire stream must deliver and decode Frame 3 <em>before</em> Frame 1, then reorder them in a small buffer before presenting them to your screen.
-            It is also why seeking to an arbitrary frame in a 2-second GOP can force the hardware decoder to silently decode 30+ ancestor frames just to reconstruct the single frame you asked for.
-          </p>
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 168" role="img" aria-label="MP4 box layout comparing trailing moov, faststart moov at byte 0, and fragmented fMP4 streaming chunks">
+              <text x="18" y="20" class="dg-eyebrow" fill="#38bdf8">INSIDE THE SHIPPING CRATE · MP4 BOX LAYOUT (ISO BMFF)</text>
+
+              <!-- Row 1: Default trailing moov -->
+              <text x="18" y="45" class="dg-micro" fill="#fb7185">DEFAULT ENCODER (TRAILING moov)</text>
+              <rect x="18" y="52" width="54" height="26" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="45" y="69" text-anchor="middle" class="dg-micro" fill="#38bdf8">ftyp</text>
+              <rect x="76" y="52" width="470" height="26" rx="4" class="dg-box" stroke="#1e293b" />
+              <text x="311" y="69" text-anchor="middle" class="dg-sub">mdat · raw compressed NAL packets (AVCC length-prefixed, 99.8% of file)</text>
+              <rect x="550" y="52" width="136" height="26" rx="4" fill="rgba(251,113,133,0.14)" stroke="#fb7185" />
+              <text x="618" y="69" text-anchor="middle" class="dg-micro" fill="#fb7185">moov (stbl + avcC)</text>
+              <text x="696" y="69" class="dg-sub" fill="#fb7185">extra Range fetch!</text>
+
+              <!-- Row 2: Faststart -->
+              <text x="18" y="102" class="dg-micro" fill="#34d399">FAST-START (-movflags +faststart) &amp; FRAGMENTED STREAMING (fMP4)</text>
+              <rect x="18" y="110" width="46" height="26" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="41" y="127" text-anchor="middle" class="dg-micro" fill="#38bdf8">ftyp</text>
+              <rect x="68" y="110" width="118" height="26" rx="4" fill="rgba(52,211,153,0.14)" stroke="#34d399" />
+              <text x="127" y="127" text-anchor="middle" class="dg-micro" fill="#34d399">moov (byte 0)</text>
+              <rect x="190" y="110" width="212" height="26" rx="4" class="dg-box" stroke="#1e293b" />
+              <text x="296" y="127" text-anchor="middle" class="dg-sub">mdat (stco offsets shifted)</text>
+
+              <line x1="416" y1="108" x2="416" y2="140" stroke="rgba(148,163,184,0.22)" stroke-width="1" />
+
+              <!-- Fragmented fMP4 -->
+              <rect x="430" y="110" width="84" height="26" rx="4" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" />
+              <text x="472" y="127" text-anchor="middle" class="dg-micro" fill="#38bdf8">init moov</text>
+              <rect x="518" y="110" width="94" height="26" rx="4" class="dg-box" stroke="#fbbf24" />
+              <text x="565" y="127" text-anchor="middle" class="dg-micro" fill="#fbbf24">moof + mdat</text>
+              <rect x="616" y="110" width="94" height="26" rx="4" class="dg-box" stroke="#fbbf24" />
+              <text x="663" y="127" text-anchor="middle" class="dg-micro" fill="#fbbf24">moof + mdat</text>
+              <text x="720" y="127" class="dg-sub" fill="#fbbf24">MSE / HLS / live</text>
+
+              <text x="18" y="156" class="dg-sub">WebCodecs demuxer reads avcC (SPS/PPS) → VideoDecoderConfig.description, then feeds IDR/P/B NAL packets from mdat.</text>
+            </svg>
+            <figcaption>
+              A browser cannot decode a single pixel until it parses <code>moov</code> (or an <code>fMP4</code> init segment) for <code>SPS/PPS</code> extradata and sample timestamps.
+            </figcaption>
+          </figure>
 
           <h3 class="story-h3">2. Decoded Video Isn’t RGB — It’s YUV 4:2:0 (NV12)</h3>
 
@@ -1579,9 +1669,9 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               Hardware decoders own a small fixed pool of OS memory surfaces (often only 8–20 frames deep). Because V8’s garbage collector only sees the tiny 100-byte JS wrapper — not the 3 MB GPU surface pinned behind it — GC feels zero memory pressure. Forget to call <code>videoFrame.close()</code> explicitly and the pool fills up; the browser quietly stops delivering frames without throwing an exception.
             </p>
             <p>
-              <strong>Trap 2 — The 500 MB/s CPU bus detour &amp; expiring handles.</strong>
-              Calling <code>ctx2d.drawImage()</code> + <code>getImageData()</code> forces the GPU to convert <code>NV12 → RGBA</code>, stall the pipeline, and drag <strong>8.3 MB per 1080p frame</strong> (<code>~500 MB/s</code> at 60 fps) over the bus into JS RAM.
-              Instead, WebGPU’s <code>device.importExternalTexture()</code> binds the <code>NV12</code> surface directly in the GPU sampler — running BT.709 YUV→RGB conversion in hardware with zero copies. The catch: that handle <strong>expires at the end of the current JavaScript task</strong> so the browser can recycle the decoder surface, so you copy (“blit”) it once in a GPU shader (WGSL) into a persistent <code>GPUTexture</code> (we unpack WebGPU and WGSL in Chapter 04).
+              <strong>Trap 2 — The 500 MB/s host readback detour &amp; expiring handles.</strong>
+              Calling <code>ctx2d.drawImage()</code> + <code>getImageData()</code> forces the GPU to convert <code>NV12 → RGBA</code>, drain its command queue, and copy <strong>8.29 MB per 1080p frame</strong> (<code>~498 MB/s</code> at 60 fps) into JS RAM — crossing PCIe on discrete GPUs, or forcing a pipeline stall plus a tiled-YUV-to-linear-RGBA copy into the JS heap even on Apple Silicon unified memory (UMA).
+              Instead, WebGPU’s <code>device.importExternalTexture()</code> binds the <code>NV12</code> surface directly in the GPU sampler — running BT.709 YUV→RGB conversion in hardware with zero copies. The catch: for <code>&lt;video&gt;</code> sources that handle <strong>expires at the end of the current JavaScript task</strong> (and for <code>VideoFrame</code> sources as soon as <code>frame.close()</code> runs), so you copy (“blit”) it once in a GPU shader (WGSL) into a persistent <code>GPUTexture</code>.
             </p>
           </div>
 
@@ -1645,14 +1735,14 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
                   <td>GPU Sampler</td>
                   <td><code>GPUExternalTexture</code> (HW NV12→RGB)</td>
                   <td>Yes</td>
-                  <td>Zero-copy GPU ingest with automatic color-space handling; expires at end of current JS task.</td>
+                  <td>Zero-copy GPU ingest with automatic color-space handling; expires at end of task (<code>&lt;video&gt;</code>) or on <code>frame.close()</code> (<code>VideoFrame</code>).</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
           <p>
-            Below are the three idiomatic browser patterns you will actually reach for in production — notice how each one obeys the exact memory and lifetime rules above:
+            Below are the three idiomatic browser patterns you will reach for in production — Chapter 04 unpacks WebGPU objects (<code>CommandEncoder</code>, <code>BindGroup</code>), so for now focus on the 3-step lifetime: <strong>import → submit → close</strong> (and note <code>meta.mediaTime</code> is in seconds while <code>VideoFrame.timestamp</code> is in microseconds):
           </p>
 
           ${ch1CodeHtml}
@@ -1691,7 +1781,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <ul class="story-list">
             <li>
-              <strong>The Display VSync Clock (60 Hz / 120 Hz):</strong> driven by your monitor’s refresh crystal. Notice the immediate mismatch: cinema video runs at <code>24 fps</code> (or <code>23.976</code>), which does <em>not</em> divide evenly into <code>60 Hz</code> — forcing a <code>3:2</code> hold pattern (alternating 50 ms and 33 ms per frame, creating subtle motion judder) unless you are on a <code>120 Hz</code> display (exact <code>5:5</code> lock).
+              <strong>The Display VSync Clock (60 Hz / 120 Hz):</strong> driven by your monitor’s refresh crystal. Notice the immediate mismatch: cinema video runs at <code>24 fps</code> (or <code>23.976</code>), which does <em>not</em> divide evenly into <code>60 Hz</code> — forcing a <code>3:2</code> hold pattern (alternating 50 ms and 33 ms per frame, creating subtle motion judder) unless you are on a <code>120 Hz</code> display (exact <code>5-VSync</code> lock, <code>41.7 ms/frame</code>).
             </li>
             <li>
               <strong>The Media Presentation Clock (<code>VideoFrame.timestamp</code>):</strong> microsecond timestamps stamped by the camera or muxer. Phone cameras and screen recorders routinely produce <strong>Variable Frame Rate (VFR)</strong> video where consecutive frames are 28 ms, 34 ms, and 41 ms apart — fixed-step math immediately drifts out of sync.
@@ -1727,7 +1817,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            If you have never built high-frame-rate media software in JavaScript, here is the single architectural constraint that governs everything else:
+            One architectural constraint governs every high-frame-rate web app:
             <strong>the browser’s main thread is one single queue shared by everything the user can feel</strong> — JavaScript execution, DOM mutations, CSS layout, paint, scroll input, and <code>requestAnimationFrame</code>.
           </p>
 
@@ -1746,7 +1836,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <ul class="story-list">
             <li>
-              <strong>1. Structured Clone (<code>postMessage(data)</code>):</strong> serializes and deep-copies every byte into the Worker’s heap. Fine for small JSON control messages; disastrous for an 8.3 MB video frame.
+              <strong>1. Structured Clone (<code>postMessage(data)</code>):</strong> serializes and deep-copies every byte into the Worker’s heap. Fine for small JSON control messages; disastrous for multi-megabyte raw video frames.
             </li>
             <li>
               <strong>2. Transferables (<code>postMessage(msg, [handle])</code>):</strong> passes ownership in <strong>O(1) time with zero bytes copied</strong>. Works for <code>ArrayBuffer</code>, <code>ImageBitmap</code>, <code>VideoFrame</code>, and <code>OffscreenCanvas</code>. The sender’s handle immediately detaches (<code>byteLength === 0</code>) so two threads cannot race on the same memory.
@@ -1792,15 +1882,15 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <strong>Three GPU Resource Types:</strong> <code>GPUTexture</code> (hardware-filtered 2D/3D images), <code>GPUBuffer</code> with <code>STORAGE</code> usage (flat typed arrays for WGSL compute kernels &amp; ML tensors), and <code>UNIFORM</code> buffers (small read-only parameter structs aligned to 16-byte boundaries).
             </li>
             <li>
-              <strong>How a Compute Shader Actually Executes (<code>@workgroup_size(8, 8)</code>):</strong> On a CPU, processing a <code>960×540</code> image means looping serially over 518,400 pixels. On a GPU, you write a tiny <strong>WGSL</strong> function describing work for <em>one pixel</em> (<code>gid.xy</code>), then dispatch <code>120 × 68 = 8,160</code> workgroups of <code>8×8</code> threads (64 threads each) — thousands of cores execute every tile in parallel in fractions of a millisecond.
+              <strong>How a Compute Shader Actually Executes (<code>@workgroup_size(8, 8)</code>):</strong> On a CPU, processing a <code>1920×1080</code> frame means looping serially over 2.07 million pixels. On a GPU, you write a tiny <strong>WGSL</strong> function describing work for <em>one pixel</em> (<code>gid.xy</code>, converted to normalized <code>UV ∈ [0.0, 1.0]</code> via <code>(gid.xy + 0.5) / dims</code> so lookups land on exact texel centers), then dispatch <code>240 × 135 = 32,400</code> workgroups of <code>8×8</code> threads (64 threads each) in parallel.
             </li>
             <li>
-              <strong>Why Readbacks Destroy Frame Rate:</strong> Calling <code>stagingBuffer.mapAsync()</code> or <code>getImageData()</code> forces the CPU to wait until the GPU drains every queued pass and copies memory back over the bus — creating a giant idle <em>pipeline bubble</em> where neither processor is working.
+              <strong>Why Readbacks Destroy Frame Rate:</strong> Calling <code>stagingBuffer.mapAsync()</code> or <code>getImageData()</code> forces the CPU to wait until the GPU drains every queued pass — creating an idle <em>pipeline bubble</em> where neither processor is working.
             </li>
           </ul>
 
           <figure class="story-diagram-card">
-            <svg class="story-svg-diagram" viewBox="0 0 840 326" role="img" aria-label="GPU 8x8 parallel workgroup tiling above asynchronous CPU to GPU command pipelining versus a readback stall bubble">
+            <svg class="story-svg-diagram" viewBox="0 0 840 348" role="img" aria-label="GPU 8x8 parallel workgroup tiling above asynchronous CPU to GPU command pipelining versus a readback stall bubble">
               <defs>
                 <marker id="kf-arr-g-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
@@ -1832,8 +1922,8 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <rect x="274" y="32" width="548" height="90" rx="6" class="dg-box" stroke="#1e293b" />
               <text x="292" y="54" class="dg-title" fill="#f8fafc">One WGSL function runs for every pixel simultaneously</text>
               <text x="292" y="74" class="dg-sub">• Each highlighted 8×8 tile launches 64 GPU threads in lockstep (no serial JS loop).</text>
-              <text x="292" y="92" class="dg-sub">• For a 960×540 frame: 120 × 68 = 8,160 tiles execute across GPU cores in parallel.</text>
-              <text x="292" y="111" class="dg-badge" fill="#34d399">518,400 pixels processed in &lt;0.15 ms (vs. ~12 ms serial CPU loop)</text>
+              <text x="292" y="92" class="dg-sub">• For a 1920×1080 frame: 240 × 135 = 32,400 tiles execute across GPU cores in parallel.</text>
+              <text x="292" y="111" class="dg-badge" fill="#34d399">2.07M pixels processed in &lt;0.25 ms (vs. ~30 ms serial CPU loop)</text>
 
               <!-- Horizontal Band Divider -->
               <line x1="18" y1="138" x2="822" y2="138" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
@@ -1842,22 +1932,22 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <text x="18" y="158" class="dg-eyebrow" fill="#34d399">2A. ASYNC PIPELINING (ZERO READBACK) — CPU &amp; GPU OVERLAP SMOOTHLY</text>
               <text x="18" y="185" class="dg-sub">CPU</text>
               <rect x="64" y="170" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="78" y="185" class="dg-micro" fill="#38bdf8">Encode F1</text>
+              <text x="120" y="185" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F1</text>
               <rect x="200" y="170" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="214" y="185" class="dg-micro" fill="#38bdf8">Encode F2</text>
+              <text x="256" y="185" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F2</text>
               <rect x="336" y="170" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="350" y="185" class="dg-micro" fill="#38bdf8">Encode F3</text>
+              <text x="392" y="185" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F3</text>
               <text x="472" y="185" class="dg-badge" fill="#34d399">device.queue.submit() returns in &lt;0.1 ms</text>
 
               <text x="18" y="218" class="dg-sub">GPU</text>
               <rect x="132" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="148" y="218" class="dg-micro" fill="#f8fafc">Execute F1</text>
+              <text x="198" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F1</text>
               <rect x="272" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="288" y="218" class="dg-micro" fill="#f8fafc">Execute F2</text>
+              <text x="338" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F2</text>
               <rect x="412" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="428" y="218" class="dg-micro" fill="#f8fafc">Execute F3</text>
+              <text x="478" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F3</text>
               <rect x="552" y="203" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="568" y="218" class="dg-micro" fill="#f8fafc">Execute F4</text>
+              <text x="618" y="218" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F4</text>
 
               <path d="M120 192 L148 203" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
               <path d="M256 192 L284 203" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
@@ -1867,22 +1957,24 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <text x="18" y="252" class="dg-eyebrow" fill="#fb7185">2B. SYNCHRONOUS READBACK (mapAsync / getImageData) — PIPELINE STALL BUBBLE</text>
               <text x="18" y="279" class="dg-sub">CPU</text>
               <rect x="64" y="264" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="78" y="279" class="dg-micro" fill="#38bdf8">Encode F1</text>
+              <text x="120" y="279" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F1</text>
               <rect x="184" y="264" width="248" height="22" rx="4" fill="rgba(251,113,133,0.14)" stroke="#fb7185" stroke-dasharray="4 3" />
-              <text x="220" y="279" class="dg-micro" fill="#fb7185">CPU STALLED WAITING FOR GPU…</text>
+              <text x="308" y="279" text-anchor="middle" class="dg-micro" fill="#fb7185">CPU STALLED WAITING FOR GPU…</text>
               <rect x="440" y="264" width="112" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="454" y="279" class="dg-micro" fill="#38bdf8">Encode F2</text>
+              <text x="496" y="279" text-anchor="middle" class="dg-micro" fill="#38bdf8">Encode F2</text>
 
-              <text x="18" y="314" class="dg-sub">GPU</text>
-              <rect x="132" y="299" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="148" y="314" class="dg-micro" fill="#f8fafc">Execute F1</text>
-              <rect x="272" y="299" width="222" height="22" rx="4" fill="rgba(251,113,133,0.10)" stroke="#fb7185" stroke-dasharray="4 3" />
-              <text x="322" y="314" class="dg-micro" fill="#fb7185">GPU IDLE (BUBBLE)</text>
-              <rect x="502" y="299" width="132" height="22" rx="4" class="dg-box-accent" />
-              <text x="518" y="314" class="dg-micro" fill="#f8fafc">Execute F2</text>
+              <text x="18" y="331" class="dg-sub">GPU</text>
+              <rect x="132" y="316" width="132" height="22" rx="4" class="dg-box-accent" />
+              <text x="198" y="331" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F1</text>
+              <rect x="272" y="316" width="222" height="22" rx="4" fill="rgba(251,113,133,0.10)" stroke="#fb7185" stroke-dasharray="4 3" />
+              <text x="383" y="331" text-anchor="middle" class="dg-micro" fill="#fb7185">GPU IDLE (BUBBLE)</text>
+              <rect x="502" y="316" width="132" height="22" rx="4" class="dg-box-accent" />
+              <text x="568" y="331" text-anchor="middle" class="dg-micro" fill="#f8fafc">Execute F2</text>
 
-              <path d="M264 299 L434 286" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-g-red)" />
-              <text x="298" y="295" class="dg-micro" fill="#fb7185">mapAsync() resolves</text>
+              <!-- Clean orthogonal-curved arrow + halo pill so arrow never cuts across text -->
+              <path d="M264 316 C286 300, 412 302, 436 287" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-g-red)" />
+              <rect x="292" y="292" width="124" height="16" rx="4" fill="#07080c" stroke="rgba(251,113,133,0.4)" />
+              <text x="354" y="303" text-anchor="middle" class="dg-micro" fill="#fb7185">mapAsync() resolves</text>
             </svg>
             <figcaption>
               Top: a WGSL compute shader dispatches thousands of 8×8 thread tiles simultaneously across pixels. Bottom: WebGPU sustains 120 fps by overlapping CPU encoding with GPU execution; reading pixels back drains both queues.
@@ -1892,8 +1984,8 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">What Local Browser AI Actually Is (ONNX, Pixels → Tensors &amp; Cold Starts)</h3>
 
           <p>
-            If you have never deployed a local neural network inside a browser tab, strip away the hype — under the hood it is not magic.
-            An <code>.onnx</code> file is simply <strong>portable bytecode + binary weight constants</strong> (typically <code>12–50 MB</code> for fast vision models, downloaded once over HTTPS and cached locally in the Cache API or OPFS).
+            Deploying a local neural network inside a browser tab is far more concrete than most ML marketing makes it sound.
+            An <code>.onnx</code> file is simply <strong>portable compute-graph bytecode + binary weight constants</strong> (typically <code>12–50 MB</code> for fast vision models, downloaded once over HTTPS and cached locally in the Cache API or OPFS).
             Runtimes like <strong>ONNX Runtime Web</strong> compile that static graph of convolutions, matrix multiplies, and layer norms into <strong>WGSL compute shaders</strong> on WebGPU.
           </p>
 
@@ -1912,7 +2004,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               </defs>
 
               <!-- BAND 1: Tracing 1 Concrete Pixel -> NCHW Tensor -->
-              <text x="18" y="20" class="dg-eyebrow" fill="#38bdf8">1. ONE PIXEL TRACED END-TO-END · INTERLEAVED RGBA → PLANAR NCHW TENSOR</text>
+              <text x="18" y="20" class="dg-eyebrow" fill="#38bdf8">1. ONE PIXEL TRACED END-TO-END · INTERLEAVED RGBA → PLANAR NCHW (BATCH × CH × H × W)</text>
 
               <!-- Box 1: Raw Pixel -->
               <rect x="18" y="32" width="150" height="72" rx="6" class="dg-box" stroke="#38bdf8" />
@@ -1934,7 +2026,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <!-- Box 3: ImageNet Normalize -->
               <rect x="366" y="32" width="174" height="72" rx="6" class="dg-box" stroke="#fbbf24" />
               <text x="376" y="52" class="dg-title" fill="#fbbf24">(c − μ) / σ Norm</text>
-              <text x="376" y="72" class="dg-micro" fill="#fbbf24">[−1.16, +1.27, +2.44]</text>
+              <text x="376" y="72" class="dg-micro" fill="#fbbf24">[−1.16, +1.27, +2.52]</text>
               <text x="376" y="89" class="dg-sub">ImageNet mean / std</text>
 
               <path d="M540 68 L560 68" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ml-g)" />
@@ -1948,7 +2040,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <text x="693" y="72" text-anchor="middle" class="dg-micro" fill="#34d399">G plane</text>
               <rect x="736" y="60" width="74" height="18" rx="3" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" />
               <text x="773" y="72" text-anchor="middle" class="dg-micro" fill="#38bdf8">B plane</text>
-              <text x="576" y="95" class="dg-sub">Contiguous per-channel f32 / f16 buffer</text>
+              <text x="576" y="95" class="dg-sub">Contiguous per-channel f32 input buffer</text>
 
               <!-- Divider -->
               <line x1="18" y1="122" x2="822" y2="122" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
@@ -1966,7 +2058,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
               <rect x="222" y="156" width="180" height="82" rx="6" class="dg-box" stroke="#1e293b" />
               <text x="234" y="176" class="dg-title" fill="#e2e8f0">2. Parse &amp; Fuse</text>
-              <text x="234" y="194" class="dg-sub">Conv + BN + ReLU → 1 op</text>
+              <text x="234" y="194" class="dg-sub">Conv + Norm + Act → 1 op</text>
               <text x="234" y="210" class="dg-sub">Allocates VRAM arena</text>
               <text x="234" y="228" class="dg-micro" fill="#8b9bb4">Once at session init</text>
 
@@ -1984,10 +2076,10 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <text x="660" y="176" class="dg-title" fill="#34d399">4. Steady Loop</text>
               <text x="660" y="194" class="dg-sub">Cached GPU pipelines</text>
               <text x="660" y="210" class="dg-sub">Async in Web Worker</text>
-              <text x="660" y="228" class="dg-micro" fill="#34d399">15–47 ms / tick (∞)</text>
+              <text x="660" y="228" class="dg-micro" fill="#34d399">15–50 ms / tick (∞)</text>
             </svg>
             <figcaption>
-              Top: every pixel is scaled, normalized, and unpacked into planar channels before inference. Bottom: always measure latency <em>after</em> Frame 1 — initial WGSL shader compilation (and any dynamic resolution change) triggers a one-time multi-second spike.
+              Top: every pixel is scaled, normalized (ImageNet mean/std for ViTs; simple <code>[0, 1]</code> scaling for models like YOLOv8n), and unpacked into planar channels. Bottom: always measure latency <em>after</em> Frame 1 — initial WGSL shader compilation (and any dynamic resolution change) triggers a one-time multi-second spike.
             </figcaption>
           </figure>
 
@@ -2060,8 +2152,8 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <p>
             Even on WebGPU with <code>FP16</code> weights, modern vision models rarely fit inside an 8.33 ms display window.
-            In particular, <strong>Vision Transformers (ViTs)</strong> do not slide a small fixed 3×3 filter across pixels like classic CNNs — instead, they chop the resized image into <code>14×14</code> pixel <strong>patches (tokens)</strong> and run global self-attention comparing <em>every patch against every other patch</em> (O(N²)).
-            Hover over any patch below to inspect the self-attention web, switch between <code>FP16</code> and <code>FP32</code>, and step from <code>224px</code> up to <code>518px</code>:
+            In particular, <strong>Vision Transformers (ViTs)</strong> such as DINOv2 do not slide a small fixed 3×3 filter across pixels like classic CNNs — instead, they chop a resized multiple-of-14 image (<code>224..518 px</code> = <code>16×14..37×14</code>) into <code>14×14</code> pixel <strong>patches (tokens)</strong> and run global self-attention comparing <em>every patch against every other patch</em> (O(N²)).
+            Hover over any patch below to inspect the self-attention web, switch between <code>FP16</code> and <code>FP32</code> weights, and step from <code>224px</code> up to <code>518px</code>:
           </p>
 
           <div data-sim-host="vit-patch"></div>
@@ -2190,7 +2282,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <span class="story-act-kicker is-case">PART II · APPLIED CASE STUDY — KINOFORM</span>
           <h2 class="story-act-title">47 Milliseconds Inside an 8-Millisecond Window</h2>
           <p class="story-act-desc">
-            Everything in Part I applies to every browser tab you will ever build. Now let’s wire those exact primitives — zero-copy <code>NV12</code> ingest, dedicated WebGPU Workers, async compute queues, and 256-byte GPU buffers — into <strong>Kinoform</strong>, running live on your GPU below.
+            Part I applies to any browser video app. Part II wires those exact primitives into <strong>Kinoform</strong>, running live on your GPU right inside this page.
           </p>
         </div>
 
@@ -2203,16 +2295,18 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            In Part I we derived two hard laws: a 120 Hz display gives you <strong>8.33 ms</strong> per frame, and a Vision Transformer’s self-attention scales as <strong>O(N²)</strong> with input resolution.
-            Kinoform runs <strong>Depth Anything V2 Small</strong> inside an isolated WebGPU Worker (Chapter 03) while keeping its entire fast render lane under <strong>0.4 ms</strong> on the main GPU device (Chapter 04).
+            Kinoform pairs <strong>Depth Anything V2 Small</strong> inside an isolated WebGPU Worker (Chapter 03) with a <code>&lt;0.4 ms</code> fast WebGPU render lane on the main device (Chapter 04).
+            Note one intentional difference between a live shader stage and a video-only player: Kinoform drives continuous optical-flow and shader animation inside <code>rAF</code> (even for procedural synth or 30 fps webcams), whereas a pure video-processing pipeline should gate ingest and ML dispatch on <code>rVFC</code> as shown in Chapter 01.
           </p>
 
           <p>
-            Two engineering realities shape how this actually works in production. First, why is <code>OffscreenCanvas</code> preprocessing inside the Worker fast when Chapter 01 warned against <code>getImageData()</code>? Because resizing to <code>252×252</code> first shrinks the pixel footprint from <strong>8.3 MB</strong> down to <strong>0.25 MB</strong> (~1 ms off-thread at 15 Hz — 300× less bus traffic than 1080p60 on the main thread). Second, a single 2D camera has no LiDAR or stereo baseline, so <strong>monocular depth</strong> predicts a unitless <em>relative inverse-depth</em> map (near = bright, far = dark) whose raw min/max scale drifts slightly from frame to frame — Kinoform smooths those bounds with an exponential moving average (EMA) so visual contrast never flickers as objects move in or out of view.
+            Two engineering trades make the slow lane practical in production.
+            First, Kinoform supports both <strong>Worker-Isolated</strong> mode (resizing the full frame to <code>252×252</code> shrinks the per-tick pixel footprint to <code>0.25 MB</code> — ~1 ms off-thread at 15 Hz, <strong>~131× less bus traffic</strong> than 1080p60 on the main thread, while keeping the Worker’s <code>GPUDevice</code> completely isolated from 120 Hz display pacing) and <strong>Shared-Device Zero-Copy IO Binding</strong> (0 CPU readbacks via <code>packDepth.wgsl</code> + <code>fromGpuBuffer</code>, trading off shared GPU queue contention).
+            Second, because monocular depth from one camera predicts unitless <em>relative inverse depth</em> (near = bright, far = dark), Kinoform smooths per-frame min/max bounds with an exponential moving average (EMA) so contrast never flickers as subjects move.
           </p>
 
           <p>
-            Verify both laws live on your own GPU below. Click <strong>Load Depth Anything V2</strong>, step from <code>224px</code> up to <code>518px</code>, and toggle between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> (which forces main-thread host readbacks) to watch real display FPS and <code>p99</code> tail latency diverge in real time:
+            Test the pacing difference live on your GPU below. Click <strong>Load Depth Anything V2</strong>, step from <code>224px</code> up to <code>518px</code>, and toggle between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> (main-thread host readbacks) to watch real FPS and <code>p99</code> tail latency diverge:
           </p>
 
           ${ch2CodeHtml}
@@ -2275,7 +2369,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <p>
             To keep a 15–30 Hz model locked onto a 120 Hz video stream, the fast lane needs a per-pixel velocity vector <code>(u, v)</code> showing how the image moved since the previous frame.
-            <strong>Lucas-Kanade optical flow</strong> solves this from one clean assumption — <em>brightness constancy</em>: a patch of pixels keeps roughly the same luminance as it shifts slightly between consecutive frames (<code>I(x, y, t) ≈ I(x + u, y + v, t + 1)</code>). Comparing local spatial gradients (<code>∂I/∂x, ∂I/∂y</code>) against the temporal difference (<code>∂I/∂t</code>) inside a tiny <code>5×5</code> neighborhood solves a 2×2 linear system for <code>(u, v)</code> at every pixel in parallel.
+            <strong>Lucas-Kanade optical flow</strong> starts from <em>brightness constancy</em>: a patch keeps roughly the same luminance across consecutive frames (<code>I(x, y, t) ≈ I(x + u, y + v, t + 1)</code>). A single pixel yields only one equation (<code>Iₓ·u + Iᵧ·v + Iₜ = 0</code>) for two unknowns — the classic <strong>aperture problem</strong> — so aggregating spatial gradients (<code>∂I/∂x, ∂I/∂y</code>) against the temporal difference (<code>∂I/∂t</code>) across a <code>5×5</code> Gaussian window produces an overdetermined 2×2 linear system solved in parallel at every pixel.
           </p>
 
           <p>
@@ -2284,7 +2378,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </p>
 
           <figure class="story-diagram-card">
-            <svg class="story-svg-diagram" viewBox="0 0 840 202" role="img" aria-label="3-level coarse-to-fine optical flow pyramid shrinking a 16-pixel jump to 4 pixels at Level 2 then refining up to Level 0">
+            <svg class="story-svg-diagram" viewBox="0 0 840 202" role="img" aria-label="3-level coarse-to-fine optical flow pyramid shrinking a 16-pixel jump to 4 pixels at Level 2 then refining up to 16.2 pixels at Level 0">
               <defs>
                 <marker id="kf-arr-pyr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
@@ -2302,35 +2396,35 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <!-- Level 2: 64x36 (Coarse) -->
               <rect x="20" y="40" width="218" height="122" rx="7" class="dg-box" stroke="#fbbf24" />
               <text x="32" y="58" class="dg-title" fill="#fbbf24">LEVEL 2 · 64×36 (¼ Scale)</text>
-              <text x="32" y="73" class="dg-sub">16 px move shrinks to 4 px</text>
+              <text x="32" y="73" class="dg-sub">16 px move shrinks to 4.0 px</text>
               <!-- Visual mini pixel grid + 5x5 window + 4px vector -->
               <rect x="36" y="86" width="184" height="58" rx="4" fill="#070a12" stroke="rgba(148,163,184,0.18)" />
               <rect x="74" y="96" width="44" height="38" rx="3" fill="rgba(251,191,36,0.12)" stroke="#fbbf24" stroke-dasharray="3 2" />
               <circle cx="88" cy="115" r="4" fill="#8b9bb4" />
               <circle cx="110" cy="115" r="4" fill="#fbbf24" />
               <path d="M93 115 L105 115" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-pyr-a)" />
-              <text x="122" y="113" class="dg-micro" fill="#fbbf24">Δ = 4 px</text>
+              <text x="122" y="113" class="dg-micro" fill="#fbbf24">Δ = 4.0 px</text>
               <text x="122" y="126" class="dg-sub">fits 5×5 ✓</text>
 
               <!-- Arrow L2 -> L1 -->
               <path d="M238 101 L296 101" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-pyr-a)" />
-              <text x="267" y="91" text-anchor="middle" class="dg-micro" fill="#fbbf24">upsample ×2</text>
+              <text x="270" y="91" text-anchor="middle" class="dg-micro" fill="#fbbf24">×2 scale</text>
 
               <!-- Level 1: 128x72 (Mid) -->
               <rect x="302" y="40" width="218" height="122" rx="7" class="dg-box" stroke="#38bdf8" />
               <text x="314" y="58" class="dg-title" fill="#38bdf8">LEVEL 1 · 128×72 (½ Scale)</text>
-              <text x="314" y="73" class="dg-sub">Pre-warp by coarse guess (8 px)</text>
+              <text x="314" y="73" class="dg-sub">Pre-warp 8.0 px + 0.1 residual</text>
               <rect x="318" y="86" width="184" height="58" rx="4" fill="#070a12" stroke="rgba(148,163,184,0.18)" />
               <path d="M336 115 L392 115" class="dg-wire" stroke="#fbbf24" stroke-dasharray="3 2" />
               <path d="M392 115 L414 110" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-pyr-c)" />
               <circle cx="336" cy="115" r="3.5" fill="#8b9bb4" />
               <circle cx="418" cy="109" r="4" fill="#38bdf8" />
-              <text x="428" y="112" class="dg-micro" fill="#38bdf8">+1.5 px</text>
-              <text x="428" y="125" class="dg-sub">residual</text>
+              <text x="428" y="112" class="dg-micro" fill="#38bdf8">8.1 px</text>
+              <text x="428" y="125" class="dg-sub">+0.1 resid</text>
 
               <!-- Arrow L1 -> L0 -->
               <path d="M520 101 L578 101" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-pyr-c)" />
-              <text x="549" y="91" text-anchor="middle" class="dg-micro" fill="#38bdf8">upsample ×2</text>
+              <text x="552" y="91" text-anchor="middle" class="dg-micro" fill="#38bdf8">×2 scale</text>
 
               <!-- Level 0: 256x144 (Fine) -->
               <rect x="584" y="40" width="236" height="122" rx="7" class="dg-box-accent" />
@@ -2344,10 +2438,10 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <text x="720" y="109" class="dg-micro" fill="#34d399">16.2 px</text>
               <text x="720" y="123" class="dg-sub">sub-pixel</text>
 
-              <text x="20" y="186" class="dg-sub">Result: dense rgba16float velocity field (vx, vy, magnitude) feeds both inFlightAccum and sinceAnchorAccum every 8.33 ms.</text>
+              <text x="20" y="186" class="dg-sub">Result: dense rgba16float velocity field (vx, vy, magnitude, confidence) feeds both flow accumulators every frame.</text>
             </svg>
             <figcaption>
-              Why a pyramid beats single-scale flow: shrinking the image 4× turns fast motion into a tiny step that fits inside a 5×5 Lucas-Kanade window, then two refinement passes restore crisp silhouette boundaries.
+              Why a pyramid beats single-scale flow: shrinking the image 4× turns a fast 16 px jump into a 4 px step inside a 5×5 Lucas-Kanade window, then two ×2 refinement passes restore crisp silhouette boundaries.
             </figcaption>
           </figure>
 
@@ -2356,6 +2450,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <p>
             A natural first attempt is to warp <code>displayDepth[t−1]</code> by optical flow on every frame.
             Try it and your depth field turns to blurry soup within half a second: every bilinear texture sample slightly softens sharp edges, and warping an already-warped texture 60–120 times per second compounds that blur exponentially.
+            Notice also that every warp uses <strong>backward (pull) sampling</strong> (<code>srcUv = uv − flow</code>): each output thread asks where its pixel came from rather than scattering forward, avoiding output holes and GPU write-race contention.
           </p>
 
           <p>
@@ -2421,8 +2516,8 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </p>
 
           <p>
-            The same shift happens in browser video once neural perception stops returning CPU JSON arrays and instead publishes typed, GPU-resident fields — <code>DepthField</code>, <code>VectorField</code>, <code>MaskField</code>, and <code>PointBuffer</code> — synced to 120 Hz.
-            Instead of drawing flat debug boxes on top of video, every model output becomes a <strong>digital kinoform</strong> that shapes pixels directly inside a single WebGPU fragment pass.
+            The same mathematical principle translates directly into browser video once neural models publish typed, GPU-resident fields — <code>DepthField</code>, <code>VectorField</code>, <code>MaskField</code>, and <code>PointBuffer</code> — synced to 120 Hz.
+            Just as a physical kinoform’s local phase gradient (<code>∇φ</code>) steers incoming light rays, <code>render.wgsl</code> computes a 3×3 Sobel depth gradient (<code>∇d</code>) to tilt a virtual refractive glass normal — shaping the live video inside one WebGPU fragment pass instead of drawing flat debug boxes on top.
           </p>
 
           <figure class="story-diagram-card">
@@ -2436,6 +2531,9 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
                 </marker>
                 <marker id="kf-arr-red-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
+                </marker>
+                <marker id="kf-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
                 </marker>
               </defs>
 
@@ -2465,10 +2563,10 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <line x1="34" y1="186" x2="146" y2="186" stroke="#38bdf8" stroke-width="1.4" />
               <line x1="34" y1="204" x2="146" y2="204" stroke="#38bdf8" stroke-width="1.4" />
               <!-- Etched transparent staircase phase profile -->
-              <path d="M150 156 L160 156 L160 172 L168 172 L168 188 L176 188 L176 204 L166 204 L166 218 L150 218 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.3" />
-              <!-- Bent focusing rays -->
-              <path d="M168 168 L288 184" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
-              <path d="M174 186 L288 186" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <path d="M150 156 L160 156 L160 172 L168 172 L168 188 L176 188 L176 208 L166 208 L166 218 L150 218 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.3" />
+              <!-- Bent focusing rays attached directly to each etched step -->
+              <path d="M160 168 L288 184" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <path d="M168 186 L288 186" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
               <path d="M176 204 L288 188" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
               <circle cx="295" cy="186" r="5" fill="#34d399" opacity="0.85" />
               <text x="308" y="182" class="dg-sub">Phase gradient</text>
@@ -2483,24 +2581,24 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <rect x="438" y="32" width="384" height="198" rx="6" class="dg-box" stroke="#1e293b" />
               <!-- 1D Depth height profile curve -->
               <text x="454" y="52" class="dg-sub">DepthField(x) height profile across a foreground edge:</text>
-              <path d="M458 148 L546 148 C584 148, 594 82, 640 82 L794 82" fill="none" stroke="#34d399" stroke-width="2.4" />
-              <path d="M458 148 L546 148 C584 148, 594 82, 640 82 L794 82 L794 164 L458 164 Z" fill="rgba(52,211,153,0.08)" />
-              <text x="464" y="140" class="dg-micro" fill="#8b9bb4">background (far)</text>
-              <text x="688" y="74" class="dg-micro" fill="#34d399">foreground (near)</text>
+              <path d="M454 152 L564 152 C600 152, 610 88, 656 88 L802 88" fill="none" stroke="#34d399" stroke-width="2.4" />
+              <path d="M454 152 L564 152 C600 152, 610 88, 656 88 L802 88 L802 164 L454 164 Z" fill="rgba(52,211,153,0.08)" />
+              <text x="458" y="144" class="dg-micro" fill="#8b9bb4">background (far)</text>
+              <text x="694" y="80" class="dg-micro" fill="#34d399">foreground (near)</text>
 
-              <!-- Tangent slope & tilted surface normal N at inflection point (592, 114) -->
-              <circle cx="592" cy="114" r="4.5" fill="#f8fafc" />
-              <path d="M592 114 L548 80" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-cyan)" />
-              <text x="466" y="76" class="dg-micro" fill="#fbbf24">3×3 Sobel Normal N</text>
-              <text x="466" y="89" class="dg-sub">tilts strongly at steep edge</text>
+              <!-- Tangent slope & tilted surface normal N at inflection point (606, 120) -->
+              <circle cx="606" cy="120" r="4.5" fill="#f8fafc" />
+              <path d="M606 120 L566 94" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-amber)" />
+              <text x="454" y="74" class="dg-micro" fill="#fbbf24">3×3 Sobel Normal N</text>
+              <text x="454" y="87" class="dg-sub">tilts at steep slope</text>
 
               <!-- Chromatic R/G/B refracted UV sample offsets -->
-              <path d="M592 114 L662 124" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-red-p)" />
-              <path d="M592 114 L664 136" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
-              <path d="M592 114 L662 148" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
-              <text x="672" y="128" class="dg-micro" fill="#fb7185">uvR (+disp)</text>
-              <text x="672" y="140" class="dg-micro" fill="#34d399">uvG (base)</text>
-              <text x="672" y="152" class="dg-micro" fill="#38bdf8">uvB (−disp)</text>
+              <path d="M606 120 L674 124" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-red-p)" />
+              <path d="M606 120 L676 136" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <path d="M606 120 L674 148" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
+              <text x="684" y="128" class="dg-micro" fill="#fb7185">uvR (+disp)</text>
+              <text x="684" y="140" class="dg-micro" fill="#34d399">uvG (base)</text>
+              <text x="684" y="152" class="dg-micro" fill="#38bdf8">uvB (−disp)</text>
 
               <!-- Bottom 4-field VRAM summary strip -->
               <rect x="454" y="176" width="352" height="40" rx="5" fill="#070a12" stroke="rgba(56,189,248,0.3)" />
@@ -2512,14 +2610,14 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             </figcaption>
           </figure>
 
-          <h3 class="story-h3">Three GPU Shader Tricks Worth Stealing</h3>
+          <h3 class="story-h3">Three GPU Shader Primitives</h3>
 
           <ul class="story-list">
             <li>
-              <strong>One oversized triangle (<code>draw(3)</code>) instead of a 2-triangle quad:</strong> GPUs shade fragments in <code>2×2</code> pixel quads so they can compute screen-space derivatives. A two-triangle fullscreen quad creates an invisible diagonal seam where helper pixels along the hypotenuse compute duplicate work; a single clipped triangle covering <code>[-1, 3]</code> eliminates that seam completely.
+              <strong>One oversized triangle (<code>draw(3)</code>) instead of a 2-triangle quad:</strong> GPUs always shade fragments in <code>2×2</code> pixel quads so neighboring lanes can compute finite-difference derivatives for free. A two-triangle fullscreen quad creates an invisible diagonal seam where helper pixels along the hypotenuse waste shading work; a single clipped triangle covering <code>[-1, 3]</code> eliminates that seam.
             </li>
             <li>
-              <strong>Scale-invariant lines with <code>fwidth()</code>:</strong> Topographic contour lines normally flicker or thicken on steep slopes. Dividing distance-to-isoline by <code>fwidth(depth * freq)</code> converts depth space straight into exact screen pixels, yielding razor-sharp 1 px lines on both 1× and Retina displays.
+              <strong>Scale-invariant lines with <code>fwidth()</code>:</strong> Because fragments already run in <code>2×2</code> hardware quads, <code>fwidth(v)</code> (<code>|∂v/∂x| + |∂v/∂y|</code>) costs almost nothing. Dividing distance-to-isoline by <code>fwidth(depth * freq)</code> converts depth space straight into exact screen pixels, yielding crisp 1 px contour lines on both 1× and Retina displays without flickering on steep slopes.
             </li>
             <li>
               <strong>Ping-pong HDR feedback in VRAM:</strong> For fluid trails, a compute shader reads <code>feedbackTex[prev]</code> at <code>uv − flow</code>, decays it by <code>0.93</code>, injects luminous energy along moving MODNet silhouettes, and writes <code>feedbackTex[curr]</code> — creating organic motion wakes in <code>&lt;0.08 ms</code>.
@@ -2553,9 +2651,14 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
                 <span data-readout="ch4-intensity">0.70</span>
               </label>
 
-              <button type="button" class="story-ctrl-btn" data-action="load-mask">
-                Load MODNet Matte
-              </button>
+              <div class="sim-group">
+                <button type="button" class="story-ctrl-btn primary" data-action="ch4-load-depth">
+                  Load Depth
+                </button>
+                <button type="button" class="story-ctrl-btn" data-action="load-mask">
+                  Load MODNet Matte
+                </button>
+              </div>
             </div>
 
             <div class="story-status-note" data-status="ch4">
@@ -2644,15 +2747,16 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <text x="672" y="169" class="dg-sub">boxes[14..15] (#7)</text>
 
               <!-- BAND 3: VRAM Affine Crop Execution -->
-              <path d="M136 180 L136 202 L214 202" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-em)" />
+              <path d="M136 180 L136 212 L214 212" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-em)" />
+              <path d="M366 180 L366 188" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
               <rect x="220" y="192" width="292" height="54" rx="6" class="dg-box-accent" />
               <text x="234" y="212" class="dg-title" fill="#f8fafc">roiCrop.wgsl · @workgroup_size(8, 8)</text>
-              <text x="234" y="230" class="dg-sub">Reads boxes[0] + samples frameTex · 0.04 ms</text>
+              <text x="234" y="230" class="dg-sub">Reads boxes[0..1] + samples frameTex · 0.04 ms</text>
 
               <path d="M512 219 L574 219" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
               <rect x="580" y="192" width="242" height="54" rx="6" class="dg-box" stroke="#38bdf8" />
               <text x="594" y="212" class="dg-title" fill="#38bdf8">roiTex · 320×320 rgba8unorm</text>
-              <text x="594" y="230" class="dg-sub">Zero CPU copy → Stage 2 ML / PiP view</text>
+              <text x="594" y="230" class="dg-sub">Zero CPU copy → PiP / Stage 2 ML</text>
             </svg>
             <figcaption>
               NMS collapses 8,400 overlapping YOLO guesses into at most 8 boxes packed at exact 16-byte WGSL boundaries (256 bytes total); <code>roiCrop.wgsl</code> slices pixels directly inside VRAM.
@@ -2662,10 +2766,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">2. How NMS &amp; 16-Byte GPU Struct Alignment Work</h3>
 
           <p>
-            If you have never written an object-detector post-processor, raw <strong>YOLOv8n</strong> does not return a neat list of objects — it outputs a dense tensor of shape <code>[1, 84, 8400]</code>: <strong>8,400 candidate rectangles</strong> across the image grid, each with 4 coordinates plus 80 COCO class confidence scores.
-            Dozens of overlapping boxes fire on the same person or coffee cup.
+            Raw <strong>YOLOv8n</strong> at <code>640×640</code> does not return a neat list of objects — it outputs a dense tensor of shape <code>[1, 84, 8400]</code> across three multi-scale feature grids (<code>80² + 40² + 20² = 8,400</code> candidate rectangles), each carrying 4 coordinates plus 80 COCO class confidence scores.
+            Dozens of overlapping boxes fire on the same subject.
             Inside the Worker, <strong>Non-Maximum Suppression (NMS)</strong> keeps the highest-confidence box and discards any lower-scoring neighbor whose overlap area — <strong>IoU (Intersection over Union)</strong> — exceeds <code>0.45</code>.
-            The top 8 winners are then packed into two <code>vec4&lt;f32&gt;</code> entries per box (<code>16 × 16 B = 256 bytes</code>) to satisfy WGSL’s strict 16-byte storage alignment rules, and <code>roiCrop.wgsl</code> slices the primary subject directly inside VRAM into a <code>320×320 rgba8unorm</code> texture:
+            The top 8 winners are packed into two <code>vec4&lt;f32&gt;</code> entries per box (<code>16 × 16 B = 256 bytes</code>) so WGSL storage buffers stay cleanly 16-byte aligned without struct-stride padding bugs.
+            <code>roiCrop.wgsl</code> then samples the primary target directly inside VRAM into a <code>320×320 rgba8unorm</code> texture — shown below as the live bottom-left PiP alongside selective box refraction, and ready to feed any Stage 2 classifier without touching CPU RAM:
           </p>
 
           ${ch5CodeHtml}
@@ -2707,16 +2812,17 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            Put everything from Part I and Part II together — zero-copy <code>NV12</code> ingest, worker-isolated neural inference, dual-accumulator optical-flow sync, multi-field WGSL rendering, and 256-byte VRAM cascades — and a web browser can run <strong>multiple neural vision models simultaneously</strong> while staying locked to a 120 Hz display.
+            Wired together, those patterns let a single browser tab run <strong>multiple neural vision models concurrently</strong> while staying locked to a 120 Hz display.
           </p>
 
           <p>
-            Under the hood, Kinoform coordinates all four async workers (Depth Anything V2, MODNet matting, MoveNet pose, and YOLOv8n detection) on staggered frame offsets (<code>frameCounter % cadence</code>) so no two workers burst GPU work on the exact same VSync, while a non-blocking 3-slot <code>GPUQuerySet</code> timestamp ring (256-byte aligned) profiles the entire fast lane from initial video blit to final swapchain presentation.
+            Under the hood, Kinoform coordinates its four async workers (Depth Anything V2, MODNet matting, MoveNet pose, and YOLOv8n detection) on staggered frame offsets (<code>(frameCounter + offset) % cadence</code>) to spread slow dispatches across VSyncs.
+            To profile the fast lane without stalling it, a <strong>3-slot <code>GPUQuerySet</code> ring</strong> rotates staging buffers so async <code>mapAsync()</code> reads never block the active frame, using a <strong>256-byte stride</strong> to satisfy WebGPU’s <code>resolveQuerySet</code> alignment requirement.
           </p>
 
           <div class="story-bench-card" aria-label="Verified 120 fps live benchmark results">
             <div class="story-bench-head">
-              <span>REFERENCE 5-SECOND CAPTURE · APPLE SILICON 120 HZ PROMOTION WEBCAM</span>
+              <span>REFERENCE 5-SECOND CAPTURE · APPLE SILICON 120 HZ PROMOTION DISPLAY · LIVE WEBCAM</span>
               <span class="story-bench-models">Depth Anything V2 (392px) + MODNet + MoveNet</span>
             </div>
             <div class="story-bench-grid">
@@ -2745,7 +2851,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <div class="story-climax">
             <p>
-              Every live figure in this guide ran on one unified 120 fps typed GPU graph — reusing the same WebGPU device and the same models you just loaded. Open the visual node patcher to rewire the graph yourself, click any wire to X-Ray its memory bus, or jump into the 12-stage browser video reference.
+              Every live WebGPU figure in Part II ran on one unified 120 fps typed GPU graph — reusing the same device and models you just loaded. Open the visual node patcher to rewire the graph yourself, click any wire to X-Ray its memory bus, or jump into the 12-stage browser video reference.
             </p>
             <div class="story-climax-actions">
               <button

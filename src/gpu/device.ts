@@ -12,7 +12,7 @@ export interface GpuContext {
 export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext> {
   if (!navigator.gpu) {
     throw new Error(
-      'WebGPU is not available in this browser. Open Kinoform in Chrome/Edge 113+ or Safari 26+ with WebGPU enabled.',
+      'WebGPU is not available in this browser. Open Kinoform in Chrome/Edge 113+, Safari 26+, or Firefox 141+ (Win) / 147+ (macOS).',
     );
   }
 
