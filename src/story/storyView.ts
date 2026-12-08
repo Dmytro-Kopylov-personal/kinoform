@@ -1,3 +1,4 @@
+import { SimFrameAnatomy } from './simFrameAnatomy';
 import { SimFramePipe } from './simFramePipe';
 import { SimFrameClock } from './simFrameClock';
 import {
@@ -214,6 +215,7 @@ export class StoryView {
   private readonly callbacks: StoryCallbacks;
   private readonly abortController = new AbortController();
   private readonly refs: StoryDomRefs;
+  private readonly simAnatomy: SimFrameAnatomy;
   private readonly simPipe: SimFramePipe;
   private readonly simClock: SimFrameClock;
   private readonly observer: IntersectionObserver;
@@ -239,8 +241,10 @@ export class StoryView {
     this.container.innerHTML = this.buildMarkup();
     this.refs = this.collectRefs();
 
+    const simAnatomyHost = this.must<HTMLElement>('[data-sim-host="frame-anatomy"]');
     const simPipeHost = this.must<HTMLElement>('[data-sim-host="frame-pipe"]');
     const simClockHost = this.must<HTMLElement>('[data-sim-host="frame-clock"]');
+    this.simAnatomy = new SimFrameAnatomy(simAnatomyHost);
     this.simPipe = new SimFramePipe(simPipeHost);
     this.simClock = new SimFrameClock(simClockHost);
 
@@ -448,6 +452,7 @@ export class StoryView {
     this.visible = false;
     this.abortController.abort();
     this.observer.disconnect();
+    this.simAnatomy.destroy();
     this.simPipe.destroy();
     this.simClock.destroy();
     this.container.innerHTML = '';
@@ -853,51 +858,149 @@ export class StoryView {
           </h2>
 
           <p>
-            If you have never worked with video in the browser, the single most useful mental model is also the simplest:
-            a video file is <strong>not</strong> a stack of PNGs waiting for JavaScript to read.
-            Before a pixel ever reaches your screen, video passes through three completely different layers:
+            If you have never worked with video in the browser, the single most useful mental model is also the most surprising:
+            a video file is <strong>not</strong> a stack of PNGs waiting for JavaScript to read, and even a decoded frame is <strong>not</strong> an array of RGB pixels.
           </p>
+
+          <p>
+            Do the arithmetic once and you will see why. A single 1080p RGBA image is
+            <code>1920 × 1080 × 4 = 8.29 MB</code>. At <code>60 fps</code>, uncompressed video requires
+            <strong>498 MB/s</strong> (~4 Gbps) — one minute would consume <strong>30 GB</strong> of disk and saturate a gigabit network four times over.
+            To make video playable at all, every browser routes it through a strict chain of representations — and almost every painful video bug happens when you mistake one layer for another.
+          </p>
+
+          <h3 class="story-h3">1. The Shipping Crate and the Dependency Graph</h3>
 
           <ul class="story-list">
             <li>
-              <strong>Container (MP4, WebM):</strong> an outer envelope holding timestamps, audio tracks, and keyframe tables so seeking doesn’t scan the file from byte zero. It knows nothing about pixels.
+              <strong>Container (MP4, WebM):</strong> the outer envelope that interleaves audio and video tracks, stores presentation timestamps, and carries a seek index (the <code>moov</code> atom in MP4, or <code>Cues</code> in WebM). It knows nothing about pixels.
+              <em>Practical gotcha:</em> many encoders write MP4’s <code>moov</code> index at the <strong>end</strong> of the file — unless remuxed with <code>faststart</code>, the browser must issue an extra HTTP range request to the tail of the file before decoding frame 1.
             </li>
             <li>
-              <strong>Compressed Bitstream (H.264, VP9, AV1):</strong> raw 1080p video at 60 fps is roughly 500 MB/s. Codecs shrink it by 100×–300× by storing occasional full pictures (<em>keyframes</em>) and describing every frame in between as motion deltas from earlier frames.
-            </li>
-            <li>
-              <strong>Decoded Surface (<code>VideoFrame</code>):</strong> dedicated hardware silicon expands those chunks into a <code>VideoFrame</code> — a handle pointing to a surface in <strong>hardware GPU memory</strong>, not a JavaScript byte array.
+              <strong>Compressed Bitstream (H.264, VP9, AV1, HEVC):</strong> codecs shrink video 100×–300× by grouping frames into <strong>GOPs (Groups of Pictures)</strong> made of three frame types:
+              <strong>I-frames</strong> (full self-contained keyframes — the only places you can jump to directly on a seek),
+              <strong>P-frames</strong> (motion vectors + residual diffs from an earlier frame), and
+              <strong>B-frames</strong> (bi-directional diffs that reference <em>both</em> past and future frames).
             </li>
           </ul>
 
           <p>
-            Browsers expose three distinct entry hooks into this pipeline. Newcomers often confuse them because they all sit under “web video,” yet each taps a different stage:
+            B-frames introduce one of video’s strangest invariants: <strong>Decode Order (DTS) ≠ Display Order (PTS)</strong>.
+            If Frame 1 (<code>B</code>) depends on Frame 3 (<code>P</code>), the wire stream must deliver and decode Frame 3 <em>before</em> Frame 1, then reorder them in a small buffer before presenting them to your screen.
+            It is also why seeking to an arbitrary frame in a 2-second GOP can force the hardware decoder to silently decode 30+ ancestor frames just to reconstruct the single frame you asked for.
           </p>
 
-          <ol class="story-list">
+          <h3 class="story-h3">2. Decoded Video Isn’t RGB — It’s YUV 4:2:0 (NV12)</h3>
+
+          <p>
+            Even after dedicated hardware silicon (Apple VideoToolbox, Windows Media Foundation, Linux VAAPI) expands a bitstream chunk into pixels, it still does <strong>not</strong> output <code>RGBA</code>.
+            It writes planar or semi-planar <strong>YUV 4:2:0</strong> (usually <code>NV12</code>):
+          </p>
+
+          <ul class="story-list">
             <li>
-              <strong>WebCodecs (<code>VideoDecoder</code>):</strong> low-level hardware decode of compressed file or stream chunks into <code>VideoFrame</code> handles. Importantly, WebCodecs has <strong>no built-in demuxer</strong> — you still parse the MP4/WebM container first before feeding encoded chunks in.
+              <strong>Y (Luma) at 100% resolution:</strong> a full <code>1920×1080</code> monochrome brightness plane (<code>2.07 MB</code>).
             </li>
             <li>
-              <strong><code>MediaStreamTrackProcessor</code> / <code>&lt;video&gt;</code>:</strong> the direct path for live cameras, screen capture, and media elements, handing you decoded <code>VideoFrame</code> surfaces as they arrive.
+              <strong>U &amp; V (Chroma) at 25% samples:</strong> two half-width, half-height color-difference planes at <code>960×540</code> (<code>1.04 MB</code> combined).
             </li>
-            <li>
-              <strong>WebRTC Encoded Transform (<code>RTCRtpScriptTransform</code>):</strong> operates <em>earlier</em>, on <strong>compressed bitstream frames</strong> before decode (or after encode). You inspect NAL units, headers, and transport metadata — not pixels.
-            </li>
-          </ol>
+          </ul>
+
+          <p>
+            Human vision has far more brightness receptors than color receptors, so quartering chroma resolution looks virtually identical while shrinking every frame from <code>4.0 B/px</code> (<code>8.29 MB</code>) to <code>1.5 B/px</code> (<code>3.11 MB</code>) — <strong>62% less GPU memory</strong> before a single shader runs.
+            Video also tags its color matrix (<code>BT.709</code> for HD, <code>BT.601</code> for SD, <code>BT.2020</code> for HDR) and value range: broadcast/web video normally uses <strong>TV Limited Range (16–235)</strong> rather than <strong>Full Range (0–255)</strong>. Read a limited-range buffer with a naive full-range formula and true black washes out into muddy gray.
+          </p>
+
+          <div data-sim-host="frame-anatomy"></div>
+
+          <h3 class="story-h3">3. Where a VideoFrame Actually Lives — and Two Silent Traps</h3>
+
+          <p>
+            When the hardware decoder finishes a frame, that <code>NV12</code> image stays parked inside an <strong>OS-managed GPU surface</strong> (<code>IOSurface</code> on macOS, <code>D3D11Texture2D</code> on Windows, <code>DMA-BUF</code> on Linux).
+            JavaScript receives a <code>VideoFrame</code> — a ~100-byte wrapper handle pointing at that surface, <em>not</em> a <code>Uint8Array</code> on the JS heap.
+          </p>
 
           <div class="story-callout">
             <p>
               <strong>Trap 1 — The silent tab freeze (<code>videoFrame.close()</code>).</strong>
-              Hardware decoders own a small fixed pool of OS memory buffers (often 8–20 frames deep). If you wait for JavaScript garbage collection instead of calling <code>videoFrame.close()</code> explicitly, the pool drains and the browser stops delivering frames without throwing an exception.
+              Hardware decoders own a small fixed pool of OS memory surfaces (often only 8–20 frames deep). Because V8’s garbage collector only sees the tiny 100-byte JS wrapper — not the 3 MB GPU surface pinned behind it — GC feels zero memory pressure. Forget to call <code>videoFrame.close()</code> explicitly and the pool fills up; the browser quietly stops delivering frames without throwing an exception.
             </p>
             <p>
-              <strong>Trap 2 — The 500 MB/s CPU bus detour.</strong>
-              Calling <code>ctx2d.drawImage()</code> + <code>getImageData()</code> drags <strong>8.3 MB per 1080p frame</strong> (<code>~500 MB/s</code> at 60 fps) across the GPU/CPU bus. Instead, WebGPU’s <code>device.importExternalTexture()</code> binds the frame directly on the GPU — with one catch: it <strong>expires at the end of the current JavaScript task</strong>, so you blit it once in WGSL into a persistent <code>GPUTexture</code>.
+              <strong>Trap 2 — The 500 MB/s CPU bus detour &amp; expiring handles.</strong>
+              Calling <code>ctx2d.drawImage()</code> + <code>getImageData()</code> forces the GPU to convert <code>NV12 → RGBA</code>, stall the pipeline, and drag <strong>8.3 MB per 1080p frame</strong> (<code>~500 MB/s</code> at 60 fps) over the bus into JS RAM.
+              Instead, WebGPU’s <code>device.importExternalTexture()</code> binds the <code>NV12</code> surface directly in the GPU sampler — running BT.709 YUV→RGB conversion in hardware with zero copies. The catch: that handle <strong>expires at the end of the current JavaScript task</strong> so the browser can recycle the decoder surface, so you blit it once in WGSL into a persistent <code>GPUTexture</code>.
             </p>
           </div>
 
+          <p>
+            Toggle the three modes below to watch what actually happens inside the browser’s decoder pool and GPU/CPU bus under each approach:
+          </p>
+
           <div data-sim-host="frame-pipe"></div>
+
+          <h3 class="story-h3">4. Five Browser APIs, One Pipeline Underneath</h3>
+
+          <p>
+            Web video feels fragmented because browsers expose five different APIs that all look vaguely related — yet each taps a completely different stage of the pipeline above.
+            One detail catches almost everyone on day one: <strong>do not drive video processing blindly from <code>requestAnimationFrame()</code></strong>.
+            A 120 Hz display playing a 30 fps webcam or MP4 runs <code>rAF</code> four times per unique video frame, wasting 75% of your compute on identical pixels.
+            <code>video.requestVideoFrameCallback()</code> (or a stream of <code>VideoFrame</code>s) fires only when a <em>new</em> decoded frame actually arrives.
+          </p>
+
+          <div class="story-table-wrap">
+            <table class="story-table" aria-label="Browser video API comparison">
+              <thead>
+                <tr>
+                  <th>Browser API</th>
+                  <th>Pipeline Layer</th>
+                  <th>Data Unit</th>
+                  <th>Worker</th>
+                  <th>Key Gotcha</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>&lt;video&gt;</code> + <code>rVFC</code></td>
+                  <td>Presentation</td>
+                  <td><code>HTMLVideoElement</code> + <code>mediaTime</code></td>
+                  <td>Main only</td>
+                  <td>Syncs to real video cadence instead of duplicate rAF ticks; universal browser support.</td>
+                </tr>
+                <tr>
+                  <td><code>MediaStreamTrackProcessor</code></td>
+                  <td>Live capture</td>
+                  <td><code>ReadableStream&lt;VideoFrame&gt;</code></td>
+                  <td>Yes</td>
+                  <td>Zero-main-thread camera/screen frames; must call <code>frame.close()</code>; Chromium-native today.</td>
+                </tr>
+                <tr>
+                  <td>WebCodecs <code>VideoDecoder</code></td>
+                  <td>Codec I/O</td>
+                  <td><code>EncodedVideoChunk</code> ↔ <code>VideoFrame</code></td>
+                  <td>Yes</td>
+                  <td>Frame-accurate scrubbing &amp; editing, but <strong>no built-in demuxer</strong> and manual <code>decodeQueueSize</code> backpressure.</td>
+                </tr>
+                <tr>
+                  <td><code>RTCRtpScriptTransform</code></td>
+                  <td>Compressed wire</td>
+                  <td><code>RTCEncodedVideoFrame</code> (NAL bytes)</td>
+                  <td>Yes</td>
+                  <td>Runs <em>before</em> decode (or <em>after</em> encode) on compressed bitstream packets — not pixels.</td>
+                </tr>
+                <tr>
+                  <td>WebGPU <code>importExternalTexture</code></td>
+                  <td>GPU Sampler</td>
+                  <td><code>GPUExternalTexture</code> (HW NV12→RGB)</td>
+                  <td>Yes</td>
+                  <td>Zero-copy GPU ingest with automatic color-space handling; expires at end of current JS task.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p>
+            Here is what <em>your</em> browser currently exposes live on this machine:
+          </p>
 
           <div class="story-probe-line" aria-live="polite">
             <span class="story-probe-badge" data-probe="browser">Probing browser…</span>
