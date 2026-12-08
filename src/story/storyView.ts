@@ -1,5 +1,7 @@
 import { SimFrameAnatomy } from './simFrameAnatomy';
 import { SimFramePipe } from './simFramePipe';
+import { SimAvClock } from './simAvClock';
+import { SimWorkerBridge } from './simWorkerBridge';
 import { SimFrameClock } from './simFrameClock';
 import { SimTemporalSync } from './simTemporalSync';
 import {
@@ -257,8 +259,12 @@ export class StoryView {
   private readonly refs: StoryDomRefs;
   private readonly simAnatomy: SimFrameAnatomy;
   private readonly simPipe: SimFramePipe;
+  private readonly simAvClock: SimAvClock;
+  private readonly simWorkerBridge: SimWorkerBridge;
   private readonly simClock: SimFrameClock;
   private readonly simTemporal: SimTemporalSync;
+  private readonly tocLinks: HTMLAnchorElement[] = [];
+  private readonly chapterEls: HTMLElement[] = [];
   private readonly observer: IntersectionObserver;
   private readonly slotRatios = new Map<LiveChapterId, number>([
     ['ch2', 0],
@@ -284,12 +290,19 @@ export class StoryView {
 
     const simAnatomyHost = this.must<HTMLElement>('[data-sim-host="frame-anatomy"]');
     const simPipeHost = this.must<HTMLElement>('[data-sim-host="frame-pipe"]');
+    const simAvHost = this.must<HTMLElement>('[data-sim-host="av-clock"]');
+    const simWorkerHost = this.must<HTMLElement>('[data-sim-host="worker-bridge"]');
     const simClockHost = this.must<HTMLElement>('[data-sim-host="frame-clock"]');
     const simTemporalHost = this.must<HTMLElement>('[data-sim-host="temporal-sync"]');
     this.simAnatomy = new SimFrameAnatomy(simAnatomyHost);
     this.simPipe = new SimFramePipe(simPipeHost);
+    this.simAvClock = new SimAvClock(simAvHost);
+    this.simWorkerBridge = new SimWorkerBridge(simWorkerHost);
     this.simClock = new SimFrameClock(simClockHost);
     this.simTemporal = new SimTemporalSync(simTemporalHost);
+
+    this.tocLinks = Array.from(this.container.querySelectorAll<HTMLAnchorElement>('[data-toc-target]'));
+    this.chapterEls = Array.from(this.container.querySelectorAll<HTMLElement>('.story-chapter[id]'));
 
     this.bindEvents();
 
@@ -317,6 +330,7 @@ export class StoryView {
           scrollRaf = 0;
           const best = this.pickMostVisibleSlotFromRects();
           if (best) this.activateChapter(best, false);
+          this.syncTocActive();
         });
       },
       { passive: true, signal: this.abortController.signal },
@@ -497,6 +511,8 @@ export class StoryView {
     this.observer.disconnect();
     this.simAnatomy.destroy();
     this.simPipe.destroy();
+    this.simAvClock.destroy();
+    this.simWorkerBridge.destroy();
     this.simClock.destroy();
     this.simTemporal.destroy();
     this.container.innerHTML = '';
@@ -596,7 +612,26 @@ export class StoryView {
       );
     }
 
-    // Workbench CTA (Chapter 06)
+    // Sticky chapter-jump ToC navigation
+    for (const link of this.tocLinks) {
+      link.addEventListener(
+        'click',
+        (ev) => {
+          ev.preventDefault();
+          const targetId = link.dataset.tocTarget;
+          if (!targetId) return;
+          const targetEl = this.container.querySelector<HTMLElement>(`#${targetId}`);
+          if (!targetEl) return;
+          const containerRect = this.container.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const nextTop = this.container.scrollTop + (targetRect.top - containerRect.top) - 54;
+          this.container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+        },
+        { signal },
+      );
+    }
+
+    // Workbench CTA (Chapter 10)
     this.must<HTMLButtonElement>('[data-action="open-workbench"]').addEventListener(
       'click',
       () => {
@@ -881,6 +916,22 @@ export class StoryView {
     this.callbacks.onActiveStageSlot(chapter, this.refs.slots[chapter]);
   }
 
+  private syncTocActive(): void {
+    if (this.chapterEls.length === 0 || this.tocLinks.length === 0) return;
+    const containerTop = this.container.getBoundingClientRect().top + 110;
+    let activeId = this.chapterEls[0].id;
+    for (const el of this.chapterEls) {
+      if (el.getBoundingClientRect().top <= containerTop) {
+        activeId = el.id;
+      } else {
+        break;
+      }
+    }
+    for (const link of this.tocLinks) {
+      link.classList.toggle('active', link.dataset.tocTarget === activeId);
+    }
+  }
+
   private buildMarkup(): string {
     const sizeButtonsHtml = CH2_DEPTH_SIZES.map(
       ({ size, patches }) => `
@@ -1022,6 +1073,182 @@ self.onmessage = async ({ data }) => {
       },
     ]);
 
+    const chAvCodeHtml = renderCodeTabs('ch-av-sync', [
+      {
+        id: 'audio-master',
+        label: 'Audio-Master WebCodecs Sync',
+        lang: 'ts',
+        code: `// Rule: Audio hardware crystal (AudioContext) is ALWAYS the master clock.
+// Drop or hold VIDEO frames to match audio — never glitch audio!
+function renderVideoAtAudioTime(audioCtx: AudioContext, startAudioTime: number) {
+  const mediaClockUs = (audioCtx.currentTime - startAudioTime) * 1_000_000;
+
+  while (decodedQueue.length > 0) {
+    const next = decodedQueue[0];
+    const driftMs = (next.timestamp - mediaClockUs) / 1000;
+
+    if (driftMs > 8) break; // Frame is still in the future -> hold current image
+    decodedQueue.shift();
+    if (driftMs < -45 && decodedQueue.length > 0) {
+      next.close(); // Too late to matter -> drop cleanly & release hardware surface!
+      continue;
+    }
+    drawVideoFrameToGpu(next);
+    next.close();
+  }
+}`,
+      },
+      {
+        id: 'rvfc-cadence',
+        label: 'rVFC Cadence & VFR Telemetry',
+        lang: 'ts',
+        code: `let lastMediaTime = -1;
+let lastPresented = 0;
+
+function onPresented(nowMs: number, meta: VideoFrameCallbackMetadata) {
+  if (meta.mediaTime !== lastMediaTime) {
+    // True source cadence (works even for variable-frame-rate phone videos!)
+    const sourceDeltaMs = lastMediaTime >= 0 ? (meta.mediaTime - lastMediaTime) * 1000 : 0;
+    const skippedFrames = Math.max(0, meta.presentedFrames - lastPresented - 1);
+    lastMediaTime = meta.mediaTime;
+    lastPresented = meta.presentedFrames;
+    processNewVideoFrame(video, sourceDeltaMs, skippedFrames);
+  }
+  video.requestVideoFrameCallback(onPresented);
+}`,
+      },
+    ]);
+
+    const chWorkerCodeHtml = renderCodeTabs('ch-worker-bridge', [
+      {
+        id: 'transfer',
+        label: 'Transferable Zero-Copy Handoff',
+        lang: 'ts',
+        code: `// BAD: deep-copies 8.3 MB every frame (~500 MB/s memory burn)
+worker.postMessage({ pixels: rgbaUint8Array });
+
+// GOOD: O(1) ownership transfer — 0 bytes copied!
+// Works with ArrayBuffer, ImageBitmap, VideoFrame, and OffscreenCanvas:
+const bitmap = await createImageBitmap(video, { resizeWidth: 320, resizeHeight: 320 });
+worker.postMessage({ type: 'frame', bitmap }, [bitmap]); // <-- Transfer list!
+// Sender handle is now detached; Worker MUST call bitmap.close() when finished.`,
+      },
+      {
+        id: 'offscreen',
+        label: 'OffscreenCanvas in a Worker',
+        lang: 'ts',
+        code: `// main.ts — transfer canvas control ONCE at startup
+const offscreen = canvasEl.transferControlToOffscreen();
+renderWorker.postMessage({ canvas: offscreen }, [offscreen]);
+
+// renderWorker.ts — runs its own rAF + WebGPU device completely off main thread!
+self.onmessage = async ({ data }) => {
+  const ctx = data.canvas.getContext('webgpu');
+  const adapter = await navigator.gpu.requestAdapter();
+  const device = await adapter.requestDevice();
+  ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+  // Even if main-thread JS freezes for 200 ms, this canvas keeps presenting at 120 Hz!
+};`,
+      },
+      {
+        id: 'coop-coep',
+        label: 'COOP/COEP & Safe WASM Guard',
+        lang: 'ts',
+        code: `// SharedArrayBuffer & multi-threaded WASM pthreads require BOTH HTTP response headers:
+//   Cross-Origin-Opener-Policy: same-origin
+//   Cross-Origin-Embedder-Policy: require-corp
+//
+// On static hosts without those headers (e.g., default GitHub Pages),
+// WebGPU still works at full speed — just keep WASM fallback single-threaded:
+if (!self.crossOriginIsolated) {
+  ort.env.wasm.numThreads = 1; // Prevents SharedArrayBuffer runtime errors
+}`,
+      },
+    ]);
+
+    const chGpuCodeHtml = renderCodeTabs('ch-webgpu-mental', [
+      {
+        id: 'compute',
+        label: 'Async WebGPU Compute Submission',
+        lang: 'ts',
+        code: `// 1. CPU records commands into an encoder (fast, synchronous, zero GPU stall)
+const encoder = device.createCommandEncoder();
+const pass = encoder.beginComputePass();
+pass.setPipeline(myComputePipeline);
+pass.setBindGroup(0, myBindGroup);
+pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+pass.end();
+
+// 2. Hand command buffer to the GPU queue — returns IMMEDIATELY on the CPU!
+device.queue.submit([encoder.finish()]);
+
+// 3. NEVER call await stagingBuf.mapAsync() every frame on the hot path:
+//    waiting for GPU->CPU readback drains the pipeline and shatters 120 fps.`,
+      },
+      {
+        id: 'dispatch',
+        label: 'Non-Blocking Worker ML Dispatch',
+        lang: 'ts',
+        code: `// Fast display loop (8.33 ms budget @ 120 Hz): NEVER await a 40 ms neural model!
+if (workerClient.isReady && !workerClient.isBusy) {
+  // Latest-frame-wins backpressure: launch only when idle, skip otherwise
+  void createImageBitmap(video, {
+    resizeWidth: modelSize,
+    resizeHeight: modelSize,
+    resizeQuality: 'low',
+  }).then((bitmap) => {
+    worker.postMessage({ type: 'infer', bitmap, seqId }, [bitmap]);
+  });
+}`,
+      },
+    ]);
+
+    const chDeliveryCodeHtml = renderCodeTabs('ch-delivery-out', [
+      {
+        id: 'encoder',
+        label: 'WebCodecs VideoEncoder + Backpressure',
+        lang: 'ts',
+        code: `const encoder = new VideoEncoder({
+  output(chunk: EncodedVideoChunk, metadata) {
+    // Feed compressed H.264/VP9/AV1 bytes into an MP4/WebM muxer or WebTransport stream
+    muxer.addVideoChunk(chunk, metadata);
+  },
+  error: (err) => console.error('Encode error:', err),
+});
+
+encoder.configure({
+  codec: 'avc1.640028', // H.264 High Profile Level 4.0
+  width: 1920,
+  height: 1080,
+  bitrate: 6_000_000,
+  framerate: 60,
+  hardwareAcceleration: 'prefer-hardware',
+});
+
+// Always watch encodeQueueSize so fast GPU renders don't OOM the hardware encoder!
+if (encoder.encodeQueueSize < 4) {
+  const frame = new VideoFrame(gpuCanvas, { timestamp: frameIndex * 16_667 });
+  encoder.encode(frame, { keyFrame: frameIndex % 120 === 0 });
+  frame.close();
+}`,
+      },
+      {
+        id: 'mediarecorder',
+        label: 'MediaRecorder (Simple Clip Capture)',
+        lang: 'ts',
+        code: `// High-level one-liner when you just want a quick WebM/MP4 download (no frame control)
+const stream = canvasEl.captureStream(60);
+const recorder = new MediaRecorder(stream, {
+  mimeType: 'video/webm;codecs=vp9',
+  videoBitsPerSecond: 5_000_000,
+});
+const chunks: Blob[] = [];
+recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+recorder.onstop = () => saveBlob(new Blob(chunks, { type: 'video/webm' }), 'clip.webm');
+recorder.start(1000); // Emit 1s slices so large recordings can stream to OPFS/IndexedDB`,
+      },
+    ]);
+
     const ch3CodeHtml = renderCodeTabs('ch3-warp', [
       {
         id: 'project',
@@ -1128,6 +1355,28 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
     ]);
 
     return `
+      <nav class="story-toc" aria-label="Guide chapters">
+        <div class="story-toc-inner">
+          <div class="story-toc-group">
+            <span class="story-toc-part">PART I · BROWSER VIDEO</span>
+            <a href="#story-ch1" class="story-toc-link active" data-toc-target="story-ch1">01 Frames</a>
+            <a href="#story-ch2-av" class="story-toc-link" data-toc-target="story-ch2-av">02 Clocks &amp; A/V</a>
+            <a href="#story-ch3-threads" class="story-toc-link" data-toc-target="story-ch3-threads">03 Threads</a>
+            <a href="#story-ch4-gpu" class="story-toc-link" data-toc-target="story-ch4-gpu">04 Browser GPU</a>
+            <a href="#story-ch5-delivery" class="story-toc-link" data-toc-target="story-ch5-delivery">05 Delivery</a>
+          </div>
+          <span class="story-toc-sep" aria-hidden="true"></span>
+          <div class="story-toc-group">
+            <span class="story-toc-part is-case">PART II · KINOFORM</span>
+            <a href="#story-ch6-live" class="story-toc-link" data-toc-target="story-ch6-live">06 Dual-Lane</a>
+            <a href="#story-ch7-sync" class="story-toc-link" data-toc-target="story-ch7-sync">07 Time-Travel</a>
+            <a href="#story-ch8-optics" class="story-toc-link" data-toc-target="story-ch8-optics">08 Phase Optics</a>
+            <a href="#story-ch9-cascade" class="story-toc-link" data-toc-target="story-ch9-cascade">09 Cascades</a>
+            <a href="#story-ch10-cabinet" class="story-toc-link" data-toc-target="story-ch10-cabinet">10 Cabinet</a>
+          </div>
+        </div>
+      </nav>
+
       <article class="story-article">
         <header class="story-hero">
           <div class="story-eyebrow">
@@ -1138,24 +1387,35 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <path d="M12 2.6 A9.4 9.4 0 0 1 20.4 7.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.5" />
               <path d="M12 21.4 A9.4 9.4 0 0 1 3.6 16.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.5" />
             </svg>
-            <span>KINOFORM · AN INTERACTIVE FIELD GUIDE</span>
+            <span>AN INTERACTIVE FIELD GUIDE TO BROWSER VIDEO &amp; WEBGPU</span>
           </div>
 
-          <h1 class="story-title">47 Milliseconds Inside an 8-Millisecond Window</h1>
+          <h1 class="story-title">How Video Actually Works Inside a Web Browser</h1>
 
           <p class="story-lead">
-            How a web browser turns compressed video bytes into 120 fps real-time vision —
-            explained from first principles, live on your own GPU.
+            From compressed MP4 bytes, YUV planes, A/V clocks, Web Workers, and WebGPU command queues —
+            to a live 120 fps multi-model vision engine running on your own GPU.
           </p>
 
           <div class="story-prose" style="margin-top: 24px;">
             <p>
-              Most developers treat <code>&lt;video&gt;</code> as a black box: point it at a stream, press play, and let the browser figure it out.
-              The moment you try to run computer vision on those frames, everything freezes to 14 fps, overlays jitter backwards in time, and tabs mysteriously stall without throwing an error.
-              Let’s open the box one layer at a time.
+              Most web developers treat <code>&lt;video&gt;</code> as a black box: point it at a URL, press play, and move on.
+              The moment you try to scrub frame-accurately, process live camera pixels, export video, or run real-time computer vision, everything freezes to 14 fps, audio drifts, and tabs stall silently without throwing an error.
+            </p>
+            <p>
+              This guide is split into two parts. <strong>Part I (Chapters 01–05)</strong> is completely general — everything you need to understand how modern browsers decode, synchronize, move, compute, and re-encode video.
+              <strong>Part II (Chapters 06–10)</strong> applies those exact principles inside <strong>Kinoform</strong>, with live WebGPU demos running on your hardware right inside the page.
             </p>
           </div>
         </header>
+
+        <div class="story-act-banner">
+          <span class="story-act-kicker">PART I · BROWSER FOUNDATIONS</span>
+          <h2 class="story-act-title">The Browser Video Machine</h2>
+          <p class="story-act-desc">
+            Universal architecture shared by every modern browser tab — containers, hardware surfaces, clocks, threads, GPU queues, and outbound encoding.
+          </p>
+        </div>
 
         <!-- ===============================================================
              CHAPTER 01 — A Frame Is Not an Image
@@ -1331,56 +1591,338 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
         </section>
 
         <!-- ===============================================================
-             CHAPTER 02 — Breaking the 8-Millisecond Clock
+             CHAPTER 02 — Time, Clocks & Audio/Video Sync (UNIVERSAL)
              =============================================================== -->
-        <section class="story-chapter" id="story-ch2">
+        <section class="story-chapter" id="story-ch2-av">
           <h2 class="story-h2">
-            <span class="story-chapter-num">02</span>Breaking the 8-Millisecond Clock
+            <span class="story-chapter-num">02</span>Time, Clocks &amp; Audio/Video Sync
           </h2>
 
           <p>
-            Keeping video frames in GPU memory solves the 500 MB/s bandwidth trap, only to collide with a harder constraint: <strong>the display clock</strong>.
-            A 60 Hz monitor expects a fresh swapchain image every <strong>16.67 ms</strong>. On a 120 Hz ProMotion display, that entire budget shrinks to <strong>8.33 ms</strong> — covering JavaScript, layout, WebGPU command encoding, and rasterization combined.
+            Once you know what a frame is, the next surprise is <strong>time</strong>.
+            Newcomers assume video playback is just <code>setInterval(drawNextFrame, 33)</code>.
+            In reality, every browser tab runs at least <strong>three independent hardware clocks</strong> that never tick at the exact same rate:
           </p>
 
-          <h3 class="story-h3">1. Why Average FPS Lies (Tail Latency &amp; p99)</h3>
+          <ul class="story-list">
+            <li>
+              <strong>The Display VSync Clock (60 Hz / 120 Hz):</strong> driven by your monitor’s refresh crystal. Notice the immediate mismatch: cinema video runs at <code>24 fps</code> (or <code>23.976</code>), which does <em>not</em> divide evenly into <code>60 Hz</code> — forcing a <code>3:2</code> hold pattern (alternating 50 ms and 33 ms per frame, creating subtle motion judder) unless you are on a <code>120 Hz</code> display (exact <code>5:5</code> lock).
+            </li>
+            <li>
+              <strong>The Media Presentation Clock (<code>VideoFrame.timestamp</code>):</strong> microsecond timestamps stamped by the camera or muxer. Phone cameras and screen recorders routinely produce <strong>Variable Frame Rate (VFR)</strong> video where consecutive frames are 28 ms, 34 ms, and 41 ms apart — fixed-step math immediately drifts out of sync.
+            </li>
+            <li>
+              <strong>The Audio Hardware Crystal (<code>AudioContext.currentTime</code>):</strong> driven by your sound card’s DAC sample counter (typically <code>48,000 Hz</code>). Its quartz crystal drifts slightly relative to the CPU’s <code>performance.now()</code> over long sessions.
+            </li>
+          </ul>
+
+          <h3 class="story-h3">Why Audio Is Always the Master Clock</h3>
 
           <p>
-            A real monocular depth model — <strong>Depth Anything V2 Small</strong> — takes <strong>15–47 ms</strong> per inference even with WebGPU acceleration.
-            If your render loop <code>await</code>s inference before presenting the next frame, two things break at once: average FPS collapses to ~20 fps, and even if you only run inference every 4th frame on the main thread, <strong>p99 frame time spikes to 47 ms</strong>.
-            To human eyes, three crisp 8 ms frames followed by one 47 ms stall feels noticeably janky — which is why real-time video systems always measure <strong>p95 / p99 frame time</strong>, never just average FPS.
+            Human hearing detects a <strong>10 ms audio pop or click</strong> instantly, whereas human vision barely notices if a video frame is held for one extra VSync or quietly skipped.
+            Every serious media player — Chrome’s native pipeline, VLC, and custom WebCodecs editors — therefore treats <strong>audio hardware time as ground truth</strong> and adapts <em>video</em> to follow it: if video is early, hold the current texture; if video is late beyond ~45 ms, skip straight to the next frame and call <code>frame.close()</code>.
           </p>
 
-          <h3 class="story-h3">2. The O(N²) Vision Transformer Resolution Cliff</h3>
+          <p>
+            Perceptual research (<strong>ITU-R BT.1359</strong>) also reveals a surprising asymmetry: humans tolerate audio arriving up to <strong>+125 ms late</strong> (our brains expect sound to travel slower than light in the real world), yet notice audio arriving just <strong>−45 ms early</strong>.
+            On live networks (WebRTC / HLS), browsers add a small adaptive <strong>jitter buffer</strong> (typically 40–120 ms) to absorb packet arrival variance so playback stays smooth instead of stuttering on every Wi-Fi hiccup.
+          </p>
+
+          <div data-sim-host="av-clock"></div>
+
+          ${chAvCodeHtml}
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 03 — Threads, Workers & Moving Bytes Across Boundaries (UNIVERSAL)
+             =============================================================== -->
+        <section class="story-chapter" id="story-ch3-threads">
+          <h2 class="story-h2">
+            <span class="story-chapter-num">03</span>Threads, Workers &amp; Moving Bytes Across Boundaries
+          </h2>
 
           <p>
-            Picking the model’s input resolution is the single highest-leverage lever in browser vision AI.
-            Depth Anything V2 uses a <strong>Vision Transformer (ViT)</strong> backbone that slices the frame into <code>14×14</code> pixel patches and runs global self-attention comparing <em>every patch against every other patch</em> (O(N²)):
+            If you have never built high-frame-rate media software in JavaScript, here is the single architectural constraint that governs everything else:
+            <strong>the browser’s main thread is one single queue shared by everything the user can feel</strong> — JavaScript execution, DOM mutations, CSS layout, paint, scroll input, and <code>requestAnimationFrame</code>.
+          </p>
+
+          <p>
+            On a 60 Hz display, all of that work must finish inside <strong>16.67 ms</strong>. On a 120 Hz ProMotion display, the entire budget is <strong>8.33 ms</strong>.
+            Miss that deadline even once every four frames and your average FPS may still look decent while your <strong>p99 tail latency</strong> spikes to 40+ ms — which feels visibly choppy to human eyes.
+            That is why real-time video apps always track <strong>p95 / p99 frame time</strong>, never just average FPS.
+          </p>
+
+          <h3 class="story-h3">Web Workers — and the Four Ways Data Crosses Threads</h3>
+
+          <p>
+            A <strong>Web Worker</strong> gives you a completely separate OS thread with its own JavaScript event loop (no DOM access, so it can never block UI rendering or scroll).
+            The catch is moving megabytes of video data between threads without stalling the main thread anyway. Browsers provide four mechanisms with radically different costs:
+          </p>
+
+          <ul class="story-list">
+            <li>
+              <strong>1. Structured Clone (<code>postMessage(data)</code>):</strong> serializes and deep-copies every byte into the Worker’s heap. Fine for small JSON control messages; disastrous for an 8.3 MB video frame.
+            </li>
+            <li>
+              <strong>2. Transferables (<code>postMessage(msg, [handle])</code>):</strong> passes ownership in <strong>O(1) time with zero bytes copied</strong>. Works for <code>ArrayBuffer</code>, <code>ImageBitmap</code>, <code>VideoFrame</code>, and <code>OffscreenCanvas</code>. The sender’s handle immediately detaches (<code>byteLength === 0</code>) so two threads cannot race on the same memory.
+            </li>
+            <li>
+              <strong>3. <code>SharedArrayBuffer</code> + WASM Threads (<code>COOP</code> / <code>COEP</code>):</strong> true lock-free shared memory (via <code>Atomics</code>) required by multi-threaded WebAssembly (like FFmpeg.wasm or multi-threaded CPU ML fallbacks). Because of CPU Spectre side-channel mitigations, browsers <strong>block <code>SharedArrayBuffer</code></strong> unless the server sends two cross-origin isolation headers: <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code>. Default static hosts (like GitHub Pages) run with <code>crossOriginIsolated === false</code> — a huge reason WebGPU is so valuable, because <strong>WebGPU does not require COOP/COEP</strong>.
+            </li>
+            <li>
+              <strong>4. <code>OffscreenCanvas</code> &amp; Worker-Owned Rendering:</strong> calling <code>canvas.transferControlToOffscreen()</code> hands an entire canvas straight to a Worker, letting the Worker own its own WebGL or WebGPU render loop completely off the main thread.
+            </li>
+          </ul>
+
+          <div class="story-callout">
+            <p>
+              <strong>Important WebGPU Thread Limitation:</strong> Every thread (main thread or Worker) calls <code>adapter.requestDevice()</code> independently, and <strong>two <code>GPUDevice</code> objects cannot directly share a <code>GPUTexture</code> or <code>GPUBuffer</code></strong>.
+              When a Worker runs heavy WebGPU compute (such as neural inference) separately from your display thread, you hand inputs across via transferable <code>VideoFrame</code> / <code>ImageBitmap</code> and return compact typed arrays or metadata buffers.
+            </p>
+          </div>
+
+          <div data-sim-host="worker-bridge"></div>
+
+          ${chWorkerCodeHtml}
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 04 — How the Browser Talks to Your GPU (UNIVERSAL)
+             =============================================================== -->
+        <section class="story-chapter" id="story-ch4-gpu">
+          <h2 class="story-h2">
+            <span class="story-chapter-num">04</span>How the Browser Talks to Your GPU
+          </h2>
+
+          <p>
+            Canvas 2D encourages an imperative mental model: call <code>ctx.drawImage()</code>, then immediately read a pixel back.
+            <strong>WebGPU</strong> works like a modern graphics engine (Metal / Vulkan / Direct3D 12): the CPU and GPU are <strong>two separate asynchronous processors</strong> communicating through a command queue.
+          </p>
+
+          <ul class="story-list">
+            <li>
+              <strong>Command Encoding Is Asynchronous:</strong> JavaScript records compute and render passes into a <code>GPUCommandEncoder</code>, seals it with <code>encoder.finish()</code>, and calls <code>device.queue.submit([cmd])</code>. That call returns in microseconds — the GPU executes the work milliseconds later on its own timeline while the CPU moves on.
+            </li>
+            <li>
+              <strong>Three GPU Resource Types:</strong> <code>GPUTexture</code> (hardware-filtered 2D/3D images), <code>GPUBuffer</code> with <code>STORAGE</code> usage (flat typed arrays for WGSL compute kernels &amp; ML tensors), and <code>UNIFORM</code> buffers (small read-only parameter structs aligned to 16-byte boundaries).
+            </li>
+            <li>
+              <strong>Why Readbacks Destroy Frame Rate:</strong> Calling <code>stagingBuffer.mapAsync()</code> or <code>getImageData()</code> forces the CPU to wait until the GPU drains every queued pass and copies memory back over the bus — creating a giant idle <em>pipeline bubble</em> where neither processor is working.
+            </li>
+          </ul>
+
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 194" role="img" aria-label="Asynchronous CPU to GPU command submission pipeline versus a synchronous readback pipeline bubble">
+              <defs>
+                <marker id="kf-arr-g-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                </marker>
+                <marker id="kf-arr-g-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
+                </marker>
+              </defs>
+
+              <text x="20" y="20" class="dg-eyebrow" fill="#34d399">A. ASYNC PIPELINING (ZERO READBACK) — CPU &amp; GPU OVERLAP SMOOTHLY</text>
+              <text x="20" y="45" class="dg-sub">CPU</text>
+              <rect x="64" y="30" width="110" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="76" y="45" class="dg-micro" fill="#38bdf8">Encode F1</text>
+              <rect x="196" y="30" width="110" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="208" y="45" class="dg-micro" fill="#38bdf8">Encode F2</text>
+              <rect x="328" y="30" width="110" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="340" y="45" class="dg-micro" fill="#38bdf8">Encode F3</text>
+              <text x="462" y="45" class="dg-badge" fill="#34d399">queue.submit() returns in &lt;0.1 ms</text>
+
+              <text x="20" y="76" class="dg-sub">GPU</text>
+              <rect x="128" y="61" width="128" height="22" rx="4" class="dg-box-accent" />
+              <text x="142" y="76" class="dg-micro" fill="#f8fafc">Execute F1</text>
+              <rect x="262" y="61" width="128" height="22" rx="4" class="dg-box-accent" />
+              <text x="276" y="76" class="dg-micro" fill="#f8fafc">Execute F2</text>
+              <rect x="396" y="61" width="128" height="22" rx="4" class="dg-box-accent" />
+              <text x="410" y="76" class="dg-micro" fill="#f8fafc">Execute F3</text>
+
+              <path d="M119 52 L144 61" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
+              <path d="M251 52 L276 61" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
+              <path d="M383 52 L408 61" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
+
+              <line x1="20" y1="98" x2="820" y2="98" stroke="rgba(148,163,184,0.14)" stroke-width="1" />
+
+              <text x="20" y="118" class="dg-eyebrow" fill="#fb7185">B. SYNCHRONOUS READBACK (mapAsync / getImageData) — PIPELINE BUBBLE</text>
+              <text x="20" y="143" class="dg-sub">CPU</text>
+              <rect x="64" y="128" width="110" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="76" y="143" class="dg-micro" fill="#38bdf8">Encode F1</text>
+              <rect x="180" y="128" width="220" height="22" rx="4" fill="rgba(251,113,133,0.14)" stroke="#fb7185" stroke-dasharray="4 3" />
+              <text x="218" y="143" class="dg-micro" fill="#fb7185">CPU STALLED WAITING FOR GPU…</text>
+              <rect x="406" y="128" width="110" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="418" y="143" class="dg-micro" fill="#38bdf8">Encode F2</text>
+
+              <text x="20" y="174" class="dg-sub">GPU</text>
+              <rect x="128" y="159" width="128" height="22" rx="4" class="dg-box-accent" />
+              <text x="142" y="174" class="dg-micro" fill="#f8fafc">Execute F1</text>
+              <rect x="262" y="159" width="186" height="22" rx="4" fill="rgba(251,113,133,0.10)" stroke="#fb7185" stroke-dasharray="4 3" />
+              <text x="288" y="174" class="dg-micro" fill="#fb7185">GPU IDLE (BUBBLE)</text>
+              <rect x="454" y="159" width="128" height="22" rx="4" class="dg-box-accent" />
+              <text x="468" y="174" class="dg-micro" fill="#f8fafc">Execute F2</text>
+
+              <path d="M256 159 L396 150" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-g-red)" />
+            </svg>
+            <figcaption>
+              WebGPU achieves 120 fps by overlapping CPU command encoding with GPU execution. Reading pixels back to JavaScript drains both queues and creates idle bubbles on both sides.
+            </figcaption>
+          </figure>
+
+          <h3 class="story-h3">Running Neural Networks in the Browser (WebGPU vs. WASM &amp; The O(N²) Cliff)</h3>
+
+          <p>
+            Modern browser ML runtimes (<strong>ONNX Runtime Web</strong>, Transformers.js, WebLLM) compile neural-network layers — convolutions, matrix multiplies, attention — directly into <strong>WGSL compute shaders</strong> on WebGPU, running 5×–20× faster than CPU WebAssembly.
+            Yet even on a fast GPU, modern vision models rarely fit inside an 8.33 ms display window, especially <strong>Vision Transformers (ViTs)</strong> that divide an image into <code>14×14</code> patches and compare <em>every patch against every other patch</em> (O(N²)):
           </p>
 
           <ul class="story-list">
             <li><code>224×224</code> → <code>16×16 = 256</code> patches → <strong>65,536</strong> attention pairs (baseline <code>1.0×</code>)</li>
-            <li><code>252×252</code> → <code>18×18 = 324</code> patches → <strong>104,976</strong> pairs (<code>1.6×</code> — Kinoform’s sweet spot)</li>
+            <li><code>252×252</code> → <code>18×18 = 324</code> patches → <strong>104,976</strong> pairs (<code>1.6×</code>)</li>
             <li><code>392×392</code> → <code>28×28 = 784</code> patches → <strong>614,656</strong> pairs (<code>9.4×</code>)</li>
-            <li><code>518×518</code> → <code>37×37 = 1,369</code> patches → <strong>1,874,161</strong> pairs (<strong><code>28.6×</code></strong> more attention work for only 2.3× more width!)</li>
+            <li><code>518×518</code> → <code>37×37 = 1,369</code> patches → <strong>1,874,161</strong> pairs (<strong><code>28.6×</code></strong> attention work for only 2.3× more width!)</li>
           </ul>
 
-          <h3 class="story-h3">3. Two Lanes &amp; Latest-Frame-Wins Backpressure</h3>
-
           <p>
-            The architectural fix is a strict <strong>two-lane split</strong>.
-            The <strong>Fast Lane</strong> runs on the main GPU device every VSync (<code>0.38 ms</code> of WGSL shaders — 20× inside the 8.33 ms budget).
-            The <strong>Slow Lane</strong> runs in a dedicated <strong>Web Worker</strong> with its own ONNX Runtime WebGPU session and a single strict rule: <strong>if the worker is still busy, drop the new snapshot instead of queuing it</strong>.
-            Queuing frames when a model is slower than your camera never improves throughput — it only builds runaway memory and multi-second latency.
+            The universal rule for combining video and neural inference in any browser app is a <strong>two-lane architecture</strong>: keep the display render loop on a fast VSync lane (<code>&lt;1 ms</code> of shaders) and run heavy inference asynchronously in a dedicated Web Worker with <strong>latest-frame-wins backpressure</strong> (if the worker is busy, drop the snapshot instead of building a queue).
+            Toggle <strong>Single Queue</strong> vs. <strong>Dual-Lane</strong> and step through resolutions below:
           </p>
-
-          ${ch2CodeHtml}
 
           <div data-sim-host="frame-clock"></div>
 
+          ${chGpuCodeHtml}
+        </section>
+
+        <!-- ===============================================================
+             CHAPTER 05 — Encoding, Recording & Shipping Video Back Out (UNIVERSAL)
+             =============================================================== -->
+        <section class="story-chapter" id="story-ch5-delivery">
+          <h2 class="story-h2">
+            <span class="story-chapter-num">05</span>Encoding, Recording &amp; Shipping Video Back Out
+          </h2>
+
           <p>
-            Now verify both laws live on your own GPU. Click <strong>Load Depth Anything V2</strong> below, step across the ViT resolutions, and flip between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> to watch display FPS and p99 latency diverge in real time.
+            So far we have traced video coming <em>into</em> the browser and onto the GPU. To complete the full browser video map, here are the four production paths for <strong>adaptive playback, recording, frame-accurate export, and real-time network transport</strong>:
           </p>
+
+          <ul class="story-list">
+            <li>
+              <strong>Adaptive Streaming Playback (<code>MSE</code> / HLS / DASH):</strong> How YouTube, Twitch, and Netflix stream video. JavaScript fetches 2–6 second fragmented MP4 (<code>fMP4</code>) segments over HTTP, picks higher or lower bitrates dynamically as bandwidth changes, and appends bytes into a <code>MediaSource</code> <code>SourceBuffer</code> for hardware decode.
+            </li>
+            <li>
+              <strong>Quick Clip Capture (<code>MediaRecorder</code>):</strong> The simplest outbound API — hand it a camera or <code>canvas.captureStream(60)</code> and receive compressed WebM/MP4 <code>Blob</code> chunks. Great for bug reports or quick clips, but it offers zero frame-accurate control and drops frames unpredictably under load.
+            </li>
+            <li>
+              <strong>Frame-Accurate Export (<code>WebCodecs VideoEncoder</code> + Muxer + <code>OPFS</code>):</strong> How browser video editors export clean MP4/WebM files. Your Worker feeds rendered <code>VideoFrame</code>s into hardware <code>VideoEncoder</code> (watching <code>encodeQueueSize</code> for backpressure), pipes the resulting <code>EncodedVideoChunk</code>s into a JS muxer (<code>mp4-muxer</code>, <code>webm-muxer</code>, or <code>mediabunny</code>), and streams bytes directly to the <strong>Origin Private File System (OPFS)</strong> via <code>FileSystemSyncAccessHandle</code> so exporting a 2 GB movie never exhausts tab RAM.
+            </li>
+            <li>
+              <strong>Real-Time Low-Latency Transport (<code>WebRTC</code> &amp; <code>WebTransport</code>):</strong> When latency must stay under ~200 ms, browsers use UDP-based transport with built-in congestion control and adaptive bitrate (<code>RTCPeerConnection</code>), optionally letting a Worker inspect or transform raw compressed bitstream frames via <code>RTCRtpScriptTransform</code>.
+            </li>
+          </ul>
+
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 208" role="img" aria-label="Complete end-to-end browser video architecture from inbound sources through GPU processing to outbound export and transport">
+              <defs>
+                <marker id="kf-arr-d-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                </marker>
+                <marker id="kf-arr-d-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                </marker>
+              </defs>
+
+              <text x="20" y="20" class="dg-eyebrow">COMPLETE BROWSER VIDEO MAP — INBOUND · GPU COMPUTE · OUTBOUND</text>
+
+              <!-- Column 1: Inbound -->
+              <rect x="20" y="36" width="208" height="34" rx="6" class="dg-box" stroke="#38bdf8" />
+              <text x="32" y="51" class="dg-title" fill="#38bdf8">MSE / HLS / &lt;video&gt;</text>
+              <text x="32" y="64" class="dg-sub">Adaptive HTTP fMP4 segments</text>
+
+              <rect x="20" y="80" width="208" height="34" rx="6" class="dg-box" stroke="#34d399" />
+              <text x="32" y="95" class="dg-title" fill="#34d399">Camera / Screen Stream</text>
+              <text x="32" y="108" class="dg-sub">TrackProcessor · VideoFrame</text>
+
+              <rect x="20" y="124" width="208" height="34" rx="6" class="dg-box" stroke="#fbbf24" />
+              <text x="32" y="139" class="dg-title" fill="#fbbf24">File Demux + VideoDecoder</text>
+              <text x="32" y="152" class="dg-sub">Frame-accurate WebCodecs</text>
+
+              <rect x="20" y="168" width="208" height="28" rx="6" class="dg-box" stroke="#a78bfa" />
+              <text x="32" y="186" class="dg-title" fill="#a78bfa">WebRTC + EncodedTransform</text>
+
+              <!-- Center: GPU Processing -->
+              <rect x="304" y="54" width="232" height="114" rx="8" class="dg-box-accent" />
+              <text x="320" y="77" class="dg-title" fill="#f8fafc">Hardware Surface &amp; GPU</text>
+              <text x="320" y="96" class="dg-sub">• NV12 OS Surface (Zero-Copy)</text>
+              <text x="320" y="114" class="dg-sub">• WebGPU importExternalTexture</text>
+              <text x="320" y="132" class="dg-sub">• WGSL Shaders + Worker ML</text>
+              <text x="320" y="152" class="dg-badge" fill="#34d399">Pixels stay in VRAM</text>
+
+              <!-- Column 3: Outbound -->
+              <rect x="612" y="36" width="208" height="34" rx="6" class="dg-box" stroke="#38bdf8" />
+              <text x="624" y="51" class="dg-title" fill="#38bdf8">GPUCanvasContext</text>
+              <text x="624" y="64" class="dg-sub">60 / 120 Hz live display</text>
+
+              <rect x="612" y="80" width="208" height="34" rx="6" class="dg-box" stroke="#34d399" />
+              <text x="624" y="95" class="dg-title" fill="#34d399">VideoEncoder → Mux → OPFS</text>
+              <text x="624" y="108" class="dg-sub">Zero-OOM MP4/WebM export</text>
+
+              <rect x="612" y="124" width="208" height="34" rx="6" class="dg-box" stroke="#fbbf24" />
+              <text x="624" y="139" class="dg-title" fill="#fbbf24">MediaRecorder Blob</text>
+              <text x="624" y="152" class="dg-sub">Quick captureStream() clips</text>
+
+              <rect x="612" y="168" width="208" height="28" rx="6" class="dg-box" stroke="#a78bfa" />
+              <text x="624" y="186" class="dg-title" fill="#a78bfa">WebRTC / WebTransport Out</text>
+
+              <!-- Arrows In -->
+              <path d="M228 53 C262 53, 266 86, 300 86" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
+              <path d="M228 97 L300 105" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-d-g)" />
+              <path d="M228 141 L300 128" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
+              <path d="M228 182 C262 182, 266 148, 300 148" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
+
+              <!-- Arrows Out -->
+              <path d="M536 86 C572 86, 574 53, 608 53" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
+              <path d="M536 105 L608 97" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-d-g)" />
+              <path d="M536 128 L608 141" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
+              <path d="M536 148 C572 148, 574 182, 608 182" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-d-c)" />
+            </svg>
+            <figcaption>
+              Every browser video app — players, editors, live filters, and vision tools — is just a different route through the same hardware surface and GPU center.
+            </figcaption>
+          </figure>
+
+          ${chDeliveryCodeHtml}
+        </section>
+
+        <!-- ===============================================================
+             ACT BREAK — PART II: APPLIED CASE STUDY (KINOFORM)
+             =============================================================== -->
+        <div class="story-act-banner is-case-study" id="story-part2">
+          <span class="story-act-kicker is-case">PART II · APPLIED CASE STUDY — KINOFORM</span>
+          <h2 class="story-act-title">47 Milliseconds Inside an 8-Millisecond Window</h2>
+          <p class="story-act-desc">
+            Everything in Part I applies to every browser tab you will ever build. Now let’s wire those exact primitives — zero-copy <code>NV12</code> ingest, dedicated WebGPU Workers, async compute queues, and 256-byte GPU buffers — into <strong>Kinoform</strong>, running live on your GPU below.
+          </p>
+        </div>
+
+        <!-- ===============================================================
+             CHAPTER 06 — Breaking the 8-Millisecond Wall Live (KINOFORM)
+             =============================================================== -->
+        <section class="story-chapter" id="story-ch6-live">
+          <h2 class="story-h2">
+            <span class="story-chapter-num">06</span>Putting Dual-Lane Inference to the Test
+          </h2>
+
+          <p>
+            In Part I we derived two hard laws: a 120 Hz display gives you <strong>8.33 ms</strong> per frame, and a Vision Transformer scales as <strong>O(N²)</strong> with input resolution.
+            Kinoform runs <strong>Depth Anything V2 Small</strong> inside an isolated WebGPU Worker (Chapter 03) while keeping its entire fast render lane under <strong>0.4 ms</strong> on the main GPU device (Chapter 04).
+          </p>
+
+          <p>
+            Verify both laws live on your own GPU below. Click <strong>Load Depth Anything V2</strong>, step from <code>224px</code> up to <code>518px</code>, and toggle between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> to watch real display FPS and <code>p99</code> tail latency diverge in real time:
+          </p>
+
+          ${ch2CodeHtml}
 
           <div class="story-stage-card" data-stage-figure="ch2">
             <div class="story-stage-viewport" data-stage-slot="ch2"></div>
@@ -1418,11 +1960,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
         </section>
 
         <!-- ===============================================================
-             CHAPTER 03 — The Time-Travel Bug
+             CHAPTER 07 — The Time-Travel Bug (KINOFORM)
              =============================================================== -->
-        <section class="story-chapter" id="story-ch3">
+        <section class="story-chapter" id="story-ch7-sync">
           <h2 class="story-h2">
-            <span class="story-chapter-num">03</span>The Time-Travel Bug
+            <span class="story-chapter-num">07</span>The Time-Travel Bug
           </h2>
 
           <p>
@@ -1502,11 +2044,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
         </section>
 
         <!-- ===============================================================
-             CHAPTER 04 — Shaping Light With Phase
+             CHAPTER 08 — Shaping Light With Phase (KINOFORM)
              =============================================================== -->
-        <section class="story-chapter" id="story-ch4">
+        <section class="story-chapter" id="story-ch8-optics">
           <h2 class="story-h2">
-            <span class="story-chapter-num">04</span>Shaping Light With Phase
+            <span class="story-chapter-num">08</span>Shaping Light With Phase
           </h2>
 
           <p>
@@ -1637,11 +2179,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
         </section>
 
         <!-- ===============================================================
-             CHAPTER 05 — Cascading Models Without Leaving VRAM
+             CHAPTER 09 — Cascading Models Without Leaving VRAM (KINOFORM)
              =============================================================== -->
-        <section class="story-chapter" id="story-ch5">
+        <section class="story-chapter" id="story-ch9-cascade">
           <h2 class="story-h2">
-            <span class="story-chapter-num">05</span>Cascading Models Without Leaving VRAM
+            <span class="story-chapter-num">09</span>Cascading Models Without Leaving VRAM
           </h2>
 
           <p>
@@ -1762,15 +2304,15 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
         </section>
 
         <!-- ===============================================================
-             CHAPTER 06 — Open the Cabinet
+             CHAPTER 10 — Open the Cabinet (KINOFORM)
              =============================================================== -->
-        <section class="story-chapter" id="story-ch6">
+        <section class="story-chapter" id="story-ch10-cabinet">
           <h2 class="story-h2">
-            <span class="story-chapter-num">06</span>Open the Cabinet
+            <span class="story-chapter-num">10</span>Open the Cabinet
           </h2>
 
           <p>
-            Put all five chapters together — zero-copy <code>NV12</code> ingest, worker-isolated neural inference, dual-accumulator optical-flow sync, multi-field WGSL rendering, and 256-byte VRAM cascades — and a web browser can run <strong>three neural vision models simultaneously</strong> while staying locked to a 120 Hz ProMotion display.
+            Put everything from Part I and Part II together — zero-copy <code>NV12</code> ingest, worker-isolated neural inference, dual-accumulator optical-flow sync, multi-field WGSL rendering, and 256-byte VRAM cascades — and a web browser can run <strong>three neural vision models simultaneously</strong> while staying locked to a 120 Hz ProMotion display.
           </p>
 
           <div class="story-bench-card" aria-label="Verified 120 fps live benchmark results">
