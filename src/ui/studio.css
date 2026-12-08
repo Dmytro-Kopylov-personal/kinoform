@@ -31,6 +31,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body,
 #app {
@@ -794,6 +798,10 @@ input[type='range'] {
   overflow: hidden;
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.36);
   transition: transform 180ms ease, opacity 180ms ease;
+}
+
+#studio-sidebar[hidden] {
+  display: none;
 }
 
 #studio-sidebar.collapsed {
