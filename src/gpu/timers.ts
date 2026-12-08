@@ -3,6 +3,7 @@
 
 const RING_SLOTS = 3;
 const QUERIES_PER_SLOT = 2; // begin + end of fast-lane compute/render span
+const RESOLVE_STRIDE = 256; // WebGPU spec: resolveQuerySet destinationOffset must be 256-byte aligned
 
 export class GpuPassTimer {
   readonly supported: boolean;
@@ -24,7 +25,7 @@ export class GpuPassTimer {
     });
 
     this.resolveBuf = device.createBuffer({
-      size: RING_SLOTS * QUERIES_PER_SLOT * 8,
+      size: RING_SLOTS * RESOLVE_STRIDE,
       usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
     });
 
@@ -75,8 +76,9 @@ export class GpuPassTimer {
   resolve(encoder: GPUCommandEncoder, slot: number): void {
     if (!this.supported || slot < 0 || !this.querySet || !this.resolveBuf) return;
     const base = slot * QUERIES_PER_SLOT;
-    encoder.resolveQuerySet(this.querySet, base, QUERIES_PER_SLOT, this.resolveBuf, base * 8);
-    encoder.copyBufferToBuffer(this.resolveBuf, base * 8, this.readbackBufs[slot], 0, QUERIES_PER_SLOT * 8);
+    const dstOffset = slot * RESOLVE_STRIDE;
+    encoder.resolveQuerySet(this.querySet, base, QUERIES_PER_SLOT, this.resolveBuf, dstOffset);
+    encoder.copyBufferToBuffer(this.resolveBuf, dstOffset, this.readbackBufs[slot], 0, QUERIES_PER_SLOT * 8);
   }
 
   /** Kicks off an async readback after queue.submit without blocking the frame loop. */
