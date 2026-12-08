@@ -1829,46 +1829,88 @@ input[type='range'] {
 .lab0-schematic-wrap {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 4px;
 }
 
 .lab0-domain-legend {
   display: flex;
-  gap: 14px;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
+  padding: 8px 12px;
+  background: rgba(11, 14, 22, 0.78);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.lab0-domain-legend-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  margin-right: 4px;
 }
 
 .lab0-domain-chip {
+  appearance: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   font-family: var(--mono);
   font-size: 10px;
-  letter-spacing: 0.08em;
-  color: var(--muted);
+  letter-spacing: 0.06em;
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.lab0-domain-chip:hover {
+  border-color: var(--domain-color, var(--accent));
+  background: rgba(15, 23, 42, 0.95);
+}
+
+.lab0-domain-chip.is-active {
+  border-color: var(--domain-color, var(--accent));
+  color: var(--text-bright);
+  box-shadow: 0 0 0 1px var(--domain-color, var(--accent)) inset;
+  background: rgba(15, 23, 42, 0.98);
 }
 
 .lab0-domain-swatch {
   width: 8px;
   height: 8px;
   border-radius: 2px;
+  background: var(--domain-color, var(--accent));
+  flex-shrink: 0;
 }
 
 .lab0-col-headers {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(5, minmax(128px, 1fr));
+  gap: 28px;
 }
 
 .lab0-col-header {
+  min-width: 0;
   font-family: var(--mono);
   font-size: 9.5px;
   letter-spacing: 0.09em;
   color: var(--muted);
   border-bottom: 1px solid var(--border);
-  padding-bottom: 5px;
+  padding-bottom: 6px;
   display: flex;
   gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lab0-col-idx {
@@ -1886,6 +1928,15 @@ input[type='range'] {
   height: 100%;
   pointer-events: none;
   z-index: 1;
+}
+
+.lab0-edge-labels-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
 }
 
 .lab0-edge {
@@ -1910,9 +1961,18 @@ input[type='range'] {
 }
 
 .lab0-edge-label {
-  fill: var(--muted);
+  fill: var(--text-bright);
   font-family: var(--mono);
   font-size: 9px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: #07080c;
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+
+.lab0-edge-label.is-connected {
+  fill: var(--accent);
 }
 
 .lab0-edge-label.is-warn {
@@ -1923,12 +1983,13 @@ input[type='range'] {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(128px, 1fr));
   grid-template-rows: repeat(4, auto);
-  gap: 14px 12px;
+  gap: 24px 28px;
 }
 
 .lab0-stage {
+  min-width: 0;
   text-align: left;
   background: rgba(11, 14, 22, 0.92);
   border: 1px solid var(--border);
@@ -2044,6 +2105,16 @@ input[type='range'] {
   font-family: var(--mono);
   font-size: 10px;
   padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.lab0-calc-btn:hover {
+  color: var(--text-bright);
+  border-color: var(--border-strong);
 }
 
 .lab0-calc-btn.is-active {
@@ -2099,7 +2170,8 @@ input[type='range'] {
 
 .lab0-calc-row-meta {
   display: flex;
-  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
   font-family: var(--mono);
   font-size: 10.5px;
 }
@@ -2110,12 +2182,14 @@ input[type='range'] {
 
 .lab0-calc-row-note {
   color: var(--muted);
-  margin-left: 6px;
+  font-size: 10px;
 }
 
 .lab0-calc-row-val {
+  margin-left: auto;
   color: var(--text-bright);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .lab0-calc-track {
@@ -2178,6 +2252,11 @@ input[type='range'] {
   border: 1px solid var(--border);
   background: rgba(15, 23, 42, 0.72);
   color: var(--text);
+}
+
+.lab0-badge-domain {
+  border-color: var(--domain-color, var(--accent));
+  color: var(--domain-color, var(--accent));
 }
 
 .lab0-badge-thread.is-trap {
@@ -2271,6 +2350,17 @@ input[type='range'] {
   letter-spacing: 0.1em;
   color: rgba(139, 155, 180, 0.65);
   text-align: center;
+}
+
+@media (max-width: 1120px) {
+  .lab0-body {
+    grid-template-columns: 1fr;
+  }
+
+  .lab0-left {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
 }
 
 

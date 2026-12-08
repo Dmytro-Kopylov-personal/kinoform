@@ -35,11 +35,11 @@ const RESOLUTION_PRESETS: readonly ResolutionPreset[] = [
 const FPS_PRESETS: readonly number[] = [30, 60, 120];
 
 const COLUMN_HEADERS: readonly { index: string; label: string; domainTag: string }[] = [
-  { index: '01', label: 'INGEST', domainTag: 'BITSTREAM / HW SURF' },
-  { index: '02', label: 'BITSTREAM', domainTag: 'BITSTREAM' },
-  { index: '03', label: 'HW SURFACE', domainTag: 'HW SURFACE' },
-  { index: '04', label: 'GPU VRAM / CPU TRAP', domainTag: 'GPU VRAM | CPU HEAP' },
-  { index: '05', label: 'PRESENT / ENCODE', domainTag: 'GPU VRAM / BITSTREAM' },
+  { index: '01', label: 'INGEST', domainTag: 'Sources & Demux' },
+  { index: '02', label: 'CODEC / WIRE', domainTag: 'Bitstream & Decode' },
+  { index: '03', label: 'FRAME SURFACE', domainTag: 'Hardware YUV Surface' },
+  { index: '04', label: 'GPU / CPU', domainTag: 'WebGPU VRAM vs CPU Trap' },
+  { index: '05', label: 'PRESENT / OUT', domainTag: 'Display & Encode' },
 ];
 
 const DOMAIN_ORDER: readonly MemoryDomain[] = ['BITSTREAM', 'HW_SURFACE', 'GPU_VRAM', 'CPU_HEAP'];
@@ -96,6 +96,8 @@ export class Lab0PipelineView {
   private readonly schematicEl: HTMLElement;
   private readonly gridEl: HTMLElement;
   private readonly edgesSvgEl: SVGSVGElement;
+  private readonly labelsSvgEl: SVGSVGElement;
+  private readonly domainButtons = new Map<MemoryDomain, HTMLButtonElement>();
   private readonly calcEl: HTMLElement;
   private readonly specEl: HTMLElement;
 
@@ -103,6 +105,7 @@ export class Lab0PipelineView {
   private readonly stageMap = new Map<string, PipelineStageSpec>();
 
   private activeTrack: PipelineTrackId = 'all';
+  private activeDomain: MemoryDomain | null = null;
   private selectedStageId = 'video-frame';
   private selectedResId: ResolutionPreset['id'] = '1080p';
   private selectedFps = 60;
@@ -190,17 +193,29 @@ export class Lab0PipelineView {
     const schematicWrapEl = document.createElement('div');
     schematicWrapEl.className = 'lab0-schematic-wrap';
 
-    // Domain legend strip
+    // Domain legend strip (interactive memory-domain filter)
     const domainLegendEl = document.createElement('div');
     domainLegendEl.className = 'lab0-domain-legend';
+    const legendLabel = document.createElement('span');
+    legendLabel.className = 'lab0-domain-legend-label';
+    legendLabel.textContent = 'MEMORY DOMAINS';
+    domainLegendEl.appendChild(legendLabel);
+
     for (const domain of DOMAIN_ORDER) {
       const meta = MEMORY_DOMAIN_META[domain];
-      const chip = document.createElement('span');
+      const chip = document.createElement('button');
+      chip.type = 'button';
       chip.className = 'lab0-domain-chip';
       chip.dataset.domain = domain;
-      chip.title = meta.summary;
+      chip.title = `${meta.summary} (click to filter)`;
       chip.style.setProperty('--domain-color', meta.color);
       chip.innerHTML = `<span class="lab0-domain-swatch"></span><span class="lab0-domain-name">${escapeHtml(meta.label)}</span>`;
+      chip.addEventListener('click', () => {
+        this.activeDomain = this.activeDomain === domain ? null : domain;
+        this.applyTrackFilter();
+        this.scheduleEdgeRender();
+      });
+      this.domainButtons.set(domain, chip);
       domainLegendEl.appendChild(chip);
     }
 
@@ -215,7 +230,7 @@ export class Lab0PipelineView {
       colHeadersEl.appendChild(colEl);
     }
 
-    // Interactive schematic canvas (SVG edges + 5x4 grid)
+    // Interactive schematic canvas (SVG edges + 5x4 grid + top SVG edge labels)
     this.schematicEl = document.createElement('div');
     this.schematicEl.className = 'lab0-schematic';
 
@@ -226,7 +241,11 @@ export class Lab0PipelineView {
     this.gridEl = document.createElement('div');
     this.gridEl.className = 'lab0-schematic-grid';
 
-    this.schematicEl.append(this.edgesSvgEl, this.gridEl);
+    this.labelsSvgEl = document.createElementNS(SVG_NS, 'svg');
+    this.labelsSvgEl.classList.add('lab0-edge-labels-svg');
+    this.labelsSvgEl.setAttribute('aria-hidden', 'true');
+
+    this.schematicEl.append(this.edgesSvgEl, this.gridEl, this.labelsSvgEl);
     schematicWrapEl.append(domainLegendEl, colHeadersEl, this.schematicEl);
 
     // Bandwidth calculator
@@ -316,6 +335,7 @@ export class Lab0PipelineView {
     }
 
     this.stageButtons.clear();
+    this.domainButtons.clear();
     this.container.innerHTML = '';
   }
 
@@ -367,9 +387,17 @@ export class Lab0PipelineView {
 
     this.trackDescEl.textContent = activeTrackDef.summary;
 
+    for (const [domain, chip] of this.domainButtons) {
+      const isActive = this.activeDomain === domain;
+      chip.classList.toggle('is-active', isActive);
+      chip.setAttribute('aria-pressed', String(isActive));
+    }
+
     for (const [id, btn] of this.stageButtons) {
+      const stage = this.stageMap.get(id);
       const inTrack = this.activeTrack === 'all' || activeSet.has(id);
-      btn.classList.toggle('is-dimmed', !inTrack);
+      const inDomain = this.activeDomain === null || stage?.domain === this.activeDomain;
+      btn.classList.toggle('is-dimmed', !(inTrack && inDomain));
     }
   }
 
@@ -711,6 +739,11 @@ export class Lab0PipelineView {
     this.edgesSvgEl.setAttribute('height', String(h));
     this.edgesSvgEl.innerHTML = '';
 
+    this.labelsSvgEl.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    this.labelsSvgEl.setAttribute('width', String(w));
+    this.labelsSvgEl.setAttribute('height', String(h));
+    this.labelsSvgEl.innerHTML = '';
+
     const defs = document.createElementNS(SVG_NS, 'defs');
     const markerDefs: readonly { suffix: string; color: string }[] = [
       { suffix: 'base', color: 'rgba(148, 163, 184, 0.55)' },
@@ -831,7 +864,7 @@ export class Lab0PipelineView {
 
       this.edgesSvgEl.appendChild(path);
 
-      if (edge.label && isTrackMatch && (isConnected || edge.warn || this.activeTrack !== 'all')) {
+      if (edge.label && isTrackMatch && (isConnected || edge.warn)) {
         const text = document.createElementNS(SVG_NS, 'text');
         text.setAttribute('x', lx.toFixed(1));
         text.setAttribute('y', ly.toFixed(1));
@@ -840,7 +873,7 @@ export class Lab0PipelineView {
         if (edge.warn) text.classList.add('is-warn');
         if (isConnected) text.classList.add('is-connected');
         text.textContent = edge.label;
-        this.edgesSvgEl.appendChild(text);
+        this.labelsSvgEl.appendChild(text);
       }
     }
   }
