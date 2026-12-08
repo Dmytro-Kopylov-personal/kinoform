@@ -103,6 +103,7 @@ async function ensureWorkerWebGpu(): Promise<void> {
   gpuInitPromise = (async () => {
     ort.env.logLevel = 'warning';
     ort.env.wasm.proxy = false;
+    if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
 
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       throw new Error('WebGPU is not available inside the depth inference Web Worker.');

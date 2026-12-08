@@ -248,6 +248,7 @@ async function ensureWorkerRuntime(): Promise<PoseExecutionBackend> {
   backendInitPromise = (async (): Promise<PoseExecutionBackend> => {
     ort.env.logLevel = 'warning';
     ort.env.wasm.proxy = false;
+    if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
 
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       console.warn('[Kinoform Pose Worker] WebGPU unavailable; falling back to WASM backend.');

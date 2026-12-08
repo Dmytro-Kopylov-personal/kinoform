@@ -53,6 +53,9 @@ export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext>
   // Share the exact same GPUDevice with ONNX Runtime WebGPU for zero-copy GPUBuffer IO-binding.
   ort.env.webgpu.device = device;
   ort.env.logLevel = 'warning';
+  if (!self.crossOriginIsolated) {
+    ort.env.wasm.numThreads = 1;
+  }
 
   const canvasContext = canvas.getContext('webgpu');
   if (!canvasContext) {

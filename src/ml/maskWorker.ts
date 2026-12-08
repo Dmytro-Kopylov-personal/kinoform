@@ -252,6 +252,7 @@ async function ensureExecutionProvider(): Promise<ExecutionProvider> {
   epInitPromise = (async (): Promise<ExecutionProvider> => {
     ort.env.logLevel = 'warning';
     ort.env.wasm.proxy = false;
+    if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
 
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       console.warn('[Kinoform MaskWorker] WebGPU unavailable; falling back to WASM EP.');
