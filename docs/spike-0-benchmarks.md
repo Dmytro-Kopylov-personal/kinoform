@@ -16,11 +16,8 @@ Display: Apple Silicon ProMotion 120 Hz (`8.33 ms` frame budget)
 |---|---|---:|---:|---|---|---:|---:|---|---|
 | `worker-isolated` *(pre-timer-fix)* | webcam | 252px | 2 | Depth | 8.33 / 9.28 / 9.33 ms | 0.50 ms | 0 | _(blit-only 0.034 ms)_ | 14.97 / 16.70 ms (~51.5 Hz) |
 | `worker-isolated` | webcam | 392px | 4 | **Depth + MODNet + MoveNet** | **8.33 / 9.25 / 9.33 ms** | **0.48 ms** | **0** | **0.384 / 0.571 ms** | **47.20 / 54.27 ms (15.0 Hz)** |
-| `zero-copy` (main) | webcam | 252px | 2 | Depth | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| `naive-cpu` (main) | webcam | 252px | 2 | Depth | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
-| `worker-isolated` | webcam | 518px | 4 | Depth | _TBD_ | _TBD_ | _TBD_ | _TBD_ | _TBD_ |
 
 ## How to Run the A/B Matrix
 
-1. Open `http://localhost:5173`, switch to **Webcam**, load **Depth Anything V2 Small (fp16)**.
-2. For each row above, select **IO path**, **ViT Size**, and **Cadence**, let it settle ~2 seconds, click **Bench 5s**, then **Export JSON** (or paste the JSON summary here to append to this table).
+1. Open `http://localhost:5173`, switch to **WORKBENCH** → **Webcam**, and load **Depth Anything V2 Small (fp16)**.
+2. To compare I/O modes (`worker-isolated`, `zero-copy`, `naive-cpu`) or ViT sizes (`224` / `252` / `392` / `518 px`), change the Depth node parameters, let the pipeline settle ~2 seconds, click **Bench 5s**, then **Export JSON**.

@@ -2,9 +2,11 @@
 
 An interactive guide and WebGPU workbench for browser video pipelines and local neural vision models.
 
+**Live site:** [dmytro-kopylov-personal.github.io/kinoform](https://dmytro-kopylov-personal.github.io/kinoform/)
+
 It covers container parsing, hardware decode, zero-copy GPU textures, asynchronous ONNX WebGPU workers, optical-flow temporal warping, and multi-model VRAM cascades—both as a 10-chapter interactive monograph and as a live node graph you can rewire and benchmark directly in the browser.
 
-*Named after the kinoform (Lesem, Hirsch & Jordan, IBM, 1969): a diffractive optical element that shapes light purely by modulating phase.*
+*Named after the [kinoform](https://doi.org/10.1147/rd.132.0150) (Lesem, Hirsch & Jordan, IBM Journal of Research and Development, 1969): a diffractive optical element that shapes light purely by modulating phase.*
 
 ---
 
@@ -70,10 +72,10 @@ Models are fetched on demand from Hugging Face (or loaded locally via drag-and-d
 
 | Model | Field Type | Role |
 |---|---|---|
-| **Depth Anything V2 Small** (`fp16` ONNX) | `DepthField` (`rgba16float`, `320×180`) | Monocular depth (`224` / `252` / `392` / `518 px`); supports `worker-isolated`, `zero-copy` (main-thread IO binding), and `naive-cpu` (deliberate readback comparison). |
-| **MODNet** | `MaskField` (`rgba16float`, `320×180`) | Foreground alpha matting (`256`–`512 px`). |
-| **MoveNet SinglePose Lightning** | `PointBuffer` (`272 B`) | 17-keypoint 2D body pose driving vector/particle fields. |
-| **YOLOv8n** (COCO) | `BoxBuffer` (`256 B`) | Up to 8 detections driving `roiCrop.wgsl` (`320×320` VRAM crop) and target-locked refraction. |
+| [**Depth Anything V2 Small**](https://huggingface.co/onnx-community/depth-anything-v2-small) (`fp16` ONNX) | `DepthField` (`rgba16float`, `320×180`) | Monocular depth (`224` / `252` / `392` / `518 px`); supports `worker-isolated`, `zero-copy` (main-thread IO binding), and `naive-cpu` (deliberate readback comparison). |
+| [**MODNet**](https://huggingface.co/Xenova/modnet) | `MaskField` (`rgba16float`, `320×180`) | Foreground alpha matting (`256`–`512 px`). |
+| [**MoveNet SinglePose Lightning**](https://huggingface.co/onnx-community/movenet-lightning-web) | `PointBuffer` (`272 B`) | 17-keypoint 2D body pose driving vector/particle fields. |
+| [**YOLOv8n**](https://huggingface.co/Kalray/yolov8) (COCO) | `BoxBuffer` (`256 B`) | Up to 8 detections driving `roiCrop.wgsl` (`320×320` VRAM crop) and target-locked refraction. |
 
 ### Reference Telemetry
 
@@ -154,3 +156,15 @@ src/
 docs/
 └── spike-0-benchmarks.md   GPUQuerySet instrumentation audit & recorded runs
 ```
+
+---
+
+## References
+
+- **Browser Video & GPU Specs:** [W3C WebCodecs](https://www.w3.org/TR/webcodecs/) · [WebCodecs Codec Registry](https://www.w3.org/TR/webcodecs-codec-registry/) · [W3C WebGPU](https://www.w3.org/TR/webgpu/) · [WGSL](https://www.w3.org/TR/WGSL/) · [MDN `GPUExternalTexture`](https://developer.mozilla.org/en-US/docs/Web/API/GPUExternalTexture) · [MDN `requestVideoFrameCallback`](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback) · [MDN `RTCRtpScriptTransform`](https://developer.mozilla.org/en-US/docs/Web/API/RTCRtpScriptTransform) · [ISO/IEC 14496-12 (ISO BMFF)](https://www.iso.org/standard/83102.html)
+- **Container Tooling & Runtime:** [MP4Box.js](https://github.com/gpac/mp4box.js) · [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) · [ONNX Runtime Web (WebGPU EP)](https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html)
+- **Papers:** [Lesem, Hirsch & Jordan (1969) — *The Kinoform*](https://doi.org/10.1147/rd.132.0150) · [Depth Anything V2 (Yang et al., 2024)](https://arxiv.org/abs/2406.09414) · [MODNet (Ke et al., AAAI 2022)](https://arxiv.org/abs/2011.11961) · [MoveNet (TensorFlow)](https://blog.tensorflow.org/2021/05/next-generation-pose-detection-with-movenet-and-tensorflowjs.html) · [Ultralytics YOLOv8](https://docs.ultralytics.com/models/yolov8/)
+
+## License
+
+[MIT](LICENSE)

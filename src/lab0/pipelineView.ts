@@ -651,6 +651,13 @@ export class Lab0PipelineView {
       .map((item) => `<li>${escapeHtml(item)}</li>`)
       .join('');
 
+    const docsHtml = stage.docs
+      .map(
+        (doc) =>
+          `<a class="lab0-doc-link" href="${escapeHtml(doc.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(doc.label)} ↗</a>`,
+      )
+      .join('');
+
     this.specEl.innerHTML = `
       <div class="lab0-spec-head">
         <div class="lab0-spec-eyebrow">STAGE ${String(stageIdx).padStart(2, '0')} / ${String(PIPELINE_STAGES.length).padStart(2, '0')} · ${escapeHtml(stage.id.toUpperCase())}</div>
@@ -700,6 +707,15 @@ export class Lab0PipelineView {
         </div>
         <pre class="lab0-code"><code></code></pre>
       </div>
+
+      ${
+        docsHtml
+          ? `<div class="lab0-spec-section">
+        <div class="lab0-spec-label">PRIMARY SPECIFICATIONS &amp; DOCS</div>
+        <div class="lab0-spec-docs">${docsHtml}</div>
+      </div>`
+          : ''
+      }
     `;
 
     const codeEl = this.specEl.querySelector<HTMLElement>('.lab0-code code');

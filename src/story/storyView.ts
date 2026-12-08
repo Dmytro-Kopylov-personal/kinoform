@@ -3280,10 +3280,80 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             </div>
           </div>
 
+          <section class="story-references" aria-label="Primary Sources and Specifications">
+            <h3 class="story-ref-heading">Primary Sources &amp; Specifications</h3>
+            <div class="story-ref-grid">
+              <div class="story-ref-group">
+                <div class="story-ref-label">Browser Video &amp; GPU Standards</div>
+                <ul class="story-ref-list">
+                  <li>
+                    <a href="https://www.w3.org/TR/webcodecs/" target="_blank" rel="noopener noreferrer">W3C WebCodecs Specification</a>
+                    &amp;
+                    <a href="https://www.w3.org/TR/webcodecs-codec-registry/" target="_blank" rel="noopener noreferrer">Codec Registry</a>
+                  </li>
+                  <li>
+                    <a href="https://www.w3.org/TR/webgpu/" target="_blank" rel="noopener noreferrer">W3C WebGPU</a>
+                    &amp;
+                    <a href="https://www.w3.org/TR/WGSL/" target="_blank" rel="noopener noreferrer">WGSL Shading Language</a>
+                  </li>
+                  <li>
+                    <a href="https://developer.mozilla.org/en-US/docs/Web/API/GPUExternalTexture" target="_blank" rel="noopener noreferrer">MDN: GPUExternalTexture</a>
+                    ·
+                    <a href="https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback" target="_blank" rel="noopener noreferrer">requestVideoFrameCallback</a>
+                  </li>
+                  <li>
+                    <a href="https://developer.mozilla.org/en-US/docs/Web/API/RTCRtpScriptTransform" target="_blank" rel="noopener noreferrer">MDN: RTCRtpScriptTransform</a>
+                    ·
+                    <a href="https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrackProcessor" target="_blank" rel="noopener noreferrer">MediaStreamTrackProcessor</a>
+                  </li>
+                  <li>
+                    <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects" target="_blank" rel="noopener noreferrer">MDN: Transferable Objects</a>
+                    ·
+                    <a href="https://www.iso.org/standard/83102.html" target="_blank" rel="noopener noreferrer">ISO/IEC 14496-12 (ISO BMFF)</a>
+                  </li>
+                  <li>
+                    <a href="https://github.com/gpac/mp4box.js" target="_blank" rel="noopener noreferrer">MP4Box.js</a>
+                    ·
+                    <a href="https://github.com/Vanilagy/mp4-muxer" target="_blank" rel="noopener noreferrer">mp4-muxer</a>
+                  </li>
+                </ul>
+              </div>
+
+              <div class="story-ref-group">
+                <div class="story-ref-label">Optics, Vision Models &amp; Runtime</div>
+                <ul class="story-ref-list">
+                  <li>
+                    <a href="https://doi.org/10.1147/rd.132.0150" target="_blank" rel="noopener noreferrer">Lesem, Hirsch &amp; Jordan (1969) — The Kinoform (IBM JRD)</a>
+                  </li>
+                  <li>
+                    <a href="https://arxiv.org/abs/2406.09414" target="_blank" rel="noopener noreferrer">Depth Anything V2 (Yang et al., 2024)</a>
+                    ·
+                    <a href="https://huggingface.co/onnx-community/depth-anything-v2-small" target="_blank" rel="noopener noreferrer">ONNX weights</a>
+                  </li>
+                  <li>
+                    <a href="https://arxiv.org/abs/2011.11961" target="_blank" rel="noopener noreferrer">MODNet (Ke et al., AAAI 2022)</a>
+                    ·
+                    <a href="https://huggingface.co/Xenova/modnet" target="_blank" rel="noopener noreferrer">ONNX weights</a>
+                  </li>
+                  <li>
+                    <a href="https://blog.tensorflow.org/2021/05/next-generation-pose-detection-with-movenet-and-tensorflowjs.html" target="_blank" rel="noopener noreferrer">MoveNet SinglePose Lightning</a>
+                    ·
+                    <a href="https://huggingface.co/onnx-community/movenet-lightning-web" target="_blank" rel="noopener noreferrer">ONNX weights</a>
+                  </li>
+                  <li>
+                    <a href="https://docs.ultralytics.com/models/yolov8/" target="_blank" rel="noopener noreferrer">Ultralytics YOLOv8</a>
+                    ·
+                    <a href="https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html" target="_blank" rel="noopener noreferrer">ONNX Runtime Web (WebGPU EP)</a>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </section>
+
           <footer class="story-colophon">
             <p>
               Kinoform · Named after L. B. Lesem, P. M. Hirsch, and J. A. Jordan, Jr.,
-              <em>“The Kinoform: A New Wavefront Reconstruction Device,”</em>
+              <a href="https://doi.org/10.1147/rd.132.0150" target="_blank" rel="noopener noreferrer"><em>“The Kinoform: A New Wavefront Reconstruction Device,”</em></a>
               IBM Journal of Research and Development, Vol. 13, No. 2, pp. 150–155 (March 1969).
             </p>
           </footer>

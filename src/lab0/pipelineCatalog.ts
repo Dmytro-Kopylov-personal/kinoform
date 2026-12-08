@@ -45,6 +45,11 @@ export interface BrowserSupport {
   firefox: string;
 }
 
+export interface PipelineDocLink {
+  label: string;
+  url: string;
+}
+
 export interface PipelineStageSpec {
   id: string;
   title: string;
@@ -53,12 +58,13 @@ export interface PipelineStageSpec {
   domain: MemoryDomain;
   thread: 'Main / Worker' | 'Worker Preferred' | 'Worker Only' | 'GPU Queue' | 'Main Thread Trap';
   tracks: Exclude<PipelineTrackId, 'all'>[];
-  col: number; // 0..4 column index in Swiss schematic grid
+  col: number; // 0..4 column index in schematic grid
   row: number; // 0..3 row index
   summary: string;
   gotchas: string[];
   support: BrowserSupport;
   snippet: string;
+  docs: readonly PipelineDocLink[];
 }
 
 export interface PipelineEdgeSpec {
@@ -108,6 +114,11 @@ const chunk = new EncodedVideoChunk({
   duration: Math.round((sample.duration * 1_000_000) / sample.timescale),
   data: sample.data,
 });`,
+    docs: [
+      { label: 'ISO/IEC 14496-12 (ISO BMFF)', url: 'https://www.iso.org/standard/83102.html' },
+      { label: 'MP4Box.js (GitHub)', url: 'https://github.com/gpac/mp4box.js' },
+      { label: 'W3C WebCodecs Codec Registry', url: 'https://www.w3.org/TR/webcodecs-codec-registry/' },
+    ],
   },
   {
     id: 'encoded-chunk',
@@ -141,6 +152,10 @@ const chunk = new EncodedVideoChunk({
 // Copy compressed access unit out for MP4/WebM muxing
 const out = new Uint8Array(chunk.byteLength);
 chunk.copyTo(out);`,
+    docs: [
+      { label: 'MDN: EncodedVideoChunk', url: 'https://developer.mozilla.org/en-US/docs/Web/API/EncodedVideoChunk' },
+      { label: 'W3C WebCodecs Specification', url: 'https://www.w3.org/TR/webcodecs/' },
+    ],
   },
   {
     id: 'rtc-encoded-transform',
@@ -177,6 +192,10 @@ self.onrtctransform = (event) => {
   });
   readable.pipeThrough(transform).pipeTo(writable);
 };`,
+    docs: [
+      { label: 'MDN: RTCRtpScriptTransform', url: 'https://developer.mozilla.org/en-US/docs/Web/API/RTCRtpScriptTransform' },
+      { label: 'W3C WebRTC Encoded Transform', url: 'https://www.w3.org/TR/webrtc-encoded-transform/' },
+    ],
   },
   {
     id: 'video-decoder',
@@ -211,6 +230,10 @@ decoder.configure({ codec: 'avc1.640028', hardwareAcceleration: 'prefer-hardware
 if (decoder.decodeQueueSize < 8) {
   decoder.decode(encodedChunk);
 }`,
+    docs: [
+      { label: 'MDN: VideoDecoder', url: 'https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder' },
+      { label: 'W3C WebCodecs: VideoDecoder', url: 'https://www.w3.org/TR/webcodecs/#videodecoder-interface' },
+    ],
   },
   {
     id: 'camera-track',
@@ -246,6 +269,10 @@ while (running) {
   if (done || !frame) break;
   try { submitToGpu(frame); } finally { frame.close(); }
 }`,
+    docs: [
+      { label: 'MDN: MediaStreamTrackProcessor', url: 'https://developer.mozilla.org/en-US/docs/Web/API/MediaStreamTrackProcessor' },
+      { label: 'MDN: requestVideoFrameCallback', url: 'https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback' },
+    ],
   },
   {
     id: 'video-frame',
@@ -280,6 +307,10 @@ while (running) {
     frame.close(); // Release hardware surface slot immediately
   }
 }`,
+    docs: [
+      { label: 'MDN: VideoFrame', url: 'https://developer.mozilla.org/en-US/docs/Web/API/VideoFrame' },
+      { label: 'MDN: Transferable Objects', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects' },
+    ],
   },
   {
     id: 'external-texture',
@@ -316,6 +347,10 @@ const bindGroup = device.createBindGroup({
 pass.setBindGroup(0, bindGroup);
 device.queue.submit([encoder.finish()]);
 videoFrame.close();`,
+    docs: [
+      { label: 'MDN: GPUExternalTexture', url: 'https://developer.mozilla.org/en-US/docs/Web/API/GPUExternalTexture' },
+      { label: 'W3C WebGPU: importExternalTexture', url: 'https://www.w3.org/TR/webgpu/#dom-gpudevice-importexternaltexture' },
+    ],
   },
   {
     id: 'gpu-texture',
@@ -349,6 +384,10 @@ pass.setPipeline(opticalFlowPipeline);
 pass.setBindGroup(0, flowBindGroup);
 pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
 pass.end();`,
+    docs: [
+      { label: 'W3C WebGPU Specification', url: 'https://www.w3.org/TR/webgpu/' },
+      { label: 'W3C WGSL Specification', url: 'https://www.w3.org/TR/WGSL/' },
+    ],
   },
   {
     id: 'ort-worker',
@@ -392,6 +431,10 @@ async function inferLatest(inputTensor: ort.Tensor): Promise<void> {
     inputTensor.dispose();
   }
 }`,
+    docs: [
+      { label: 'ONNX Runtime Web: WebGPU EP', url: 'https://onnxruntime.ai/docs/tutorials/web/ep-webgpu.html' },
+      { label: 'MDN: Web Workers API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API' },
+    ],
   },
   {
     id: 'canvas2d-trap',
@@ -422,6 +465,10 @@ const img = ctx2d.getImageData(0, 0, 1920, 1080); // <-- GPU->CPU STALL!
 // REPLACEMENT — 0 MB/s CPU copy via WebGPU:
 const ext = device.importExternalTexture({ source: video });
 // Sample directly in WGSL compute/fragment shader without touching CPU RAM`,
+    docs: [
+      { label: 'MDN: getImageData()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/getImageData' },
+      { label: 'MDN: GPUExternalTexture', url: 'https://developer.mozilla.org/en-US/docs/Web/API/GPUExternalTexture' },
+    ],
   },
   {
     id: 'webgpu-present',
@@ -456,6 +503,11 @@ pass.setPipeline(compositePipeline);
 pass.draw(3); // fullscreen triangle
 pass.end();
 device.queue.submit([encoder.finish()]);`,
+    docs: [
+      { label: 'MDN: GPUCanvasContext', url: 'https://developer.mozilla.org/en-US/docs/Web/API/GPUCanvasContext' },
+      { label: 'MDN: GPUQuerySet', url: 'https://developer.mozilla.org/en-US/docs/Web/API/GPUQuerySet' },
+      { label: 'MDN: OffscreenCanvas', url: 'https://developer.mozilla.org/en-US/docs/Web/API/OffscreenCanvas' },
+    ],
   },
   {
     id: 'video-encoder',
@@ -490,6 +542,10 @@ try {
 } finally {
   frame.close();
 }`,
+    docs: [
+      { label: 'MDN: VideoEncoder', url: 'https://developer.mozilla.org/en-US/docs/Web/API/VideoEncoder' },
+      { label: 'mp4-muxer (GitHub)', url: 'https://github.com/Vanilagy/mp4-muxer' },
+    ],
   },
 ];
 

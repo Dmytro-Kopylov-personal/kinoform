@@ -2602,6 +2602,32 @@ input[type='range'] {
   overflow-x: auto;
 }
 
+.lab0-spec-docs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lab0-doc-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-soft);
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.lab0-doc-link:hover {
+  border-color: var(--accent-cobalt);
+  color: var(--accent-cobalt);
+  background: var(--paper-plate);
+}
+
 .lab0-colophon {
   padding: 9px 22px;
   border-top: 1px solid var(--rule);

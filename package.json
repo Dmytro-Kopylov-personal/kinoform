@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Experimental WebGPU video AI & WGSL shader patcher — vision models as real-time GPU signal fields.",
+  "description": "Interactive monograph and live WebGPU workbench for browser video pipelines and local neural vision models.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
