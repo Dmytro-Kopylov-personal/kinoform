@@ -1861,21 +1861,170 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             </figcaption>
           </figure>
 
-          <h3 class="story-h3">What Local Browser AI Actually Is (ONNX, NCHW Tensors &amp; FP16)</h3>
+          <h3 class="story-h3">What Local Browser AI Actually Is (ONNX, Pixels → Tensors &amp; Cold Starts)</h3>
 
           <p>
-            If you have never deployed a local neural network inside a browser tab, strip away the hype — under the hood it is just three concrete systems primitives:
+            If you have never deployed a local neural network inside a browser tab, strip away the hype — under the hood it is not magic.
+            An <code>.onnx</code> file is simply <strong>portable bytecode + binary weight constants</strong> (typically <code>12–50 MB</code> for fast vision models, downloaded once over HTTPS and cached locally in the Cache API or OPFS).
+            Runtimes like <strong>ONNX Runtime Web</strong> compile that static graph of convolutions, matrix multiplies, and layer norms into <strong>WGSL compute shaders</strong> on WebGPU.
+          </p>
+
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 258" role="img" aria-label="Tracing one RGBA pixel into a normalized planar NCHW tensor, and the 4-stage browser ML cold-start to steady-state lifecycle">
+              <defs>
+                <marker id="kf-arr-ml-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                </marker>
+                <marker id="kf-arr-ml-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
+                </marker>
+                <marker id="kf-arr-ml-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                </marker>
+              </defs>
+
+              <!-- BAND 1: Tracing 1 Concrete Pixel -> NCHW Tensor -->
+              <text x="18" y="20" class="dg-eyebrow" fill="#38bdf8">1. ONE PIXEL TRACED END-TO-END · INTERLEAVED RGBA → PLANAR NCHW TENSOR</text>
+
+              <!-- Box 1: Raw Pixel -->
+              <rect x="18" y="32" width="150" height="72" rx="6" class="dg-box" stroke="#38bdf8" />
+              <rect x="28" y="42" width="14" height="14" rx="3" fill="#38bdf8" />
+              <text x="48" y="53" class="dg-title" fill="#f8fafc">Raw Pixel</text>
+              <text x="28" y="72" class="dg-micro" fill="#38bdf8">[56, 189, 248, 255]</text>
+              <text x="28" y="89" class="dg-sub">RGBA uint8 (0..255)</text>
+
+              <path d="M168 68 L188 68" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-ml-c)" />
+
+              <!-- Box 2: Drop Alpha & Scale -->
+              <rect x="192" y="32" width="150" height="72" rx="6" class="dg-box" stroke="#1e293b" />
+              <text x="202" y="52" class="dg-title" fill="#e2e8f0">Drop A &amp; ÷ 255</text>
+              <text x="202" y="72" class="dg-micro" fill="#e2e8f0">[0.22, 0.74, 0.97]</text>
+              <text x="202" y="89" class="dg-sub">f32 in [0.0, 1.0]</text>
+
+              <path d="M342 68 L362 68" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-ml-c)" />
+
+              <!-- Box 3: ImageNet Normalize -->
+              <rect x="366" y="32" width="174" height="72" rx="6" class="dg-box" stroke="#fbbf24" />
+              <text x="376" y="52" class="dg-title" fill="#fbbf24">(c − μ) / σ Norm</text>
+              <text x="376" y="72" class="dg-micro" fill="#fbbf24">[−1.16, +1.27, +2.44]</text>
+              <text x="376" y="89" class="dg-sub">ImageNet mean / std</text>
+
+              <path d="M540 68 L560 68" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ml-g)" />
+
+              <!-- Box 4: Planar NCHW -->
+              <rect x="564" y="32" width="258" height="72" rx="6" class="dg-box-accent" />
+              <text x="576" y="50" class="dg-title" fill="#f8fafc">Planar NCHW [1, 3, H, W]</text>
+              <rect x="576" y="60" width="74" height="18" rx="3" fill="rgba(251,113,133,0.22)" stroke="#fb7185" />
+              <text x="613" y="72" text-anchor="middle" class="dg-micro" fill="#fb7185">R plane</text>
+              <rect x="656" y="60" width="74" height="18" rx="3" fill="rgba(52,211,153,0.2)" stroke="#34d399" />
+              <text x="693" y="72" text-anchor="middle" class="dg-micro" fill="#34d399">G plane</text>
+              <rect x="736" y="60" width="74" height="18" rx="3" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" />
+              <text x="773" y="72" text-anchor="middle" class="dg-micro" fill="#38bdf8">B plane</text>
+              <text x="576" y="95" class="dg-sub">Contiguous per-channel f32 / f16 buffer</text>
+
+              <!-- Divider -->
+              <line x1="18" y1="122" x2="822" y2="122" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
+
+              <!-- BAND 2: Cold Start vs Steady State Lifecycle -->
+              <text x="18" y="142" class="dg-eyebrow" fill="#fbbf24">2. LIFECYCLE — WHY FRAME 1 TAKES ~2,000 MS AND FRAME 2 TAKES ~18 MS</text>
+
+              <rect x="18" y="156" width="178" height="82" rx="6" class="dg-box" stroke="#38bdf8" />
+              <text x="30" y="176" class="dg-title" fill="#38bdf8">1. Fetch .onnx</text>
+              <text x="30" y="194" class="dg-sub">12–50 MB over HTTPS</text>
+              <text x="30" y="210" class="dg-sub">Cached in Cache / OPFS</text>
+              <text x="30" y="228" class="dg-micro" fill="#8b9bb4">Once per model</text>
+
+              <path d="M196 197 L218 197" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-ml-c)" />
+
+              <rect x="222" y="156" width="180" height="82" rx="6" class="dg-box" stroke="#1e293b" />
+              <text x="234" y="176" class="dg-title" fill="#e2e8f0">2. Parse &amp; Fuse</text>
+              <text x="234" y="194" class="dg-sub">Conv + BN + ReLU → 1 op</text>
+              <text x="234" y="210" class="dg-sub">Allocates VRAM arena</text>
+              <text x="234" y="228" class="dg-micro" fill="#8b9bb4">Once at session init</text>
+
+              <path d="M402 197 L424 197" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-ml-a)" />
+
+              <rect x="428" y="156" width="194" height="82" rx="6" fill="rgba(251,191,36,0.08)" stroke="#fbbf24" stroke-width="1.3" />
+              <text x="440" y="176" class="dg-title" fill="#fbbf24">3. Compile WGSL</text>
+              <text x="440" y="194" class="dg-sub">Metal / DXIL / SPIR-V</text>
+              <text x="440" y="210" class="dg-sub">Re-runs if shape changes!</text>
+              <text x="440" y="228" class="dg-micro" fill="#fbbf24">Frame 1 spike (~1–3 s)</text>
+
+              <path d="M622 197 L644 197" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ml-g)" />
+
+              <rect x="648" y="156" width="174" height="82" rx="6" fill="rgba(52,211,153,0.08)" stroke="#34d399" stroke-width="1.3" />
+              <text x="660" y="176" class="dg-title" fill="#34d399">4. Steady Loop</text>
+              <text x="660" y="194" class="dg-sub">Cached GPU pipelines</text>
+              <text x="660" y="210" class="dg-sub">Async in Web Worker</text>
+              <text x="660" y="228" class="dg-micro" fill="#34d399">15–47 ms / tick (∞)</text>
+            </svg>
+            <figcaption>
+              Top: every pixel is scaled, normalized, and unpacked into planar channels before inference. Bottom: always measure latency <em>after</em> Frame 1 — initial WGSL shader compilation (and any dynamic resolution change) triggers a one-time multi-second spike.
+            </figcaption>
+          </figure>
+
+          <div class="story-callout">
+            <p>
+              <strong>The #1 silent ML bug:</strong> Forget <code>÷ 255</code>, swap <code>RGB ↔ BGR</code>, or omit <code>(c − mean) / std</code> and the runtime will <strong>not throw an exception</strong>. It will happily execute 100 million multiply-adds and return muddy depth maps or zero bounding boxes. Always verify your input tensor’s min/max range and channel order first.
+            </p>
+          </div>
+
+          <p>
+            You will also hear four browser ML backends mentioned interchangeably. Here is what each actually does in practice:
+          </p>
+
+          <div class="story-table-wrap">
+            <table class="story-table" aria-label="Browser ML execution backends comparison">
+              <thead>
+                <tr>
+                  <th>Backend</th>
+                  <th>Execution Engine</th>
+                  <th>COOP/COEP</th>
+                  <th>When To Use It</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>WebGPU</code></td>
+                  <td>WGSL compute shaders</td>
+                  <td>Not needed</td>
+                  <td><strong>Today’s default for vision.</strong> 5×–20× faster than CPU; <code>shader-f16</code> doubles throughput on Apple Silicon &amp; modern GPUs.</td>
+                </tr>
+                <tr>
+                  <td><code>WASM SIMD</code></td>
+                  <td>CPU vector lanes</td>
+                  <td>For threads</td>
+                  <td>Universal fallback when WebGPU is absent. Multi-threaded pthreads need <code>COOP/COEP</code>; otherwise drops to 1 thread.</td>
+                </tr>
+                <tr>
+                  <td><code>WebNN</code></td>
+                  <td>OS NPU (CoreML / DirectML / NNAPI)</td>
+                  <td>Not needed</td>
+                  <td>Emerging hardware-delegated graph API; promising for power efficiency, but still early / behind flags across browsers.</td>
+                </tr>
+                <tr>
+                  <td><code>WebGL2</code></td>
+                  <td>Fragment-shader textures</td>
+                  <td>Not needed</td>
+                  <td>Legacy pre-WebGPU workaround that packs tensors into RGBA textures — no true compute shaders.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p>
+            Finally, three browser-only memory guardrails that never show up in Python on a server GPU:
           </p>
 
           <ul class="story-list">
             <li>
-              <strong>An <code>.onnx</code> File Is Portable Bytecode + Constants:</strong> It contains a static directed graph of math ops (convolutions, matrix multiplies, layer norms) plus the trained weight arrays (typically <code>12–50 MB</code> for fast vision models, fetched once over HTTPS and cached locally in the browser). Runtimes like <strong>ONNX Runtime Web</strong> compile that graph into <strong>WGSL compute shaders</strong> on WebGPU, running 5×–20× faster than CPU WebAssembly.
+              <strong>Request higher device limits up front:</strong> Calling <code>adapter.requestDevice()</code> with defaults caps buffer allocations tightly. Pass <code>requiredLimits</code> for <code>maxStorageBufferBindingSize</code> and <code>maxBufferSize</code> (up to <code>adapter.limits</code>) so large weight buffers don’t fail to allocate.
             </li>
             <li>
-              <strong>Pixels Become Planar <code>NCHW</code> Float Tensors:</strong> Graphics textures pack pixels interleaved as <code>[R, G, B, A, R, G, B, A…]</code> bytes (<code>0–255</code>). Vision models instead expect a flat 4D float array shaped <strong><code>[Batch=1, Channels=3, Height, Width]</code> (NCHW)</strong>: every Red value stored contiguously, then every Green value, then every Blue value, normalized by training dataset mean and standard deviation.
+              <strong>Dispose tensors explicitly &amp; handle <code>device.lost</code>:</strong> Just like forgetting <code>videoFrame.close()</code> stalls the decoder pool, forgetting <code>tensor.dispose()</code> leaks GPU memory until mobile browsers silently kill the tab or reset the GPU context.
             </li>
             <li>
-              <strong>Precision (<code>FP32</code> vs. <code>FP16</code>) Is a Memory-Bandwidth Trade:</strong> Neural inference on consumer GPUs is usually limited by how fast weights stream out of VRAM, not raw math speed. Cutting weights from 32-bit floats (<code>FP32</code>, 4 bytes) to 16-bit floats (<code>FP16</code>, 2 bytes) slices model download size and VRAM reads in half with negligible visual loss.
+              <strong>Precision (<code>FP16</code> vs. <code>Q4</code>) is a memory-bandwidth trade:</strong> Consumer GPU inference is usually bottlenecked by reading weights out of VRAM, not raw ALU math. For vision models (<code>25–100 MB</code>, activation-heavy), <strong><code>FP16</code> (2 B/weight)</strong> is the sweet spot — halving downloads and VRAM reads with negligible visual loss — whereas 4-bit quantization (<code>Q4</code>) mainly pays off for multi-gigabyte LLMs.
             </li>
           </ul>
 
