@@ -52,7 +52,7 @@ fn reduceBounds(
     let idx = base + k;
     if (idx < params.count) {
       let v = rawDepthIn[idx];
-      if (v == v) {
+      if ((bitcast<u32>(v) & 0x7fffffffu) < 0x7f800000u) {
         localMin = min(localMin, v);
         localMax = max(localMax, v);
       }

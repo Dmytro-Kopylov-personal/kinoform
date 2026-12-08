@@ -6,6 +6,7 @@ export class VideoSourceManager {
   readonly video: HTMLVideoElement;
   private stream: MediaStream | null = null;
   private objectUrl: string | null = null;
+  private switchGen = 0;
 
   constructor() {
     this.video = document.createElement('video');
@@ -16,12 +17,14 @@ export class VideoSourceManager {
   }
 
   useSynth(): void {
+    this.switchGen += 1;
     this.releaseMedia();
     this.kind = 'synth';
     this.paused = false;
   }
 
   async useWebcam(): Promise<void> {
+    const gen = ++this.switchGen;
     this.releaseMedia();
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
@@ -31,21 +34,48 @@ export class VideoSourceManager {
       },
       audio: false,
     });
+    if (gen !== this.switchGen) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
     this.stream = stream;
     this.video.srcObject = stream;
-    await this.video.play();
+    try {
+      await this.video.play();
+    } catch (err) {
+      if (gen === this.switchGen) {
+        this.releaseMedia();
+      }
+      throw err;
+    }
+    if (gen !== this.switchGen) {
+      this.releaseMedia();
+      return;
+    }
     this.kind = 'webcam';
     this.paused = false;
   }
 
   async useFile(file: File): Promise<void> {
+    const gen = ++this.switchGen;
     this.releaseMedia();
     const url = URL.createObjectURL(file);
     this.objectUrl = url;
     this.video.srcObject = null;
     this.video.src = url;
     this.video.loop = true;
-    await this.video.play();
+    try {
+      await this.video.play();
+    } catch (err) {
+      if (gen === this.switchGen) {
+        this.releaseMedia();
+      }
+      throw err;
+    }
+    if (gen !== this.switchGen) {
+      this.releaseMedia();
+      return;
+    }
     this.kind = 'file';
     this.paused = false;
   }
@@ -85,6 +115,7 @@ export class VideoSourceManager {
   }
 
   destroy(): void {
+    this.switchGen += 1;
     this.releaseMedia();
   }
 }

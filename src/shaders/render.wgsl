@@ -247,7 +247,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
       let radius = length(centered);
 
       // Calm slow drift with zero depth-angle whipping to eliminate angular jitter
-      let baseAngle = atan2(centered.y, centered.x) + u.time * 0.055;
+      let baseAngle = select(0.0, atan2(centered.y, centered.x), dot(centered, centered) > 1e-12) + u.time * 0.055;
       let slices = 6.0;
       let sector = 6.28318530718 / slices;
       let foldedAngle = abs(fract(baseAngle / sector) - 0.5) * sector;
@@ -307,7 +307,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
       let luma = luma709(srcRgb);
       let bgPlate = vec3<f32>(luma * 0.15);
 
-      let angle = atan2(flow.y, flow.x);
+      let angle = select(0.0, atan2(flow.y, flow.x), dot(flow, flow) > 1e-12);
       let hue = fract(angle / 6.28318530718 + 1.0);
       let normMag = clamp(flowMag / 5.5, 0.0, 1.0);
       let val = smoothstep(0.02, 1.0, normMag);

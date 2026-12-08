@@ -25,8 +25,8 @@ fn unpackDepth(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(f32(params.texWidth), f32(params.texHeight));
-  let mx = clamp(u32(uv.x * f32(params.modelWidth)), 0u, params.modelWidth - 1u);
-  let my = clamp(u32(uv.y * f32(params.modelHeight)), 0u, params.modelHeight - 1u);
+  let mx = clamp(u32(uv.x * f32(params.modelWidth)), 0u, max(params.modelWidth, 1u) - 1u);
+  let my = clamp(u32(uv.y * f32(params.modelHeight)), 0u, max(params.modelHeight, 1u) - 1u);
 
   let raw = rawDepthBuf[my * params.modelWidth + mx];
   let span = max(bounds.smoothMax - bounds.smoothMin, 1e-4);

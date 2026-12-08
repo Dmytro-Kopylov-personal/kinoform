@@ -46,16 +46,10 @@ export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext>
     console.error('[Kinoform] WebGPU device lost:', info.reason, info.message);
   });
 
-  device.addEventListener('uncapturederror', (ev) => {
-    console.error('[Kinoform] WebGPU uncaptured error:', ev.error.message);
-  });
-
   // Share the exact same GPUDevice with ONNX Runtime WebGPU for zero-copy GPUBuffer IO-binding.
   ort.env.webgpu.device = device;
   ort.env.logLevel = 'warning';
-  if (!self.crossOriginIsolated) {
-    ort.env.wasm.numThreads = 1;
-  }
+  ort.env.wasm.numThreads = 1;
 
   const canvasContext = canvas.getContext('webgpu');
   if (!canvasContext) {

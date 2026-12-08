@@ -41,6 +41,9 @@ export interface PipelineConfig {
   modelSize: DepthModelSize;
   maskSize: MaskModelSize;
   cadence: number;
+  maskCadence?: number;
+  poseCadence?: number;
+  detectCadence?: number;
   warpEnabled: boolean;
   intensity: number;
   advectGain: number;

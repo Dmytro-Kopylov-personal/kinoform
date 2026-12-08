@@ -92,7 +92,7 @@ export class GpuPassTimer {
         const raw = new BigUint64Array(buf.getMappedRange());
         const startNs = raw[0];
         const endNs = raw[1];
-        if (endNs >= startNs) {
+        if (endNs > startNs) {
           const ms = Number(endNs - startNs) / 1_000_000;
           this.latestMs = this.latestMs === null ? ms : this.latestMs * 0.85 + ms * 0.15;
         }

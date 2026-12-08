@@ -90,9 +90,13 @@ export class KinoformPipeline {
 
   private sampler: GPUSampler;
 
-  // Offscreen WebGPU canvas for clean synth-frame capture into ImageBitmap for workers
+  // Offscreen WebGPU canvas (with 2D readback fallback) for clean 16:9 synth-frame capture
   private synthSnapCanvas: OffscreenCanvas;
   private synthSnapCtx: GPUCanvasContext | null;
+  private synthSnap2dCtx: OffscreenCanvasRenderingContext2D | null = null;
+  private synthReadbackBuf: GPUBuffer | null = null;
+  private synthReadbackBytesPerRow = 0;
+  private synthReadbackInFlight = false;
   private synthSnapUniformBuf: GPUBuffer;
 
   // Persistent GPU Textures
@@ -176,7 +180,14 @@ export class KinoformPipeline {
   private hasBoxData = false;
   private pendingInFlightReset = false;
 
-  // Staged slow-lane results
+  // Staged slow-lane results & async dispatch guards
+  private dispatchEpoch = 0;
+  private lastTrackedIoMode: PipelineConfig['ioMode'] | null = null;
+  private lastTrackedSourceKind: VideoSourceManager['kind'] | null = null;
+  private depthDispatching = false;
+  private maskDispatching = false;
+  private poseDispatching = false;
+  private detectDispatching = false;
   private pendingZeroCopy: DepthZeroCopyResult | null = null;
   private pendingNaive: DepthNaiveResult | null = null;
   private pendingWorker: WorkerDepthResult | null = null;
@@ -190,6 +201,7 @@ export class KinoformPipeline {
   private lastActiveKeypoints = 0;
   private lastDetectedBoxes: DetectedBox[] = [];
   private lastSlowErrorLogged = false;
+  private destroyed = false;
 
   // Frame pacing telemetry
   private lastRafTs = 0;
@@ -317,13 +329,20 @@ export class KinoformPipeline {
       primitive: { topology: 'triangle-list' },
     });
 
-    this.synthSnapCanvas = new OffscreenCanvas(256, 256);
+    this.synthSnapCanvas = new OffscreenCanvas(FRAME_W, FRAME_H);
     this.synthSnapCtx = this.synthSnapCanvas.getContext('webgpu');
     if (this.synthSnapCtx) {
       this.synthSnapCtx.configure({
         device,
         format: presentationFormat,
         alphaMode: 'opaque',
+      });
+    } else {
+      this.synthSnap2dCtx = this.synthSnapCanvas.getContext('2d');
+      this.synthReadbackBytesPerRow = Math.ceil((FRAME_W * 4) / 256) * 256;
+      this.synthReadbackBuf = device.createBuffer({
+        size: this.synthReadbackBytesPerRow * FRAME_H,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
       });
     }
 
@@ -455,6 +474,75 @@ export class KinoformPipeline {
     this.lastSlowErrorLogged = false;
   }
 
+  /** Resets frame delta baseline after tab hide or view switch so resume never spikes dtMs/droppedFrames. */
+  resetTiming(): void {
+    this.lastRafTs = 0;
+  }
+
+  /** Invalidates any in-flight async ML dispatches and discards staged slow-lane outputs. */
+  invalidateInFlight(): void {
+    this.dispatchEpoch += 1;
+    this.pendingZeroCopy?.dispose();
+    this.pendingZeroCopy = null;
+    this.pendingNaive = null;
+    this.pendingWorker = null;
+    this.pendingMask = null;
+    this.pendingPose = null;
+    this.pendingDetect = null;
+    this.pendingInFlightReset = true;
+  }
+
+  private ensureUploadBuffer(kind: 'depth' | 'mask', requiredBytes: number): GPUBuffer {
+    const current = kind === 'depth' ? this.uploadDepthBuf : this.uploadMaskBuf;
+    if (requiredBytes <= current.size) return current;
+    const nextSize = Math.ceil(requiredBytes / 256) * 256;
+    const next = this.gpu.device.createBuffer({
+      size: nextSize,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    current.destroy();
+    if (kind === 'depth') {
+      this.uploadDepthBuf = next;
+    } else {
+      this.uploadMaskBuf = next;
+    }
+    return next;
+  }
+
+  private scheduleSynthReadback(): void {
+    if (!this.synthReadbackBuf || !this.synthSnap2dCtx || this.synthReadbackInFlight || this.destroyed) {
+      return;
+    }
+    const buf = this.synthReadbackBuf;
+    const ctx2d = this.synthSnap2dCtx;
+    const bpr = this.synthReadbackBytesPerRow;
+    this.synthReadbackInFlight = true;
+    buf
+      .mapAsync(GPUMapMode.READ)
+      .then(() => {
+        if (this.destroyed) {
+          buf.unmap();
+          return;
+        }
+        const mapped = new Uint8Array(buf.getMappedRange());
+        const img = ctx2d.createImageData(FRAME_W, FRAME_H);
+        const dst = img.data;
+        const rowBytes = FRAME_W * 4;
+        for (let y = 0; y < FRAME_H; y++) {
+          const srcOff = y * bpr;
+          dst.set(mapped.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+        }
+        buf.unmap();
+        ctx2d.putImageData(img, 0, 0);
+      })
+      .catch(() => {
+        // Ignore map rejection during device loss / destroy.
+      })
+      .finally(() => {
+        this.synthReadbackInFlight = false;
+      });
+  }
+
   private getActiveEffectiveSize(config: PipelineConfig): DepthModelSize {
     const forced =
       config.ioMode === 'worker-isolated'
@@ -468,7 +556,10 @@ export class KinoformPipeline {
   }
 
   private isModelBusy(config: PipelineConfig): boolean {
-    return config.ioMode === 'worker-isolated' ? this.workerClient.isBusy : this.depthEngine.isBusy;
+    return (
+      this.depthDispatching ||
+      (config.ioMode === 'worker-isolated' ? this.workerClient.isBusy : this.depthEngine.isBusy)
+    );
   }
 
   step(
@@ -491,7 +582,16 @@ export class KinoformPipeline {
       depthFromSynth: false,
     };
 
-    const dtMs = this.lastRafTs > 0 ? Math.min(200, nowMs - this.lastRafTs) : 16.67;
+    if (
+      (this.lastTrackedIoMode !== null && this.lastTrackedIoMode !== config.ioMode) ||
+      (this.lastTrackedSourceKind !== null && this.lastTrackedSourceKind !== this.source.kind)
+    ) {
+      this.invalidateInFlight();
+    }
+    this.lastTrackedIoMode = config.ioMode;
+    this.lastTrackedSourceKind = this.source.kind;
+
+    const dtMs = this.lastRafTs > 0 ? Math.min(200, Math.max(0, nowMs - this.lastRafTs)) : 16.67;
     this.lastRafTs = nowMs;
     this.smoothFrameMs = this.smoothFrameMs * 0.9 + dtMs * 0.1;
 
@@ -499,6 +599,7 @@ export class KinoformPipeline {
       this.droppedFrames += 1;
     }
 
+    const isPausedHold = this.source.paused && this.frameCounter > 0;
     if (!this.source.paused) {
       this.simTime += dtMs * 0.001;
     }
@@ -506,48 +607,53 @@ export class KinoformPipeline {
     const { device, canvasContext } = this.gpu;
     const encoder = device.createCommandEncoder();
     const timerSlot = this.timer.beginSlot();
+    let firstPassTimestampUsed = false;
 
-    // 1. Ingest video or procedural synth frame
+    // 1. Ingest video or procedural synth frame (hold frozen frameTex while paused)
     const useVideo = this.source.hasReadyVideoFrame();
-    if (useVideo) {
-      const extTex = device.importExternalTexture({ source: this.source.video });
-      const blitBg = device.createBindGroup({
-        layout: this.blitExternalPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: this.blitUniformBuf } },
-          { binding: 1, resource: this.sampler },
-          { binding: 2, resource: extTex },
-          { binding: 3, resource: this.frameTex.createView() },
-        ],
-      });
-      const pass = encoder.beginComputePass(
-        timerSlot.firstPassWrites ? { timestampWrites: timerSlot.firstPassWrites } : undefined,
-      );
-      pass.setPipeline(this.blitExternalPipeline);
-      pass.setBindGroup(0, blitBg);
-      pass.dispatchWorkgroups(ceilDiv(FRAME_W, 8), ceilDiv(FRAME_H, 8));
-      pass.end();
-    } else {
-      device.queue.writeBuffer(
-        this.synthUniformBuf,
-        0,
-        new Float32Array([this.simTime, FRAME_W / FRAME_H, FRAME_W, FRAME_H]),
-      );
-      const synthBg = device.createBindGroup({
-        layout: this.synthPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: this.synthUniformBuf } },
-          { binding: 1, resource: this.frameTex.createView() },
-          { binding: 2, resource: this.synthDepthTex.createView() },
-        ],
-      });
-      const pass = encoder.beginComputePass(
-        timerSlot.firstPassWrites ? { timestampWrites: timerSlot.firstPassWrites } : undefined,
-      );
-      pass.setPipeline(this.synthPipeline);
-      pass.setBindGroup(0, synthBg);
-      pass.dispatchWorkgroups(ceilDiv(FRAME_W, 8), ceilDiv(FRAME_H, 8));
-      pass.end();
+    if (!isPausedHold) {
+      if (useVideo) {
+        const extTex = device.importExternalTexture({ source: this.source.video });
+        const blitBg = device.createBindGroup({
+          layout: this.blitExternalPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: this.blitUniformBuf } },
+            { binding: 1, resource: this.sampler },
+            { binding: 2, resource: extTex },
+            { binding: 3, resource: this.frameTex.createView() },
+          ],
+        });
+        const pass = encoder.beginComputePass(
+          timerSlot.firstPassWrites ? { timestampWrites: timerSlot.firstPassWrites } : undefined,
+        );
+        firstPassTimestampUsed = true;
+        pass.setPipeline(this.blitExternalPipeline);
+        pass.setBindGroup(0, blitBg);
+        pass.dispatchWorkgroups(ceilDiv(FRAME_W, 8), ceilDiv(FRAME_H, 8));
+        pass.end();
+      } else {
+        device.queue.writeBuffer(
+          this.synthUniformBuf,
+          0,
+          new Float32Array([this.simTime, FRAME_W / FRAME_H, FRAME_W, FRAME_H]),
+        );
+        const synthBg = device.createBindGroup({
+          layout: this.synthPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: this.synthUniformBuf } },
+            { binding: 1, resource: this.frameTex.createView() },
+            { binding: 2, resource: this.synthDepthTex.createView() },
+          ],
+        });
+        const pass = encoder.beginComputePass(
+          timerSlot.firstPassWrites ? { timestampWrites: timerSlot.firstPassWrites } : undefined,
+        );
+        firstPassTimestampUsed = true;
+        pass.setPipeline(this.synthPipeline);
+        pass.setBindGroup(0, synthBg);
+        pass.dispatchWorkgroups(ceilDiv(FRAME_W, 8), ceilDiv(FRAME_H, 8));
+        pass.end();
+      }
     }
 
     // 2. Build 3-level luminance pyramid (L0 -> L1 -> L2)
@@ -583,7 +689,11 @@ export class KinoformPipeline {
       ],
     });
     {
-      const pass = encoder.beginComputePass();
+      const pass = encoder.beginComputePass(
+        !firstPassTimestampUsed && timerSlot.firstPassWrites
+          ? { timestampWrites: timerSlot.firstPassWrites }
+          : undefined,
+      );
       pass.setPipeline(this.extractLumaPipeline);
       pass.setBindGroup(0, lumaL0Bg);
       pass.dispatchWorkgroups(ceilDiv(PYR_L0_W, 8), ceilDiv(PYR_L0_H, 8));
@@ -757,8 +867,9 @@ export class KinoformPipeline {
       this.lastSlowLaneMs = res.inferenceMs;
       slowTickJustRan = true;
 
+      const uploadDepthBuf = this.ensureUploadBuffer('depth', res.normalizedDepth.byteLength);
       device.queue.writeBuffer(
-        this.uploadDepthBuf,
+        uploadDepthBuf,
         0,
         res.normalizedDepth.buffer,
         res.normalizedDepth.byteOffset,
@@ -769,7 +880,7 @@ export class KinoformPipeline {
         layout: this.unpackDepthPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.unpackUniformBuf } },
-          { binding: 1, resource: { buffer: this.uploadDepthBuf } },
+          { binding: 1, resource: { buffer: uploadDepthBuf } },
           { binding: 2, resource: { buffer: this.unitBoundsBuf } },
           { binding: 3, resource: this.rawDepthTex.createView() },
         ],
@@ -883,8 +994,9 @@ export class KinoformPipeline {
       maskJustArrived = true;
       this.framesSinceMaskAnchor = 0;
 
+      const uploadMaskBuf = this.ensureUploadBuffer('mask', m.maskData.byteLength);
       device.queue.writeBuffer(
-        this.uploadMaskBuf,
+        uploadMaskBuf,
         0,
         m.maskData.buffer,
         m.maskData.byteOffset,
@@ -899,7 +1011,7 @@ export class KinoformPipeline {
         layout: this.unpackMaskPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.unpackMaskUniformBuf } },
-          { binding: 1, resource: { buffer: this.uploadMaskBuf } },
+          { binding: 1, resource: { buffer: uploadMaskBuf } },
           { binding: 2, resource: this.anchorMaskTex.createView() },
         ],
       });
@@ -1061,30 +1173,42 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 10. Staggered slow-lane worker scheduling (respecting live graph connections!)
+    // 10. Staggered slow-lane worker scheduling (respecting live graph connections & pause state)
     const activeModelSize = this.getActiveEffectiveSize(config);
+    const depthCadence = Math.max(1, config.cadence);
+    const maskCadence = Math.max(1, config.maskCadence ?? config.cadence);
+    const poseCadence = Math.max(1, config.poseCadence ?? Math.max(1, Math.floor(config.cadence / 2)));
+    const detectCadence = Math.max(1, config.detectCadence ?? config.cadence);
+
+    const allowSlowDispatch = !isPausedHold;
     const shouldLaunchDepth =
+      allowSlowDispatch &&
       f.useDepth &&
       !f.depthFromSynth &&
       modelReady &&
       !this.isModelBusy(config) &&
-      this.frameCounter % config.cadence === 0;
+      this.frameCounter % depthCadence === 0;
     const shouldLaunchMask =
+      allowSlowDispatch &&
       f.useMask &&
       this.maskClient.isReady &&
       !this.maskClient.isBusy &&
-      (this.frameCounter + 1) % config.cadence === 0;
-    const poseCadence = Math.max(1, Math.floor(config.cadence / 2));
+      !this.maskDispatching &&
+      (this.frameCounter + 1) % maskCadence === 0;
     const shouldLaunchPose =
+      allowSlowDispatch &&
       f.usePose &&
       this.poseClient.isReady &&
       !this.poseClient.isBusy &&
+      !this.poseDispatching &&
       (this.frameCounter + 2) % poseCadence === 0;
     const shouldLaunchDetect =
+      allowSlowDispatch &&
       f.useDetect &&
       this.detectClient.isReady &&
       !this.detectClient.isBusy &&
-      (this.frameCounter + 3) % config.cadence === 0;
+      !this.detectDispatching &&
+      (this.frameCounter + 3) % detectCadence === 0;
 
     if (shouldLaunchDepth && config.ioMode === 'zero-copy') {
       device.queue.writeBuffer(
@@ -1110,41 +1234,51 @@ export class KinoformPipeline {
 
     const needsSynthSnap =
       !useVideo &&
-      ((shouldLaunchDepth && config.ioMode === 'worker-isolated') ||
+      ((shouldLaunchDepth && (config.ioMode === 'worker-isolated' || config.ioMode === 'naive-cpu')) ||
         shouldLaunchMask ||
         shouldLaunchPose ||
         shouldLaunchDetect);
 
-    if (needsSynthSnap && this.synthSnapCtx) {
-      const snapBg = device.createBindGroup({
-        layout: this.renderPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: this.synthSnapUniformBuf } },
-          { binding: 1, resource: this.sampler },
-          { binding: 2, resource: this.frameTex.createView() },
-          { binding: 3, resource: this.displayDepth[currDispIdx].createView() },
-          { binding: 4, resource: this.flowL0[currFlowIdx].createView() },
-          { binding: 5, resource: this.displayMask[currMaskDispIdx].createView() },
-          { binding: 6, resource: this.feedbackTex[currFbIdx].createView() },
-          { binding: 7, resource: { buffer: this.posePointsBuf } },
-          { binding: 8, resource: { buffer: this.boxesBuf } },
-          { binding: 9, resource: this.roiTex.createView() },
-        ],
-      });
-      const snapPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: this.synthSnapCtx.getCurrentTexture().createView(),
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-      });
-      snapPass.setPipeline(this.renderPipeline);
-      snapPass.setBindGroup(0, snapBg);
-      snapPass.draw(3);
-      snapPass.end();
+    let scheduledFallbackReadback = false;
+    if (needsSynthSnap) {
+      if (this.synthSnapCtx) {
+        const snapBg = device.createBindGroup({
+          layout: this.renderPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: this.synthSnapUniformBuf } },
+            { binding: 1, resource: this.sampler },
+            { binding: 2, resource: this.frameTex.createView() },
+            { binding: 3, resource: this.displayDepth[currDispIdx].createView() },
+            { binding: 4, resource: this.flowL0[currFlowIdx].createView() },
+            { binding: 5, resource: this.displayMask[currMaskDispIdx].createView() },
+            { binding: 6, resource: this.feedbackTex[currFbIdx].createView() },
+            { binding: 7, resource: { buffer: this.posePointsBuf } },
+            { binding: 8, resource: { buffer: this.boxesBuf } },
+            { binding: 9, resource: this.roiTex.createView() },
+          ],
+        });
+        const snapPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: this.synthSnapCtx.getCurrentTexture().createView(),
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+        });
+        snapPass.setPipeline(this.renderPipeline);
+        snapPass.setBindGroup(0, snapBg);
+        snapPass.draw(3);
+        snapPass.end();
+      } else if (this.synthReadbackBuf && !this.synthReadbackInFlight) {
+        encoder.copyTextureToBuffer(
+          { texture: this.frameTex },
+          { buffer: this.synthReadbackBuf, bytesPerRow: this.synthReadbackBytesPerRow },
+          { width: FRAME_W, height: FRAME_H },
+        );
+        scheduledFallbackReadback = true;
+      }
     }
 
     // 11. Final artistic / diagnostic render pass (closes GPUQuerySet fast-lane span)
@@ -1178,39 +1312,45 @@ export class KinoformPipeline {
       ],
     });
 
-    const activeCtx = targetContext ?? canvasContext;
-    const colorView = activeCtx.getCurrentTexture().createView();
-    const renderPass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: colorView,
-          clearValue: { r: 0.02, g: 0.02, b: 0.03, a: 1.0 },
-          loadOp: 'clear',
-          storeOp: 'store',
-        },
-      ],
-      ...(timerSlot.finalPassWrites ? { timestampWrites: timerSlot.finalPassWrites } : {}),
-    });
-    renderPass.setPipeline(this.renderPipeline);
-    renderPass.setBindGroup(0, renderBg);
-    renderPass.draw(3);
-    renderPass.end();
+    try {
+      const activeCtx = targetContext ?? canvasContext;
+      const colorView = activeCtx.getCurrentTexture().createView();
+      const renderPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: colorView,
+            clearValue: { r: 0.02, g: 0.02, b: 0.03, a: 1.0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+        ...(timerSlot.finalPassWrites ? { timestampWrites: timerSlot.finalPassWrites } : {}),
+      });
+      renderPass.setPipeline(this.renderPipeline);
+      renderPass.setBindGroup(0, renderBg);
+      renderPass.draw(3);
+      renderPass.end();
 
-    this.timer.resolve(encoder, timerSlot.slot);
-    device.queue.submit([encoder.finish()]);
-    this.timer.scheduleRead(timerSlot.slot);
-
-    if (disposeAfterSubmit) {
-      disposeAfterSubmit();
+      this.timer.resolve(encoder, timerSlot.slot);
+      device.queue.submit([encoder.finish()]);
+      this.timer.scheduleRead(timerSlot.slot);
+      if (scheduledFallbackReadback) {
+        this.scheduleSynthReadback();
+      }
+    } finally {
+      if (disposeAfterSubmit) {
+        disposeAfterSubmit();
+      }
     }
 
     // 12. Dispatch async slow-lane workers AFTER fast-lane submission
     const bitmapSource: CanvasImageSource = useVideo ? this.source.video : this.synthSnapCanvas;
+    const epoch = this.dispatchEpoch;
     let readbacksThisFrame = 0;
 
     if (shouldLaunchDepth) {
-      this.pendingInFlightReset = true;
       const seqId = ++this.inferSeq;
+      this.depthDispatching = true;
 
       if (config.ioMode === 'worker-isolated') {
         void createImageBitmap(bitmapSource, {
@@ -1218,44 +1358,69 @@ export class KinoformPipeline {
           resizeHeight: activeModelSize,
           resizeQuality: 'low',
         })
-          .then((bitmap) => this.workerClient.inferFromBitmap(bitmap, activeModelSize, seqId))
+          .then((bitmap) => {
+            if (epoch !== this.dispatchEpoch || this.destroyed) {
+              bitmap.close();
+              return null;
+            }
+            this.pendingInFlightReset = true;
+            return this.workerClient.inferFromBitmap(bitmap, activeModelSize, seqId);
+          })
           .then((res) => {
-            if (res) this.pendingWorker = res;
+            if (res && epoch === this.dispatchEpoch && !this.destroyed) {
+              this.pendingWorker = res;
+            }
           })
           .catch((err) => {
             if (!this.lastSlowErrorLogged) {
               console.error('[Kinoform] Depth worker error:', err);
               this.lastSlowErrorLogged = true;
             }
+          })
+          .finally(() => {
+            this.depthDispatching = false;
           });
       } else if (config.ioMode === 'zero-copy') {
+        this.pendingInFlightReset = true;
         void this.depthEngine
           .runZeroCopy(this.modelInputBuf, activeModelSize)
           .then((res) => {
-            if (res) {
-              this.pendingZeroCopy?.dispose();
-              this.pendingZeroCopy = res;
+            if (!res) return;
+            if (epoch !== this.dispatchEpoch || this.destroyed) {
+              res.dispose();
+              return;
             }
+            this.pendingZeroCopy?.dispose();
+            this.pendingZeroCopy = res;
           })
           .catch((err) => {
             if (!this.lastSlowErrorLogged) {
               console.error('[Kinoform] Depth zero-copy error:', err);
               this.lastSlowErrorLogged = true;
             }
+          })
+          .finally(() => {
+            this.depthDispatching = false;
           });
       } else {
         readbacksThisFrame = 2;
-        const srcEl: HTMLVideoElement | HTMLCanvasElement = useVideo ? this.source.video : canvasEl;
+        this.pendingInFlightReset = true;
+        const srcEl: CanvasImageSource = useVideo ? this.source.video : this.synthSnapCanvas;
         void this.depthEngine
           .runNaiveCpu(srcEl, activeModelSize)
           .then((res) => {
-            if (res) this.pendingNaive = res;
+            if (res && epoch === this.dispatchEpoch && !this.destroyed) {
+              this.pendingNaive = res;
+            }
           })
           .catch((err) => {
             if (!this.lastSlowErrorLogged) {
               console.error('[Kinoform] Depth naive CPU error:', err);
               this.lastSlowErrorLogged = true;
             }
+          })
+          .finally(() => {
+            this.depthDispatching = false;
           });
       }
     }
@@ -1263,53 +1428,87 @@ export class KinoformPipeline {
     if (shouldLaunchMask) {
       const seqId = ++this.inferSeq;
       const maskSize = this.maskClient.effectiveSize ?? config.maskSize;
+      this.maskDispatching = true;
       void createImageBitmap(bitmapSource, {
         resizeWidth: maskSize,
         resizeHeight: maskSize,
         resizeQuality: 'low',
       })
-        .then((bitmap) => this.maskClient.inferFromBitmap(bitmap, maskSize, seqId))
+        .then((bitmap) => {
+          if (epoch !== this.dispatchEpoch || this.destroyed) {
+            bitmap.close();
+            return null;
+          }
+          return this.maskClient.inferFromBitmap(bitmap, maskSize, seqId);
+        })
         .then((res) => {
-          if (res) this.pendingMask = res;
+          if (res && epoch === this.dispatchEpoch && !this.destroyed) {
+            this.pendingMask = res;
+          }
         })
         .catch((err) => {
           console.error('[Kinoform] Mask worker error:', err);
+        })
+        .finally(() => {
+          this.maskDispatching = false;
         });
     }
 
     if (shouldLaunchPose) {
       const seqId = ++this.inferSeq;
       const poseSize = this.poseClient.inputSize;
+      this.poseDispatching = true;
       void createImageBitmap(bitmapSource, {
         resizeWidth: poseSize,
         resizeHeight: poseSize,
         resizeQuality: 'low',
       })
-        .then((bitmap) => this.poseClient.inferFromBitmap(bitmap, seqId))
+        .then((bitmap) => {
+          if (epoch !== this.dispatchEpoch || this.destroyed) {
+            bitmap.close();
+            return null;
+          }
+          return this.poseClient.inferFromBitmap(bitmap, seqId);
+        })
         .then((res) => {
-          if (res) this.pendingPose = res;
+          if (res && epoch === this.dispatchEpoch && !this.destroyed) {
+            this.pendingPose = res;
+          }
         })
         .catch((err) => {
           console.error('[Kinoform] Pose worker error:', err);
+        })
+        .finally(() => {
+          this.poseDispatching = false;
         });
     }
 
     if (shouldLaunchDetect) {
       const seqId = ++this.inferSeq;
+      this.detectDispatching = true;
       void createImageBitmap(bitmapSource)
-        .then((bitmap) =>
-          this.detectClient.inferFromBitmap(
+        .then((bitmap) => {
+          if (epoch !== this.dispatchEpoch || this.destroyed) {
+            bitmap.close();
+            return null;
+          }
+          return this.detectClient.inferFromBitmap(
             bitmap,
             seqId,
             config.detectConfThreshold,
             config.detectClassFilter,
-          ),
-        )
+          );
+        })
         .then((res) => {
-          if (res) this.pendingDetect = res;
+          if (res && epoch === this.dispatchEpoch && !this.destroyed) {
+            this.pendingDetect = res;
+          }
         })
         .catch((err) => {
           console.error('[Kinoform] YOLO worker error:', err);
+        })
+        .finally(() => {
+          this.detectDispatching = false;
         });
     }
 
@@ -1343,8 +1542,11 @@ export class KinoformPipeline {
   }
 
   destroy(): void {
-    this.pendingZeroCopy?.dispose();
+    this.destroyed = true;
+    this.invalidateInFlight();
     this.timer.destroy();
+    this.synthSnapCtx?.unconfigure();
+    this.synthReadbackBuf?.destroy();
     this.frameTex.destroy();
     this.synthDepthTex.destroy();
     this.lumaL0.forEach((t) => t.destroy());
@@ -1370,5 +1572,27 @@ export class KinoformPipeline {
     this.boxesBuf.destroy();
     this.boundsBuf.destroy();
     this.unitBoundsBuf.destroy();
+    this.synthUniformBuf.destroy();
+    this.synthSnapUniformBuf.destroy();
+    this.blitUniformBuf.destroy();
+    this.lumaUniformBuf.destroy();
+    this.downL1UniformBuf.destroy();
+    this.downL2UniformBuf.destroy();
+    this.packUniformBuf.destroy();
+    this.flowL2UniformBuf.destroy();
+    this.flowL1UniformBuf.destroy();
+    this.flowL0UniformBuf.destroy();
+    this.accumInFlightUniformBuf.destroy();
+    this.accumSinceAnchorUniformBuf.destroy();
+    this.accumMaskSinceAnchorUniformBuf.destroy();
+    this.reduceUniformBuf.destroy();
+    this.unpackUniformBuf.destroy();
+    this.unpackMaskUniformBuf.destroy();
+    this.catchUpUniformBuf.destroy();
+    this.projectUniformBuf.destroy();
+    this.projectMaskUniformBuf.destroy();
+    this.feedbackUniformBuf.destroy();
+    this.roiUniformBuf.destroy();
+    this.renderUniformBuf.destroy();
   }
 }
