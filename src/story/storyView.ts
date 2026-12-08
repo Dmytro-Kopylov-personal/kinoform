@@ -2,6 +2,7 @@ import { SimFrameAnatomy } from './simFrameAnatomy';
 import { SimFramePipe } from './simFramePipe';
 import { SimAvClock } from './simAvClock';
 import { SimWorkerBridge } from './simWorkerBridge';
+import { SimVitPatch } from './simVitPatch';
 import { SimFrameClock } from './simFrameClock';
 import { SimTemporalSync } from './simTemporalSync';
 import {
@@ -266,6 +267,7 @@ export class StoryView {
   private readonly simPipe: SimFramePipe;
   private readonly simAvClock: SimAvClock;
   private readonly simWorkerBridge: SimWorkerBridge;
+  private readonly simVitPatch: SimVitPatch;
   private readonly simClock: SimFrameClock;
   private readonly simTemporal: SimTemporalSync;
   private readonly tocLinks: HTMLAnchorElement[] = [];
@@ -299,12 +301,14 @@ export class StoryView {
     const simPipeHost = this.must<HTMLElement>('[data-sim-host="frame-pipe"]');
     const simAvHost = this.must<HTMLElement>('[data-sim-host="av-clock"]');
     const simWorkerHost = this.must<HTMLElement>('[data-sim-host="worker-bridge"]');
+    const simVitHost = this.must<HTMLElement>('[data-sim-host="vit-patch"]');
     const simClockHost = this.must<HTMLElement>('[data-sim-host="frame-clock"]');
     const simTemporalHost = this.must<HTMLElement>('[data-sim-host="temporal-sync"]');
     this.simAnatomy = new SimFrameAnatomy(simAnatomyHost);
     this.simPipe = new SimFramePipe(simPipeHost);
     this.simAvClock = new SimAvClock(simAvHost);
     this.simWorkerBridge = new SimWorkerBridge(simWorkerHost);
+    this.simVitPatch = new SimVitPatch(simVitHost);
     this.simClock = new SimFrameClock(simClockHost);
     this.simTemporal = new SimTemporalSync(simTemporalHost);
 
@@ -522,6 +526,7 @@ export class StoryView {
     this.simPipe.destroy();
     this.simAvClock.destroy();
     this.simWorkerBridge.destroy();
+    this.simVitPatch.destroy();
     this.simClock.destroy();
     this.simTemporal.destroy();
     this.container.innerHTML = '';
@@ -1493,11 +1498,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <ul class="story-list">
             <li>
-              <strong>Container (MP4, WebM):</strong> the outer envelope that interleaves audio and video tracks, stores presentation timestamps, and carries a seek index (the <code>moov</code> atom in MP4, or <code>Cues</code> in WebM). It knows nothing about pixels.
+              <strong>Container (MP4, WebM):</strong> the outer envelope that interleaves audio and video tracks, stores presentation timestamps, and carries a seek index (the <code>moov</code> atom in MP4, or <code>Cues</code> in WebM). It knows nothing about pixels; a lightweight binary parser called a <strong>demuxer</strong> strips this envelope to extract individual compressed packets + timestamps.
               <em>Practical gotcha:</em> many encoders write MP4’s <code>moov</code> index at the <strong>end</strong> of the file — unless remuxed with <code>faststart</code> (which moves the index to byte 0), the browser must issue an extra partial HTTP Range request to the tail of the file before decoding frame 1.
             </li>
             <li>
-              <strong>Compressed Bitstream (H.264, VP9, AV1, HEVC):</strong> codecs shrink video 100×–300× by grouping frames into <strong>GOPs (Groups of Pictures)</strong> made of three frame types:
+              <strong>Compressed Bitstream (H.264, VP9, AV1, HEVC):</strong> codecs shrink video 100×–300× into discrete packets (called <strong>NAL units</strong> — Network Abstraction Layer packets — in H.264/HEVC, each carrying either decoder setup headers like <code>SPS/PPS</code> or a compressed frame slice) grouped into <strong>GOPs (Groups of Pictures)</strong> made of three frame types:
               <strong>I-frames</strong> (full self-contained keyframes — the only places you can jump to directly on a seek),
               <strong>P-frames</strong> (motion vectors + residual diffs from an earlier frame), and
               <strong>B-frames</strong> (bi-directional diffs that reference <em>both</em> past and future frames).
@@ -1759,12 +1764,15 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <strong>Three GPU Resource Types:</strong> <code>GPUTexture</code> (hardware-filtered 2D/3D images), <code>GPUBuffer</code> with <code>STORAGE</code> usage (flat typed arrays for WGSL compute kernels &amp; ML tensors), and <code>UNIFORM</code> buffers (small read-only parameter structs aligned to 16-byte boundaries).
             </li>
             <li>
+              <strong>How a Compute Shader Actually Executes (<code>@workgroup_size(8, 8)</code>):</strong> On a CPU, processing a <code>960×540</code> image means looping serially over 518,400 pixels. On a GPU, you write a tiny <strong>WGSL</strong> function describing work for <em>one pixel</em> (<code>gid.xy</code>), then dispatch <code>120 × 68 = 8,160</code> workgroups of <code>8×8</code> threads (64 threads each) — thousands of cores execute every tile in parallel in fractions of a millisecond.
+            </li>
+            <li>
               <strong>Why Readbacks Destroy Frame Rate:</strong> Calling <code>stagingBuffer.mapAsync()</code> or <code>getImageData()</code> forces the CPU to wait until the GPU drains every queued pass and copies memory back over the bus — creating a giant idle <em>pipeline bubble</em> where neither processor is working.
             </li>
           </ul>
 
           <figure class="story-diagram-card">
-            <svg class="story-svg-diagram" viewBox="0 0 680 198" role="img" aria-label="Asynchronous CPU to GPU command submission pipeline versus a synchronous readback pipeline bubble">
+            <svg class="story-svg-diagram" viewBox="0 0 840 228" role="img" aria-label="GPU 8x8 parallel workgroup tiling alongside asynchronous CPU to GPU command pipelining versus a readback stall bubble">
               <defs>
                 <marker id="kf-arr-g-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
@@ -1774,75 +1782,117 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
                 </marker>
               </defs>
 
-              <text x="16" y="20" class="dg-eyebrow" fill="#34d399">A. ASYNC PIPELINING (ZERO READBACK) — CPU &amp; GPU OVERLAP SMOOTHLY</text>
-              <text x="16" y="45" class="dg-sub">CPU</text>
-              <rect x="56" y="30" width="106" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="68" y="45" class="dg-micro" fill="#38bdf8">Encode F1</text>
-              <rect x="184" y="30" width="106" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="196" y="45" class="dg-micro" fill="#38bdf8">Encode F2</text>
-              <rect x="312" y="30" width="106" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="324" y="45" class="dg-micro" fill="#38bdf8">Encode F3</text>
-              <text x="434" y="45" class="dg-badge" fill="#34d399">submit() returns &lt;0.1 ms</text>
+              <!-- LEFT PANEL: 8x8 Parallel Workgroup Tiling -->
+              <text x="16" y="20" class="dg-eyebrow" fill="#38bdf8">1. PARALLEL GPU TILING (@workgroup_size(8, 8))</text>
+              <rect x="16" y="32" width="212" height="140" rx="6" class="dg-box" stroke="#1e293b" />
+              <!-- 6x4 grid of 8x8 workgroup tiles -->
+              <g stroke="rgba(56,189,248,0.28)" stroke-width="0.9" fill="rgba(56,189,248,0.06)">
+                <rect x="26" y="42" width="30" height="28" rx="2" /><rect x="59" y="42" width="30" height="28" rx="2" />
+                <rect x="92" y="42" width="30" height="28" rx="2" /><rect x="125" y="42" width="30" height="28" rx="2" />
+                <rect x="158" y="42" width="30" height="28" rx="2" /><rect x="191" y="42" width="28" height="28" rx="2" />
+                <rect x="26" y="73" width="30" height="28" rx="2" /><rect x="59" y="73" width="30" height="28" rx="2" />
+                <rect x="92" y="73" width="30" height="28" rx="2" fill="rgba(52,211,153,0.22)" stroke="#34d399" stroke-width="1.4" />
+                <rect x="125" y="73" width="30" height="28" rx="2" /><rect x="158" y="73" width="30" height="28" rx="2" />
+                <rect x="191" y="73" width="28" height="28" rx="2" />
+                <rect x="26" y="104" width="30" height="28" rx="2" /><rect x="59" y="104" width="30" height="28" rx="2" />
+                <rect x="92" y="104" width="30" height="28" rx="2" /><rect x="125" y="104" width="30" height="28" rx="2" />
+                <rect x="158" y="104" width="30" height="28" rx="2" /><rect x="191" y="104" width="28" height="28" rx="2" />
+                <rect x="26" y="135" width="30" height="28" rx="2" /><rect x="59" y="135" width="30" height="28" rx="2" />
+                <rect x="92" y="135" width="30" height="28" rx="2" /><rect x="125" y="135" width="30" height="28" rx="2" />
+                <rect x="158" y="135" width="30" height="28" rx="2" /><rect x="191" y="135" width="28" height="28" rx="2" />
+              </g>
+              <text x="107" y="90" text-anchor="middle" class="dg-micro" fill="#34d399">8×8</text>
+              <text x="16" y="188" class="dg-sub">1 tile = 64 threads run in lockstep</text>
+              <text x="16" y="203" class="dg-sub">All tiles execute in parallel (no JS loop)</text>
+              <text x="16" y="218" class="dg-badge" fill="#34d399">518k pixels → &lt;0.15 ms</text>
 
-              <text x="16" y="76" class="dg-sub">GPU</text>
-              <rect x="118" y="61" width="126" height="22" rx="4" class="dg-box-accent" />
-              <text x="132" y="76" class="dg-micro" fill="#f8fafc">Execute F1</text>
-              <rect x="250" y="61" width="126" height="22" rx="4" class="dg-box-accent" />
-              <text x="264" y="76" class="dg-micro" fill="#f8fafc">Execute F2</text>
-              <rect x="382" y="61" width="126" height="22" rx="4" class="dg-box-accent" />
-              <text x="396" y="76" class="dg-micro" fill="#f8fafc">Execute F3</text>
-              <rect x="514" y="61" width="126" height="22" rx="4" class="dg-box-accent" />
-              <text x="528" y="76" class="dg-micro" fill="#f8fafc">Execute F4</text>
+              <!-- Vertical Divider -->
+              <line x1="246" y1="12" x2="246" y2="218" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
 
-              <path d="M109 52 L134 61" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
-              <path d="M237 52 L262 61" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
-              <path d="M365 52 L390 61" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
+              <!-- RIGHT PANEL: Async CPU/GPU Timeline vs Readback Bubble -->
+              <text x="264" y="20" class="dg-eyebrow" fill="#34d399">2A. ASYNC PIPELINING — CPU &amp; GPU OVERLAP SMOOTHLY</text>
+              <text x="264" y="48" class="dg-sub">CPU</text>
+              <rect x="302" y="33" width="96" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="314" y="48" class="dg-micro" fill="#38bdf8">Encode F1</text>
+              <rect x="416" y="33" width="96" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="428" y="48" class="dg-micro" fill="#38bdf8">Encode F2</text>
+              <rect x="530" y="33" width="96" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="542" y="48" class="dg-micro" fill="#38bdf8">Encode F3</text>
+              <text x="640" y="48" class="dg-badge" fill="#34d399">submit() &lt;0.1 ms</text>
 
-              <line x1="16" y1="98" x2="664" y2="98" stroke="rgba(148,163,184,0.14)" stroke-width="1" />
+              <text x="264" y="81" class="dg-sub">GPU</text>
+              <rect x="358" y="66" width="114" height="22" rx="4" class="dg-box-accent" />
+              <text x="372" y="81" class="dg-micro" fill="#f8fafc">Execute F1</text>
+              <rect x="478" y="66" width="114" height="22" rx="4" class="dg-box-accent" />
+              <text x="492" y="81" class="dg-micro" fill="#f8fafc">Execute F2</text>
+              <rect x="598" y="66" width="114" height="22" rx="4" class="dg-box-accent" />
+              <text x="612" y="81" class="dg-micro" fill="#f8fafc">Execute F3</text>
+              <rect x="718" y="66" width="106" height="22" rx="4" class="dg-box-accent" />
+              <text x="730" y="81" class="dg-micro" fill="#f8fafc">Execute F4</text>
 
-              <text x="16" y="118" class="dg-eyebrow" fill="#fb7185">B. SYNCHRONOUS READBACK (mapAsync / getImageData) — PIPELINE BUBBLE</text>
-              <text x="16" y="143" class="dg-sub">CPU</text>
-              <rect x="56" y="128" width="106" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="68" y="143" class="dg-micro" fill="#38bdf8">Encode F1</text>
-              <rect x="168" y="128" width="224" height="22" rx="4" fill="rgba(251,113,133,0.14)" stroke="#fb7185" stroke-dasharray="4 3" />
-              <text x="200" y="143" class="dg-micro" fill="#fb7185">CPU STALLED WAITING FOR GPU…</text>
-              <rect x="398" y="128" width="106" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
-              <text x="410" y="143" class="dg-micro" fill="#38bdf8">Encode F2</text>
+              <path d="M350 55 L372 66" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
+              <path d="M464 55 L486 66" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
+              <path d="M578 55 L600 66" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-g-cyan)" />
 
-              <text x="16" y="178" class="dg-sub">GPU</text>
-              <rect x="118" y="163" width="126" height="22" rx="4" class="dg-box-accent" />
-              <text x="132" y="178" class="dg-micro" fill="#f8fafc">Execute F1</text>
-              <rect x="250" y="163" width="194" height="22" rx="4" fill="rgba(251,113,133,0.10)" stroke="#fb7185" stroke-dasharray="4 3" />
-              <text x="292" y="178" class="dg-micro" fill="#fb7185">GPU IDLE (BUBBLE)</text>
-              <rect x="450" y="163" width="126" height="22" rx="4" class="dg-box-accent" />
-              <text x="464" y="178" class="dg-micro" fill="#f8fafc">Execute F2</text>
+              <line x1="264" y1="108" x2="824" y2="108" stroke="rgba(148,163,184,0.14)" stroke-width="1" />
 
-              <path d="M244 163 L392 150" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-g-red)" />
-              <text x="278" y="159" class="dg-micro" fill="#fb7185">mapAsync() resolves</text>
+              <text x="264" y="128" class="dg-eyebrow" fill="#fb7185">2B. SYNCHRONOUS READBACK (mapAsync / getImageData) — STALL BUBBLE</text>
+              <text x="264" y="156" class="dg-sub">CPU</text>
+              <rect x="302" y="141" width="96" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="314" y="156" class="dg-micro" fill="#38bdf8">Encode F1</text>
+              <rect x="404" y="141" width="212" height="22" rx="4" fill="rgba(251,113,133,0.14)" stroke="#fb7185" stroke-dasharray="4 3" />
+              <text x="424" y="156" class="dg-micro" fill="#fb7185">CPU BLOCKED WAITING…</text>
+              <rect x="622" y="141" width="96" height="22" rx="4" class="dg-box" stroke="#38bdf8" />
+              <text x="634" y="156" class="dg-micro" fill="#38bdf8">Encode F2</text>
+
+              <text x="264" y="196" class="dg-sub">GPU</text>
+              <rect x="358" y="181" width="114" height="22" rx="4" class="dg-box-accent" />
+              <text x="372" y="196" class="dg-micro" fill="#f8fafc">Execute F1</text>
+              <rect x="478" y="181" width="190" height="22" rx="4" fill="rgba(251,113,133,0.10)" stroke="#fb7185" stroke-dasharray="4 3" />
+              <text x="518" y="196" class="dg-micro" fill="#fb7185">GPU IDLE (BUBBLE)</text>
+              <rect x="674" y="181" width="114" height="22" rx="4" class="dg-box-accent" />
+              <text x="688" y="196" class="dg-micro" fill="#f8fafc">Execute F2</text>
+
+              <path d="M472 181 L616 163" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-g-red)" />
+              <text x="500" y="176" class="dg-micro" fill="#fb7185">mapAsync() resolves</text>
             </svg>
             <figcaption>
-              WebGPU achieves 120 fps by overlapping CPU command encoding with GPU execution. Reading pixels back to JavaScript drains both queues and creates idle bubbles on both sides.
+              Left: a WGSL compute shader dispatches thousands of 8×8 thread tiles simultaneously across pixels. Right: WebGPU sustains 120 fps by overlapping CPU encoding with GPU execution; reading pixels back drains both queues.
             </figcaption>
           </figure>
 
-          <h3 class="story-h3">Running Neural Networks in the Browser (WebGPU vs. WASM &amp; The O(N²) Cliff)</h3>
+          <h3 class="story-h3">What Local Browser AI Actually Is (ONNX, NCHW Tensors &amp; FP16)</h3>
 
           <p>
-            Modern browser ML runtimes (<strong>ONNX Runtime Web</strong>, Transformers.js, WebLLM) compile neural-network layers — convolutions, matrix multiplies, attention — directly into <strong>WGSL compute shaders</strong> on WebGPU, running 5×–20× faster than CPU WebAssembly.
-            Yet even on a fast GPU, modern vision models rarely fit inside an 8.33 ms display window, especially <strong>Vision Transformers (ViTs)</strong> that divide an image into <code>14×14</code> patches and compare <em>every patch against every other patch</em> (O(N²)):
+            If you have never deployed a local neural network inside a browser tab, strip away the hype — under the hood it is just three concrete systems primitives:
           </p>
 
           <ul class="story-list">
-            <li><code>224×224</code> → <code>16×16 = 256</code> patches → <strong>65,536</strong> attention pairs (baseline <code>1.0×</code>)</li>
-            <li><code>252×252</code> → <code>18×18 = 324</code> patches → <strong>104,976</strong> pairs (<code>1.6×</code>)</li>
-            <li><code>392×392</code> → <code>28×28 = 784</code> patches → <strong>614,656</strong> pairs (<code>9.4×</code>)</li>
-            <li><code>518×518</code> → <code>37×37 = 1,369</code> patches → <strong>1,874,161</strong> pairs (<strong><code>28.6×</code></strong> self-attention pairs for 2.3× more width!)</li>
+            <li>
+              <strong>An <code>.onnx</code> File Is Portable Bytecode + Constants:</strong> It contains a static directed graph of math ops (convolutions, matrix multiplies, layer norms) plus the trained weight arrays (typically <code>12–50 MB</code> for fast vision models, fetched once over HTTPS and cached locally in the browser). Runtimes like <strong>ONNX Runtime Web</strong> compile that graph into <strong>WGSL compute shaders</strong> on WebGPU, running 5×–20× faster than CPU WebAssembly.
+            </li>
+            <li>
+              <strong>Pixels Become Planar <code>NCHW</code> Float Tensors:</strong> Graphics textures pack pixels interleaved as <code>[R, G, B, A, R, G, B, A…]</code> bytes (<code>0–255</code>). Vision models instead expect a flat 4D float array shaped <strong><code>[Batch=1, Channels=3, Height, Width]</code> (NCHW)</strong>: every Red value stored contiguously, then every Green value, then every Blue value, normalized by training dataset mean and standard deviation.
+            </li>
+            <li>
+              <strong>Precision (<code>FP32</code> vs. <code>FP16</code>) Is a Memory-Bandwidth Trade:</strong> Neural inference on consumer GPUs is usually limited by how fast weights stream out of VRAM, not raw math speed. Cutting weights from 32-bit floats (<code>FP32</code>, 4 bytes) to 16-bit floats (<code>FP16</code>, 2 bytes) slices model download size and VRAM reads in half with negligible visual loss.
+            </li>
           </ul>
 
+          <h3 class="story-h3">The O(N²) Vision Transformer Resolution Cliff</h3>
+
           <p>
-            Because MLP and projection layers scale linearly with patch count (<code>5.3×</code>) while self-attention scales quadratically (<code>28.6×</code>), total inference latency typically jumps <strong>~6×–8×</strong> (e.g., <code>12 ms → 82 ms</code>) across that range.
-            The universal rule for combining video and neural inference in any browser app is a <strong>two-lane architecture</strong>: keep the display render loop on a fast VSync lane (<code>&lt;1 ms</code> of shaders) and run heavy inference asynchronously in a dedicated Web Worker with <strong>latest-frame-wins backpressure</strong> (if the worker is busy, drop the snapshot instead of building a queue).
-            Toggle <strong>Single Queue</strong> vs. <strong>Dual-Lane</strong> and step through resolutions below:
+            Even on WebGPU with <code>FP16</code> weights, modern vision models rarely fit inside an 8.33 ms display window.
+            In particular, <strong>Vision Transformers (ViTs)</strong> do not slide a small fixed 3×3 filter across pixels like classic CNNs — instead, they chop the resized image into <code>14×14</code> pixel <strong>patches (tokens)</strong> and run global self-attention comparing <em>every patch against every other patch</em> (O(N²)).
+            Hover over any patch below to inspect the self-attention web, switch between <code>FP16</code> and <code>FP32</code>, and step from <code>224px</code> up to <code>518px</code>:
+          </p>
+
+          <div data-sim-host="vit-patch"></div>
+
+          <p>
+            Notice the subtlety in those two bars: MLP and projection layers scale linearly with token count (<code>5.3×</code> from 224px to 518px) while self-attention scales quadratically (<code>28.6×</code>), which is why real inference latency typically climbs <strong>~6×–8×</strong> (<code>12 ms → 82 ms</code>) across that range.
+            The universal rule for combining video and local neural inference in any browser app is a <strong>two-lane architecture</strong>: keep the display render loop on a fast VSync lane (<code>&lt;1 ms</code> of shaders) and run heavy inference asynchronously in a dedicated Web Worker with <strong>latest-frame-wins backpressure</strong> (if the worker is busy, drop the snapshot instead of building a queue).
+            Toggle <strong>Single Queue</strong> vs. <strong>Dual-Lane</strong> below:
           </p>
 
           <div data-sim-host="frame-clock"></div>
@@ -1981,7 +2031,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </p>
 
           <p>
-            Two implementation details make this practical in production. First, why is <code>OffscreenCanvas</code> preprocessing inside the Worker fast when Chapter 01 warned against <code>getImageData()</code>? Because resizing to <code>252×252</code> first shrinks the pixel footprint from <strong>8.3 MB</strong> down to <strong>0.25 MB</strong> (~1 ms off-thread at 15 Hz — 300× less bus traffic than 1080p60 on the main thread). Second, Depth Anything V2 outputs uncalibrated relative inverse depth, so Kinoform tracks per-frame min/max bounds with an exponential moving average (EMA) to keep brightness rock-steady instead of flickering as objects enter the frame.
+            Two engineering realities shape how this actually works in production. First, why is <code>OffscreenCanvas</code> preprocessing inside the Worker fast when Chapter 01 warned against <code>getImageData()</code>? Because resizing to <code>252×252</code> first shrinks the pixel footprint from <strong>8.3 MB</strong> down to <strong>0.25 MB</strong> (~1 ms off-thread at 15 Hz — 300× less bus traffic than 1080p60 on the main thread). Second, a single 2D camera has no LiDAR or stereo baseline, so <strong>monocular depth</strong> predicts a unitless <em>relative inverse-depth</em> map (near = bright, far = dark) whose raw min/max scale drifts slightly from frame to frame — Kinoform smooths those bounds with an exponential moving average (EMA) so visual contrast never flickers as objects move in or out of view.
           </p>
 
           <p>
@@ -2047,10 +2097,82 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">2. Coarse-to-Fine Optical Flow in &lt;0.2 ms</h3>
 
           <p>
-            To keep a 15–30 Hz model locked onto a 120 Hz video stream, the fast lane needs to know how pixels moved between every display frame.
-            Each frame, Kinoform downsamples luminance into a tiny <strong>3-level Gaussian pyramid</strong> (<code>256×144 → 128×72 → 64×36</code>) and solves coarse-to-fine <strong>Lucas-Kanade optical flow</strong> in WGSL compute shaders.
-            Why a pyramid? A single-scale 5×5 window can only track motion of ~2 pixels per frame; solving coarse <code>64×36</code> first and refining down to <code>256×144</code> tracks fast hand waves across the frame in under <strong>0.2 ms</strong>.
+            To keep a 15–30 Hz model locked onto a 120 Hz video stream, the fast lane needs a per-pixel velocity vector <code>(u, v)</code> showing how the image moved since the previous frame.
+            <strong>Lucas-Kanade optical flow</strong> solves this from one clean assumption — <em>brightness constancy</em>: a patch of pixels keeps roughly the same luminance as it shifts slightly between consecutive frames (<code>I(x, y, t) ≈ I(x + u, y + v, t + 1)</code>). Comparing local spatial gradients (<code>∂I/∂x, ∂I/∂y</code>) against the temporal difference (<code>∂I/∂t</code>) inside a tiny <code>5×5</code> neighborhood solves a 2×2 linear system for <code>(u, v)</code> at every pixel in parallel.
           </p>
+
+          <p>
+            The catch is range: a <code>5×5</code> linear approximation breaks down if a hand moves 16 pixels in a single frame.
+            So Kinoform first downsamples luminance into a <strong>3-level Gaussian pyramid</strong> (<code>256×144 → 128×72 → 64×36</code>). At ¼ scale, a fast 16-pixel jump shrinks to just <strong>4 pixels</strong> — right inside the solver’s sweet spot — and each finer level doubles that coarse guess and refines only the remaining sub-pixel residual, all in <strong>&lt;0.2 ms</strong> on the GPU:
+          </p>
+
+          <figure class="story-diagram-card">
+            <svg class="story-svg-diagram" viewBox="0 0 840 202" role="img" aria-label="3-level coarse-to-fine optical flow pyramid shrinking a 16-pixel jump to 4 pixels at Level 2 then refining up to Level 0">
+              <defs>
+                <marker id="kf-arr-pyr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
+                </marker>
+                <marker id="kf-arr-pyr-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
+                </marker>
+                <marker id="kf-arr-pyr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
+                </marker>
+              </defs>
+
+              <text x="18" y="20" class="dg-eyebrow">COARSE-TO-FINE LUCAS-KANADE PYRAMID · TRACKING A FAST 16 PX MOVE IN &lt;0.2 MS</text>
+
+              <!-- Level 2: 64x36 (Coarse) -->
+              <rect x="20" y="40" width="218" height="122" rx="7" class="dg-box" stroke="#fbbf24" />
+              <text x="32" y="58" class="dg-title" fill="#fbbf24">LEVEL 2 · 64×36 (¼ Scale)</text>
+              <text x="32" y="73" class="dg-sub">16 px move shrinks to 4 px</text>
+              <!-- Visual mini pixel grid + 5x5 window + 4px vector -->
+              <rect x="36" y="86" width="184" height="58" rx="4" fill="#070a12" stroke="rgba(148,163,184,0.18)" />
+              <rect x="74" y="96" width="44" height="38" rx="3" fill="rgba(251,191,36,0.12)" stroke="#fbbf24" stroke-dasharray="3 2" />
+              <circle cx="88" cy="115" r="4" fill="#8b9bb4" />
+              <circle cx="110" cy="115" r="4" fill="#fbbf24" />
+              <path d="M93 115 L105 115" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-pyr-a)" />
+              <text x="126" y="113" class="dg-micro" fill="#fbbf24">Δ = 4 px</text>
+              <text x="126" y="126" class="dg-sub">fits 5×5 window ✓</text>
+
+              <!-- Arrow L2 -> L1 -->
+              <path d="M238 101 L296 101" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-pyr-a)" />
+              <text x="267" y="91" text-anchor="middle" class="dg-micro" fill="#fbbf24">upsample ×2</text>
+
+              <!-- Level 1: 128x72 (Mid) -->
+              <rect x="302" y="40" width="218" height="122" rx="7" class="dg-box" stroke="#38bdf8" />
+              <text x="314" y="58" class="dg-title" fill="#38bdf8">LEVEL 1 · 128×72 (½ Scale)</text>
+              <text x="314" y="73" class="dg-sub">Pre-warp by coarse guess (8 px)</text>
+              <rect x="318" y="86" width="184" height="58" rx="4" fill="#070a12" stroke="rgba(148,163,184,0.18)" />
+              <path d="M336 115 L392 115" class="dg-wire" stroke="#fbbf24" stroke-dasharray="3 2" />
+              <path d="M392 115 L414 110" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-pyr-c)" />
+              <circle cx="336" cy="115" r="3.5" fill="#8b9bb4" />
+              <circle cx="418" cy="109" r="4" fill="#38bdf8" />
+              <text x="428" y="112" class="dg-micro" fill="#38bdf8">+1.5 px</text>
+              <text x="428" y="125" class="dg-sub">residual</text>
+
+              <!-- Arrow L1 -> L0 -->
+              <path d="M520 101 L578 101" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-pyr-c)" />
+              <text x="549" y="91" text-anchor="middle" class="dg-micro" fill="#38bdf8">upsample ×2</text>
+
+              <!-- Level 0: 256x144 (Fine) -->
+              <rect x="584" y="40" width="236" height="122" rx="7" class="dg-box-accent" />
+              <text x="596" y="58" class="dg-title" fill="#34d399">LEVEL 0 · 256×144 (Fine Flow)</text>
+              <text x="596" y="73" class="dg-sub">Sub-pixel lock + temporal blend</text>
+              <rect x="600" y="86" width="204" height="58" rx="4" fill="#070a12" stroke="rgba(52,211,153,0.35)" />
+              <path d="M616 115 L696 108" class="dg-wire" stroke="#38bdf8" stroke-dasharray="3 2" />
+              <path d="M696 108 L714 106" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-pyr-g)" />
+              <circle cx="616" cy="115" r="3.5" fill="#8b9bb4" />
+              <circle cx="718" cy="106" r="4.5" fill="#34d399" />
+              <text x="728" y="109" class="dg-micro" fill="#34d399">16.2 px</text>
+              <text x="728" y="123" class="dg-sub">sharp vector</text>
+
+              <text x="20" y="186" class="dg-sub">Result: dense rgba16float velocity field (vx, vy, magnitude) feeds both inFlightAccum and sinceAnchorAccum every 8.33 ms.</text>
+            </svg>
+            <figcaption>
+              Why a pyramid beats single-scale flow: shrinking the image 4× turns fast motion into a tiny step that fits inside a 5×5 Lucas-Kanade window, then two refinement passes restore crisp silhouette boundaries.
+            </figcaption>
+          </figure>
 
           <h3 class="story-h3">3. Why Naive Warping Melts — and the Dual-Accumulator Fix</h3>
 
@@ -2127,7 +2249,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </p>
 
           <figure class="story-diagram-card">
-            <svg class="story-svg-diagram" viewBox="0 0 840 218" role="img" aria-label="Multi-field WebGPU render bus combining four typed GPU fields into one fullscreen triangle pass">
+            <svg class="story-svg-diagram" viewBox="0 0 840 248" role="img" aria-label="1969 IBM phase-only kinoform optics contrasted with amplitude masks, and digital Sobel depth-gradient refraction into RGB chromatic dispersion">
               <defs>
                 <marker id="kf-arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8" />
@@ -2135,60 +2257,81 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
                 <marker id="kf-arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#34d399" />
                 </marker>
-                <marker id="kf-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#fbbf24" />
-                </marker>
-                <marker id="kf-arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M0 1 L9 5 L0 9 Z" fill="#a78bfa" />
+                <marker id="kf-arr-red-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
                 </marker>
               </defs>
 
-              <text x="20" y="22" class="dg-eyebrow">VRAM MULTI-FIELD BUS · ZERO CPU READBACK · 1 FULLSCREEN PASS (draw(3))</text>
+              <!-- LEFT PANEL: 1969 Physical Optics (Amplitude Mask vs Phase Kinoform) -->
+              <text x="18" y="20" class="dg-eyebrow" fill="#34d399">1. PHYSICAL OPTICS (IBM 1969): AMPLITUDE MASK VS. PHASE KINOFORM</text>
 
-              <!-- Left: 4 GPU Textures -->
-              <rect x="20" y="38" width="228" height="32" rx="6" class="dg-box" stroke="#38bdf8" />
-              <text x="32" y="53" class="dg-title" fill="#38bdf8">@binding(2) frameTex</text>
-              <text x="32" y="65" class="dg-sub">rgba8unorm · 960×540 video</text>
+              <!-- Top sub-box: Amplitude Mask -->
+              <rect x="18" y="32" width="380" height="84" rx="6" class="dg-box" stroke="#1e293b" />
+              <text x="30" y="48" class="dg-micro" fill="#fb7185">AMPLITUDE MASK (BLOCKS LIGHT)</text>
+              <!-- Incoming rays -->
+              <line x1="34" y1="68" x2="152" y2="68" stroke="#64748b" stroke-width="1.4" />
+              <line x1="34" y1="84" x2="152" y2="84" stroke="#64748b" stroke-width="1.4" />
+              <line x1="34" y1="100" x2="152" y2="100" stroke="#64748b" stroke-width="1.4" />
+              <!-- Opaque blocker bars -->
+              <rect x="154" y="58" width="12" height="18" fill="#fb7185" opacity="0.8" />
+              <rect x="154" y="92" width="12" height="18" fill="#fb7185" opacity="0.8" />
+              <!-- Only center ray passes -->
+              <line x1="166" y1="84" x2="290" y2="84" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#kf-arr-cyan)" />
+              <text x="298" y="79" class="dg-sub">~70% light</text>
+              <text x="298" y="93" class="dg-sub">thrown away</text>
 
-              <rect x="20" y="78" width="228" height="32" rx="6" class="dg-box" stroke="#34d399" />
-              <text x="32" y="93" class="dg-title" fill="#34d399">@binding(3) depthTex</text>
-              <text x="32" y="105" class="dg-sub">rgba16float · flow-synced anchor</text>
+              <!-- Bottom sub-box: Phase Kinoform -->
+              <rect x="18" y="128" width="380" height="102" rx="6" class="dg-box-accent" />
+              <text x="30" y="145" class="dg-micro" fill="#34d399">PHASE KINOFORM (BENDS WAVEFRONT — 100% TRANSMISSION)</text>
+              <!-- Incoming parallel wavefronts -->
+              <line x1="34" y1="168" x2="146" y2="168" stroke="#38bdf8" stroke-width="1.4" />
+              <line x1="34" y1="186" x2="146" y2="186" stroke="#38bdf8" stroke-width="1.4" />
+              <line x1="34" y1="204" x2="146" y2="204" stroke="#38bdf8" stroke-width="1.4" />
+              <!-- Etched transparent staircase phase profile -->
+              <path d="M150 156 L160 156 L160 172 L168 172 L168 188 L176 188 L176 204 L166 204 L166 218 L150 218 Z" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.3" />
+              <!-- Bent focusing rays -->
+              <path d="M168 168 L288 184" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <path d="M174 186 L288 186" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <path d="M176 204 L288 188" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <circle cx="295" cy="186" r="5" fill="#34d399" opacity="0.85" />
+              <text x="308" y="182" class="dg-sub">Phase gradient</text>
+              <text x="308" y="196" class="dg-sub">steers light</text>
 
-              <rect x="20" y="118" width="228" height="32" rx="6" class="dg-box" stroke="#fbbf24" />
-              <text x="32" y="133" class="dg-title" fill="#fbbf24">@binding(4) flowTex</text>
-              <text x="32" y="145" class="dg-sub">rgba16float · 3-level LK velocity</text>
+              <!-- Vertical Divider -->
+              <line x1="418" y1="12" x2="418" y2="234" stroke="rgba(148,163,184,0.16)" stroke-width="1" />
 
-              <rect x="20" y="158" width="228" height="32" rx="6" class="dg-box" stroke="#a78bfa" />
-              <text x="32" y="173" class="dg-title" fill="#a78bfa">@binding(5,6) mask + trails</text>
-              <text x="32" y="185" class="dg-sub">rgba16float · MODNet + HDR wake</text>
+              <!-- RIGHT PANEL: Digital Kinoform (Depth Slope -> Normal -> RGB Dispersion) -->
+              <text x="438" y="20" class="dg-eyebrow" fill="#38bdf8">2. DIGITAL KINOFORM (WGSL): DEPTH SLOPE → NORMAL → PRISM</text>
 
-              <!-- Wires to center shader -->
-              <path d="M248 54 C282 54, 282 86, 314 86" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
-              <path d="M248 94 C282 94, 282 104, 314 104" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
-              <path d="M248 134 C282 134, 282 124, 314 124" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-amber)" />
-              <path d="M248 174 C282 174, 282 142, 314 142" class="dg-wire" stroke="#a78bfa" marker-end="url(#kf-arr-violet)" />
+              <rect x="438" y="32" width="384" height="198" rx="6" class="dg-box" stroke="#1e293b" />
+              <!-- 1D Depth height profile curve -->
+              <text x="454" y="52" class="dg-sub">DepthField(x) height profile across a foreground edge:</text>
+              <path d="M458 148 L546 148 C584 148, 594 82, 640 82 L794 82" fill="none" stroke="#34d399" stroke-width="2.4" />
+              <path d="M458 148 L546 148 C584 148, 594 82, 640 82 L794 82 L794 164 L458 164 Z" fill="rgba(52,211,153,0.08)" />
+              <text x="464" y="140" class="dg-micro" fill="#8b9bb4">background (far)</text>
+              <text x="688" y="74" class="dg-micro" fill="#34d399">foreground (near)</text>
 
-              <!-- Center: render.wgsl Fragment Pass -->
-              <rect x="318" y="48" width="276" height="132" rx="8" class="dg-box-accent" />
-              <text x="334" y="70" class="dg-title" fill="#f8fafc">render.wgsl · Fullscreen Triangle</text>
-              <text x="334" y="88" class="dg-sub">• 3×3 Sobel depth/mask gradient → normal</text>
-              <text x="334" y="106" class="dg-sub">• Chromatic RGB offset along steep edges</text>
-              <text x="334" y="124" class="dg-sub">• fwidth(phase) 1px anti-aliased contours</text>
-              <text x="334" y="142" class="dg-sub">• Filmic HDR tonemap of advected wake</text>
-              <text x="334" y="164" class="dg-badge" fill="#34d399">GPU time: ~0.12 ms @ 120 Hz</text>
+              <!-- Tangent slope & tilted surface normal N at inflection point (592, 114) -->
+              <circle cx="592" cy="114" r="4.5" fill="#f8fafc" />
+              <path d="M592 114 L548 80" class="dg-wire" stroke="#fbbf24" marker-end="url(#kf-arr-cyan)" />
+              <text x="466" y="76" class="dg-micro" fill="#fbbf24">3×3 Sobel Normal N</text>
+              <text x="466" y="89" class="dg-sub">tilts strongly at steep edge</text>
 
-              <!-- Wire to swapchain -->
-              <path d="M594 114 L648 114" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
+              <!-- Chromatic R/G/B refracted UV sample offsets -->
+              <path d="M592 114 L676 124" class="dg-wire" stroke="#fb7185" marker-end="url(#kf-arr-red-p)" />
+              <path d="M592 114 L678 136" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-ok)" />
+              <path d="M592 114 L676 148" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-cyan)" />
+              <text x="686" y="128" class="dg-micro" fill="#fb7185">uvR = uv + offset + disp</text>
+              <text x="686" y="140" class="dg-micro" fill="#34d399">uvG = uv + offset</text>
+              <text x="686" y="152" class="dg-micro" fill="#38bdf8">uvB = uv + offset − disp</text>
 
-              <!-- Right: Swapchain -->
-              <rect x="652" y="72" width="168" height="84" rx="8" class="dg-box" stroke="#38bdf8" />
-              <text x="666" y="96" class="dg-title" fill="#f8fafc">GPUCanvasContext</text>
-              <text x="666" y="114" class="dg-sub">bgra8unorm swapchain</text>
-              <text x="666" y="132" class="dg-sub">120 Hz ProMotion out</text>
-              <text x="666" y="147" class="dg-badge" fill="#38bdf8">0 JS allocations</text>
+              <!-- Bottom 4-field VRAM summary strip -->
+              <rect x="454" y="176" width="352" height="40" rx="5" fill="#070a12" stroke="rgba(56,189,248,0.3)" />
+              <text x="466" y="193" class="dg-micro" fill="#f8fafc">render.wgsl · 1 pass · draw(3) · ~0.12 ms @ 120 Hz</text>
+              <text x="466" y="208" class="dg-sub">Samples frameTex + depthTex + flowTex + mask/feedback in VRAM</text>
             </svg>
             <figcaption>
-              Every perception model writes into a typed VRAM texture; <code>render.wgsl</code> samples all four fields in one uniform-control-flow pass without ever touching JavaScript.
+              Left: Lesem, Hirsch &amp; Jordan’s 1969 phase-only optical element steers light by gradient instead of blocking it. Right: <code>render.wgsl</code> turns 3×3 Sobel depth slopes into tilted surface normals that refract R, G, and B channels in one fullscreen pass.
             </figcaption>
           </figure>
 
@@ -2265,7 +2408,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </p>
 
           <figure class="story-diagram-card">
-            <svg class="story-svg-diagram" viewBox="0 0 840 198" role="img" aria-label="Comparison between naive CPU round-trip cascade and Kinoform 256-byte VRAM BoxBuffer cascade">
+            <svg class="story-svg-diagram" viewBox="0 0 840 264" role="img" aria-label="YOLOv8n raw box cloud suppressed via IoU NMS into a 16-byte aligned 256-byte GPU BoxBuffer that drives a VRAM-only ROI crop">
               <defs>
                 <marker id="kf-arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185" />
@@ -2275,68 +2418,77 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
                 </marker>
               </defs>
 
-              <!-- Row 1: Naive CPU Round-trip -->
-              <text x="20" y="22" class="dg-eyebrow" fill="#fb7185">NAIVE CASCADE · 2× PIXEL BUS COPIES + CANVAS2D STALL</text>
-              <rect x="20" y="34" width="136" height="44" rx="6" class="dg-box" stroke="#fb7185" />
-              <text x="32" y="53" class="dg-title" fill="#e2e8f0">GPU frameTex</text>
-              <text x="32" y="67" class="dg-sub">VRAM</text>
+              <!-- BAND 1: Raw YOLO 8400 Boxes -> IoU NMS -> Top 8 -->
+              <text x="18" y="20" class="dg-eyebrow" fill="#fbbf24">1. WORKER POST-PROCESSING: 8,400 CANDIDATES → IoU NMS → TOP 8 BOXES</text>
 
-              <path d="M156 56 L208 56" class="dg-wire" stroke="#fb7185" stroke-dasharray="4 3" marker-end="url(#kf-arr-red)" />
-              <text x="160" y="48" class="dg-micro" fill="#fb7185">8.3 MB ↓</text>
+              <!-- Mini visual of overlapping candidate boxes -->
+              <rect x="18" y="30" width="174" height="72" rx="6" class="dg-box" stroke="#1e293b" />
+              <rect x="44" y="40" width="62" height="44" fill="none" stroke="rgba(251,191,36,0.35)" stroke-dasharray="2 2" />
+              <rect x="50" y="44" width="60" height="42" fill="none" stroke="rgba(251,191,36,0.45)" stroke-dasharray="2 2" />
+              <rect x="47" y="42" width="62" height="44" fill="none" stroke="#fbbf24" stroke-width="1.5" />
+              <rect x="122" y="52" width="44" height="36" fill="none" stroke="rgba(251,191,36,0.4)" stroke-dasharray="2 2" />
+              <rect x="126" y="54" width="42" height="34" fill="none" stroke="#fbbf24" stroke-width="1.3" />
+              <text x="26" y="96" class="dg-micro" fill="#fbbf24">[1, 84, 8400] raw</text>
 
-              <rect x="212" y="34" width="174" height="44" rx="6" class="dg-box" stroke="#fb7185" />
-              <text x="224" y="53" class="dg-title" fill="#fb7185">Canvas2D Crop</text>
-              <text x="224" y="67" class="dg-sub">CPU RAM · GC churn</text>
+              <path d="M192 66 L248 66" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
+              <text x="220" y="57" text-anchor="middle" class="dg-micro" fill="#34d399">IoU NMS</text>
 
-              <path d="M386 56 L456 56" class="dg-wire" stroke="#fb7185" stroke-dasharray="4 3" marker-end="url(#kf-arr-red)" />
-              <text x="421" y="46" text-anchor="middle" class="dg-micro" fill="#fb7185">re-upload ↑</text>
+              <!-- Clean single winner boxes -->
+              <rect x="252" y="30" width="166" height="72" rx="6" class="dg-box" stroke="#34d399" />
+              <rect x="276" y="42" width="62" height="44" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="1.6" />
+              <text x="280" y="53" class="dg-micro" fill="#38bdf8">#0 · 0.91</text>
+              <rect x="352" y="54" width="42" height="32" fill="rgba(251,191,36,0.1)" stroke="#fbbf24" stroke-width="1.3" />
+              <text x="355" y="65" class="dg-micro" fill="#fbbf24">#1</text>
+              <text x="262" y="96" class="dg-micro" fill="#34d399">≤ 8 crisp boxes</text>
 
-              <rect x="460" y="34" width="168" height="44" rx="6" class="dg-box" stroke="#fb7185" />
-              <text x="472" y="53" class="dg-title" fill="#e2e8f0">Stage 2 Tensor</text>
-              <text x="472" y="67" class="dg-sub">Main-thread stall</text>
+              <!-- Contrast pill on right: Naive vs Kinoform -->
+              <rect x="442" y="30" width="380" height="72" rx="6" fill="rgba(251,113,133,0.06)" stroke="rgba(251,113,133,0.35)" stroke-dasharray="4 3" />
+              <text x="456" y="49" class="dg-micro" fill="#fb7185">NAIVE CASCADE: 8.3 MB GPU→CPU + Canvas2D crop + re-upload</text>
+              <text x="456" y="66" class="dg-sub">2× full bus copies · GC pressure · breaks 120 Hz pacing</text>
+              <text x="456" y="88" class="dg-badge" fill="#34d399">KINOFORM: upload only 256 bytes of coordinates (32,000× smaller!)</text>
 
-              <text x="644" y="60" class="dg-badge" fill="#fb7185">Breaks 120 Hz</text>
+              <!-- BAND 2: Exact 256-Byte GPU Storage Buffer Layout -->
+              <text x="18" y="126" class="dg-eyebrow" fill="#34d399">2. EXACT 256-BYTE GPU BOXBUFFER MEMORY LAYOUT (16-BYTE WGSL ALIGNED)</text>
 
-              <!-- Divider -->
-              <line x1="20" y1="98" x2="820" y2="98" stroke="rgba(148,163,184,0.14)" stroke-width="1" />
+              <rect x="18" y="136" width="236" height="44" rx="5" class="dg-box" stroke="#38bdf8" />
+              <text x="28" y="153" class="dg-micro" fill="#38bdf8">bytes 0..15 · boxes[0] (vec4&lt;f32&gt;)</text>
+              <text x="28" y="169" class="dg-sub">x0, y0, x1, y1 (normalized UV rect)</text>
 
-              <!-- Row 2: Kinoform VRAM BoxBuffer Cascade -->
-              <text x="20" y="118" class="dg-eyebrow" fill="#34d399">KINOFORM CASCADE · 256-BYTE METADATA UPLOAD · PIXELS STAY IN VRAM</text>
+              <rect x="260" y="136" width="236" height="44" rx="5" class="dg-box" stroke="#34d399" />
+              <text x="270" y="153" class="dg-micro" fill="#34d399">bytes 16..31 · boxes[1] (vec4&lt;f32&gt;)</text>
+              <text x="270" y="169" class="dg-sub">score, classId, 0.0, 0.0 (pad)</text>
 
-              <rect x="20" y="130" width="160" height="48" rx="6" class="dg-box" stroke="#fbbf24" />
-              <text x="32" y="150" class="dg-title" fill="#fbbf24">YOLOv8n Worker</text>
-              <text x="32" y="165" class="dg-sub">8,400 boxes → NMS top 8</text>
+              <rect x="502" y="136" width="154" height="44" rx="5" class="dg-box" stroke="#1e293b" />
+              <text x="514" y="153" class="dg-micro" fill="#8b9bb4">bytes 32..223</text>
+              <text x="514" y="169" class="dg-sub">boxes[2..13] (#1..#6)</text>
 
-              <path d="M180 154 L236 154" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
-              <text x="184" y="145" class="dg-micro" fill="#34d399">256 B!</text>
+              <rect x="662" y="136" width="160" height="44" rx="5" class="dg-box" stroke="#fbbf24" />
+              <text x="672" y="153" class="dg-micro" fill="#fbbf24">bytes 224..255</text>
+              <text x="672" y="169" class="dg-sub">boxes[14..15] (#7)</text>
 
-              <rect x="240" y="130" width="154" height="48" rx="6" class="dg-box" stroke="#34d399" />
-              <text x="252" y="150" class="dg-title" fill="#34d399">BoxBuffer (GPU)</text>
-              <text x="252" y="165" class="dg-sub">array&lt;vec4&lt;f32&gt;, 16&gt;</text>
+              <!-- BAND 3: VRAM Affine Crop Execution -->
+              <path d="M136 180 L136 202 L226 202" class="dg-wire" stroke="#38bdf8" marker-end="url(#kf-arr-em)" />
+              <rect x="232" y="192" width="272" height="54" rx="6" class="dg-box-accent" />
+              <text x="246" y="212" class="dg-title" fill="#f8fafc">roiCrop.wgsl · @workgroup_size(8, 8)</text>
+              <text x="246" y="230" class="dg-sub">Reads boxes[0] + samples frameTex in VRAM · 0.04 ms</text>
 
-              <path d="M394 154 L442 154" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
-
-              <rect x="446" y="130" width="170" height="48" rx="6" class="dg-box-accent" />
-              <text x="458" y="150" class="dg-title" fill="#f8fafc">roiCrop.wgsl</text>
-              <text x="458" y="165" class="dg-sub">Affine GPU crop · 0.04 ms</text>
-
-              <path d="M616 154 L658 154" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
-
-              <rect x="662" y="130" width="158" height="48" rx="6" class="dg-box" stroke="#38bdf8" />
-              <text x="674" y="150" class="dg-title" fill="#38bdf8">roiTex (320×320)</text>
-              <text x="674" y="165" class="dg-sub">VRAM → Stage 2 / PiP</text>
+              <path d="M504 219 L574 219" class="dg-wire" stroke="#34d399" marker-end="url(#kf-arr-em)" />
+              <rect x="580" y="192" width="242" height="54" rx="6" class="dg-box" stroke="#38bdf8" />
+              <text x="594" y="212" class="dg-title" fill="#38bdf8">roiTex · 320×320 rgba8unorm</text>
+              <text x="594" y="230" class="dg-sub">Zero CPU copy → Stage 2 ML / PiP view</text>
             </svg>
             <figcaption>
-              Instead of copying megabytes of pixels across the CPU bus, the worker sends only 256 bytes of bounding-box coordinates and lets WGSL crop straight inside VRAM.
+              NMS collapses 8,400 overlapping YOLO guesses into at most 8 boxes packed at exact 16-byte WGSL boundaries (256 bytes total); <code>roiCrop.wgsl</code> slices pixels directly inside VRAM.
             </figcaption>
           </figure>
 
-          <h3 class="story-h3">2. NMS &amp; 16-Byte Aligned BoxBuffer Packing</h3>
+          <h3 class="story-h3">2. How NMS &amp; 16-Byte GPU Struct Alignment Work</h3>
 
           <p>
-            Raw <strong>YOLOv8n</strong> emits an output tensor of shape <code>[1, 84, 8400]</code> — 8,400 candidate boxes across 80 COCO classes.
-            Inside the worker, confidence filtering + <strong>Non-Maximum Suppression (NMS)</strong> collapses overlapping guesses down to at most 8 clean detections, packed into two <code>vec4&lt;f32&gt;</code> entries per box (<code>16 × 16 B = 256 bytes</code>) so they satisfy WGSL’s 16-byte storage alignment rules with zero padding surprises.
-            Then <code>roiCrop.wgsl</code> samples <code>frameTex</code> directly inside VRAM into a crisp <code>320×320 rgba8unorm</code> texture:
+            If you have never written an object-detector post-processor, raw <strong>YOLOv8n</strong> does not return a neat list of objects — it outputs a dense tensor of shape <code>[1, 84, 8400]</code>: <strong>8,400 candidate rectangles</strong> across the image grid, each with 4 coordinates plus 80 COCO class confidence scores.
+            Dozens of overlapping boxes fire on the same person or coffee cup.
+            Inside the Worker, <strong>Non-Maximum Suppression (NMS)</strong> keeps the highest-confidence box and discards any lower-scoring neighbor whose overlap area — <strong>IoU (Intersection over Union)</strong> — exceeds <code>0.45</code>.
+            The top 8 winners are then packed into two <code>vec4&lt;f32&gt;</code> entries per box (<code>16 × 16 B = 256 bytes</code>) to satisfy WGSL’s strict 16-byte storage alignment rules, and <code>roiCrop.wgsl</code> slices the primary subject directly inside VRAM into a <code>320×320 rgba8unorm</code> texture:
           </p>
 
           ${ch5CodeHtml}
