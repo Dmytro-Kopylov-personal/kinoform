@@ -116,6 +116,11 @@ export class RenderGraphExecutor {
   private particleTrailTex: [GPUTexture, GPUTexture] | null = null;
   private particleTrailIdx = 0;
 
+  // Explicit bind group layouts (prevents layout:'auto' from stripping unused bindings in fluid & custom WGSL)
+  private readonly fluidBindGroupLayout: GPUBindGroupLayout;
+  private readonly customBindGroupLayout: GPUBindGroupLayout;
+  private readonly customPipelineLayout: GPUPipelineLayout;
+
   // Fluid & Reaction-Diffusion pipelines & state
   private readonly fluidAdvectVelPipeline: GPUComputePipeline;
   private readonly fluidDivPipeline: GPUComputePipeline;
@@ -203,32 +208,49 @@ export class RenderGraphExecutor {
     });
 
     const fluidMod = device.createShaderModule({ code: fluidSimWgsl });
+    this.fluidBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: 'rgba16float' },
+        },
+      ],
+    });
+    const fluidPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.fluidBindGroupLayout],
+    });
     this.fluidAdvectVelPipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csAdvectVel' },
     });
     this.fluidDivPipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csDivergence' },
     });
     this.fluidJacobiPipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csJacobiPressure' },
     });
     this.fluidProjectPipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csProjectVel' },
     });
     this.fluidAdvectDyePipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csAdvectDye' },
     });
     this.fluidRdStepPipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csReactionDiffusion' },
     });
     this.fluidRdRenderPipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csRenderRD' },
     });
 
@@ -254,8 +276,27 @@ export class RenderGraphExecutor {
       primitive: { topology: 'triangle-list' },
     });
 
+    this.customBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        {
+          binding: 7,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: 'rgba16float' },
+        },
+      ],
+    });
+    this.customPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.customBindGroupLayout],
+    });
     this.fallbackCustomPipeline = device.createComputePipeline({
-      layout: 'auto',
+      layout: this.customPipelineLayout,
       compute: {
         module: device.createShaderModule({ code: assembleCustomWgsl(DEFAULT_CUSTOM_WGSL) }),
         entryPoint: 'csMain',
@@ -418,7 +459,7 @@ export class RenderGraphExecutor {
           }
           return this.device
             .createComputePipelineAsync({
-              layout: 'auto',
+              layout: this.customPipelineLayout,
               compute: { module, entryPoint: 'csMain' },
             })
             .then((pipeline) => {
@@ -710,7 +751,7 @@ export class RenderGraphExecutor {
     this.device.queue.writeBuffer(uBuf, 0, data);
 
     const bg = this.device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
+      layout: this.customBindGroupLayout,
       entries: [
         { binding: 0, resource: this.sampler },
         { binding: 1, resource: tex0.createView() },
@@ -892,7 +933,7 @@ export class RenderGraphExecutor {
       tsWrites?: GPUComputePassTimestampWrites,
     ) => {
       const bg = this.device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
+        layout: this.fluidBindGroupLayout,
         entries: [
           { binding: 0, resource: this.sampler },
           { binding: 1, resource: texA.createView() },

@@ -113,7 +113,7 @@ fn csStep(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // MoveNet wrist & nose dipole vortices (indices 0=nose, 9=left wrist, 10=right wrist)
   if (u.hasPose != 0u) {
-    let joints = array<u32, 3>(0u, 9u, 10u);
+    var joints = array<u32, 3>(0u, 9u, 10u);
     for (var j = 0u; j < 3u; j = j + 1u) {
       let kp = uPose[joints[j]];
       if (kp.z > 0.25) {
@@ -164,7 +164,7 @@ fn vsParticle(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VsOut {
-  let quad = array<vec2<f32>, 6>(
+  var quad = array<vec2<f32>, 6>(
     vec2<f32>(-1.0, -1.0),
     vec2<f32>( 1.0, -1.0),
     vec2<f32>(-1.0,  1.0),

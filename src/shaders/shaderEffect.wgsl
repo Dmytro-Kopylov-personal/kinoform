@@ -46,7 +46,7 @@ fn bayer4(coord: vec2<u32>) -> f32 {
   let x = coord.x & 3u;
   let y = coord.y & 3u;
   let idx = y * 4u + x;
-  let m = array<f32, 16>(
+  var m = array<f32, 16>(
     0.0,  8.0,  2.0, 10.0,
    12.0,  4.0, 14.0,  6.0,
     3.0, 11.0,  1.0,  9.0,

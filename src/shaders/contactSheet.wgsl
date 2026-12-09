@@ -77,7 +77,7 @@ fn tileKind(idx: u32) -> u32 {
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   if (u.mode == 0u) {
-    let col = textureSample(uTile0, uSamp, in.uv).rgb;
+    let col = textureSampleLevel(uTile0, uSamp, in.uv, 0.0).rgb;
     return vec4<f32>(toneMap(col), 1.0);
   }
 
@@ -100,12 +100,12 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   var sampleVal = vec4<f32>(0.0);
-  if (idx == 0u) { sampleVal = textureSample(uTile0, uSamp, localUv); }
-  else if (idx == 1u) { sampleVal = textureSample(uTile1, uSamp, localUv); }
-  else if (idx == 2u) { sampleVal = textureSample(uTile2, uSamp, localUv); }
-  else if (idx == 3u) { sampleVal = textureSample(uTile3, uSamp, localUv); }
-  else if (idx == 4u) { sampleVal = textureSample(uTile4, uSamp, localUv); }
-  else { sampleVal = textureSample(uTile5, uSamp, localUv); }
+  if (idx == 0u) { sampleVal = textureSampleLevel(uTile0, uSamp, localUv, 0.0); }
+  else if (idx == 1u) { sampleVal = textureSampleLevel(uTile1, uSamp, localUv, 0.0); }
+  else if (idx == 2u) { sampleVal = textureSampleLevel(uTile2, uSamp, localUv, 0.0); }
+  else if (idx == 3u) { sampleVal = textureSampleLevel(uTile3, uSamp, localUv, 0.0); }
+  else if (idx == 4u) { sampleVal = textureSampleLevel(uTile4, uSamp, localUv, 0.0); }
+  else { sampleVal = textureSampleLevel(uTile5, uSamp, localUv, 0.0); }
 
   return vec4<f32>(visualize(sampleVal, tileKind(idx)), 1.0);
 }
