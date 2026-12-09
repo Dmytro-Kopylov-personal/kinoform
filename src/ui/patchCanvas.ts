@@ -100,10 +100,19 @@ const PALETTE_ITEMS: ReadonlyArray<{ kind: NodeKind; label: string; lane: NodeSp
   { kind: 'opticalFlow', label: '+ Flow', lane: 'fast' },
   { kind: 'depthModel', label: '+ Depth', lane: 'slow' },
   { kind: 'detectModel', label: '+ YOLO', lane: 'slow' },
-  { kind: 'roiCrop', label: '+ ROI Crop', lane: 'fast' },
+  { kind: 'roiCrop', label: '+ ROI', lane: 'fast' },
   { kind: 'maskModel', label: '+ Mask', lane: 'slow' },
   { kind: 'poseModel', label: '+ Pose', lane: 'slow' },
-  { kind: 'feedbackTrail', label: '+ Feedback', lane: 'fast' },
+  { kind: 'feedbackTrail', label: '+ Trails', lane: 'fast' },
+  { kind: 'shaderEffect', label: '+ FX Layer', lane: 'fast' },
+  { kind: 'blendCompositor', label: '+ Blend', lane: 'fast' },
+  { kind: 'fieldRemap', label: '+ Remap', lane: 'fast' },
+  { kind: 'customWgsl', label: '+ WGSL', lane: 'fast' },
+  { kind: 'particleSim', label: '+ Particles', lane: 'fast' },
+  { kind: 'fluidSim', label: '+ Fluid', lane: 'fast' },
+  { kind: 'fresnelOptics', label: '+ Fresnel', lane: 'fast' },
+  { kind: 'signalExtractor', label: '+ Signal', lane: 'fast' },
+  { kind: 'mp4Export', label: '+ MP4', lane: 'sink' },
 ];
 
 function clamp(v: number, lo: number, hi: number): number {

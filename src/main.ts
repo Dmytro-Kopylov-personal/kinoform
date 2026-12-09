@@ -313,6 +313,19 @@ async function boot(): Promise<void> {
     detectReady: false,
     detectLoading: false,
     detectedBoxes: [],
+    audioActive: false,
+    recorderStatus: {
+      state: typeof VideoEncoder === 'undefined' ? 'unsupported' : 'idle',
+      framesEncoded: 0,
+      durationSec: 0,
+      estimatedBytes: 0,
+      codec: 'avc1.640028',
+    },
+    signalValues: {},
+    customWgslErrors: {},
+    nodeGpuMs: {},
+    poolTexturesActive: 0,
+    poolVramBytes: 0,
   };
 
   const getPeekView = (): ViewMode | null => {
@@ -927,6 +940,41 @@ async function boot(): Promise<void> {
       if (selectedEdgeId === edgeId) selectedEdgeId = null;
       syncUi();
     },
+    onToggleAudioMic: () => {
+      if (!pipeline) return;
+      void pipeline
+        .toggleAudioMic()
+        .then((active) => {
+          modelState.audioActive = active;
+          inspector.updateStatus(modelState);
+          showToast(active ? 'Mic Audio FFT enabled' : 'Mic Audio FFT stopped');
+        })
+        .catch((err) => {
+          showError(`Mic FFT failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    },
+    onStartMp4: (codec, bitrateMbps, fps) => {
+      if (!pipeline) return;
+      void pipeline
+        .startMp4Recording(stage, { codec, bitrateMbps, fps })
+        .then(() => {
+          modelState.recorderStatus = pipeline.getMp4Status();
+          inspector.updateStatus(modelState);
+          if (modelState.recorderStatus.state === 'recording') {
+            showToast(`Recording MP4 (${modelState.recorderStatus.codec})`);
+          } else if (modelState.recorderStatus.errorMessage) {
+            showError(modelState.recorderStatus.errorMessage);
+          }
+        });
+    },
+    onStopMp4: () => {
+      if (!pipeline) return;
+      void pipeline.stopMp4Recording('kinoform-capture.mp4').then((ok) => {
+        modelState.recorderStatus = pipeline.getMp4Status();
+        inspector.updateStatus(modelState);
+        showToast(ok ? 'Downloaded +faststart kinoform-capture.mp4' : 'MP4 capture stopped');
+      });
+    },
   });
 
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-workspace]')) {
@@ -1170,6 +1218,14 @@ async function boot(): Promise<void> {
       peekNodeId = null;
       selectedEdgeId = null;
       syncUi();
+    } else if ((e.key === 'c' || e.key === 'C') && (workspace === 'patcher' || workspace === 'stage')) {
+      const outNode = graph.nodes.find((n) => n.kind === 'outputStage');
+      if (outNode) {
+        const cur = outNode.params.contactSheet === true;
+        graph = updateNodeParams(graph, outNode.id, { contactSheet: !cur });
+        syncUi();
+        showToast(!cur ? 'Contact Sheet ON (6-tile GPU breakdown)' : 'Contact Sheet OFF');
+      }
     } else if (keyViewMap[e.key] && (workspace === 'patcher' || workspace === 'stage')) {
       peekNodeId = null;
       const outNode = graph.nodes.find((n) => n.kind === 'outputStage');
@@ -1255,9 +1311,56 @@ async function boot(): Promise<void> {
             state: plan.useFeedback ? 'fast' : 'idle',
           };
           break;
+        case 'shaderEffect':
+        case 'blendCompositor':
+        case 'fieldRemap':
+        case 'particleSim':
+        case 'fluidSim':
+        case 'fresnelOptics': {
+          const isActive = plan.activeNodeIds.has(node.id);
+          const ms = snap.nodeGpuMs[node.id];
+          const label =
+            ms !== undefined
+              ? `${ms.toFixed(2)} ms`
+              : isActive
+                ? 'FAST GPU'
+                : 'UNWIRED';
+          badges[node.id] = { text: label, state: isActive ? 'fast' : 'idle' };
+          break;
+        }
+        case 'customWgsl': {
+          const errs = snap.customWgslErrors[node.id] ?? [];
+          const hasErr = errs.some((e) => e.severity === 'error');
+          const ms = snap.nodeGpuMs[node.id];
+          badges[node.id] = hasErr
+            ? { text: `WGSL ERR (${errs.length})`, state: 'warn' }
+            : {
+                text: ms !== undefined ? `WGSL ${ms.toFixed(2)}ms` : plan.activeNodeIds.has(node.id) ? 'WGSL LIVE' : 'UNWIRED',
+                state: plan.activeNodeIds.has(node.id) ? 'fast' : 'idle',
+              };
+          break;
+        }
+        case 'signalExtractor': {
+          const v = snap.signalValues[node.id];
+          badges[node.id] =
+            v !== undefined
+              ? { text: `SIG ${v.toFixed(2)}`, state: 'live' }
+              : { text: 'UNWIRED', state: 'idle' };
+          break;
+        }
+        case 'mp4Export': {
+          const rec = snap.recorderStatus;
+          badges[node.id] =
+            rec.state === 'recording'
+              ? { text: `REC ${rec.framesEncoded}f`, state: 'warn' }
+              : rec.state === 'unsupported'
+                ? { text: 'NO WEBCODECS', state: 'idle' }
+                : { text: plan.useMp4Export ? 'READY' : 'UNWIRED', state: plan.useMp4Export ? 'fast' : 'idle' };
+          break;
+        }
         case 'outputStage':
           badges[node.id] = {
-            text: `${snap.fps.toFixed(0)} fps`,
+            text: plan.config.contactSheet ? `SHEET · ${snap.fps.toFixed(0)} fps` : `${snap.fps.toFixed(0)} fps`,
             state: snap.droppedFrames > 0 ? 'warn' : 'fast',
           };
           break;
@@ -1355,6 +1458,12 @@ async function boot(): Promise<void> {
     lastHudUpdate = now;
 
     modelState.detectedBoxes = snap.detectedBoxes;
+    modelState.signalValues = snap.signalValues;
+    modelState.customWgslErrors = snap.customWgslErrors;
+    modelState.nodeGpuMs = snap.nodeGpuMs;
+    modelState.recorderStatus = snap.recorderStatus;
+    modelState.poolTexturesActive = snap.poolTexturesActive;
+    modelState.poolVramBytes = snap.poolVramBytes;
 
     if (workspace === 'story') {
       storyView.updateLiveState(buildStoryLiveState());
@@ -1420,6 +1529,10 @@ async function boot(): Promise<void> {
         useRoi: plan.useRoi,
         useFeedback: plan.useFeedback,
         depthFromSynth: plan.depthFromSynth,
+        depthFromRoi: plan.depthFromRoi,
+        poseFromRoi: plan.poseFromRoi,
+        useMp4Export: plan.useMp4Export,
+        compiledSchedule: plan.schedule,
       });
       updateHud(snap, now);
     }

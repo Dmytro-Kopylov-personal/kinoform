@@ -4,21 +4,22 @@ import warpDepthWgsl from '../shaders/warpDepth.wgsl?raw';
 import roiCropWgsl from '../shaders/roiCrop.wgsl?raw';
 import feedbackWgsl from '../shaders/feedback.wgsl?raw';
 import renderWgsl from '../shaders/render.wgsl?raw';
+import shaderEffectWgsl from '../shaders/shaderEffect.wgsl?raw';
+import blendCompositorWgsl from '../shaders/blendCompositor.wgsl?raw';
+import fieldRemapWgsl from '../shaders/fieldRemap.wgsl?raw';
+import particlesWgsl from '../shaders/particles.wgsl?raw';
+import fluidSimWgsl from '../shaders/fluidSim.wgsl?raw';
+import fresnelOpticsWgsl from '../shaders/fresnelOptics.wgsl?raw';
+import fieldReduceWgsl from '../shaders/fieldReduce.wgsl?raw';
+import contactSheetWgsl from '../shaders/contactSheet.wgsl?raw';
+import { DEFAULT_CUSTOM_WGSL } from '../shaders/customWgslTemplate';
+import type { NodeKind } from '../graph/schema';
 
-export type ExtendedNodeKind =
-  | 'videoSource'
-  | 'opticalFlow'
-  | 'depthModel'
-  | 'maskModel'
-  | 'poseModel'
-  | 'detectModel'
-  | 'roiCrop'
-  | 'feedbackTrail'
-  | 'outputStage';
+export type ExtendedNodeKind = NodeKind;
 
 export interface LabStep {
-  id: 'lab0' | 'lab1' | 'lab2' | 'lab3' | 'lab4' | 'lab5';
-  number: string; // '00'..'05'
+  id: 'lab0' | 'lab1' | 'lab2' | 'lab3' | 'lab4' | 'lab5' | 'lab6' | 'lab7';
+  number: string; // '00'..'07'
   title: string;
   shortTitle: string;
   workspace: 'pipeline' | 'patcher';
@@ -126,6 +127,38 @@ export const KINOFORM_LABS: readonly LabStep[] = [
       'Rewire fields across Feedback Trail and Output Stage, click any wire to audit its format, VRAM footprint, and Hz in Wire X-Ray, and copy the URL hash to share the patch.',
     observe:
       'Every slow model operates on its own asynchronous cadence while all fast compute passes and the fullscreen composite remain strictly GPU-resident at display refresh.',
+    nextLabId: 'lab6',
+  },
+  {
+    id: 'lab6',
+    number: '06',
+    title: 'Layered Shaders & Signal Bus',
+    shortTitle: 'Shader Layers',
+    workspace: 'patcher',
+    presetId: 'layered-optics',
+    focusNodeKind: 'shaderEffect',
+    objective:
+      'Stack multiple composable WGSL passes across a lifetime-aliased transient texture pool and drive parameters with a live Scalar signal.',
+    experiment:
+      'Inspect the Layered Optical Stack preset, press C to toggle the 6-tile Contact Sheet, and change the Signal Modulator source or target.',
+    observe:
+      'Each node executes in topological Kahn order with per-node GPUQuerySet timing badges and aliased rgba16float VRAM slots.',
+    nextLabId: 'lab7',
+  },
+  {
+    id: 'lab7',
+    number: '07',
+    title: 'Fresnel Kinoform & Custom WGSL',
+    shortTitle: 'Fresnel & WGSL',
+    workspace: 'patcher',
+    presetId: 'fresnel-kinoform',
+    focusNodeKind: 'fresnelOptics',
+    objective:
+      'Propagate a live depth-modulated phase plate through separable complex Fresnel diffraction or edit WGSL live on the GPU.',
+    experiment:
+      'Adjust Propagation Distance and Chromatic Dispersion on Fresnel Kinoform, or switch to the Live Custom WGSL preset and edit shade(uv) live.',
+    observe:
+      'Two separable complex passes compute |U_z(x,y)|^2 at 60–120 Hz; Custom WGSL hot-compiles with last-good fallback on syntax errors.',
   },
 ];
 
@@ -239,15 +272,122 @@ export const NODE_TECH_DOCS: Record<ExtendedNodeKind, NodeTechDoc> = {
     wgslFile: 'src/shaders/feedback.wgsl',
     wgslSource: feedbackWgsl,
   },
+  shaderEffect: {
+    laneLabel: 'FAST GPU · STACKABLE LAYER',
+    memoryDomain: 'GPU_VRAM',
+    contract: 'Texture2D -> Transient rgba16float 960×540 (4.15 MB aliased)',
+    mechanics: [
+      'Executes inside the topologically sorted RenderGraphExecutor using a lifetime-aliased rgba16float transient pool.',
+      'Supports 8 optical & print modes: Refract, Chromatic Dispersion, 12-tap Vogel DoF, Sobel Ink, Kawase Bloom, Bayer Dither, Depth Normal Relief, and Film Grade.',
+      'Optional MaskField constrains the effect spatially; optional Scalar mod binds directly to strength, paramA, or paramB.',
+      'Timed individually via per-pass GPUQuerySet timestamp pairs when supported.',
+    ],
+    wgslFile: 'src/shaders/shaderEffect.wgsl',
+    wgslSource: shaderEffectWgsl,
+  },
+  blendCompositor: {
+    laneLabel: 'FAST GPU · LAYER COMPOSITOR',
+    memoryDomain: 'GPU_VRAM',
+    contract: 'Texture2D A + Texture2D B -> rgba16float 960×540',
+    mechanics: [
+      'Recombines parallel shader branches in linear HDR rgba16float precision without clamping intermediate highlights.',
+      'Supports Over, Add, Screen, Multiply, Difference (A/B delta), and Depth Z-Merge (splits foreground/background at depthSplit).',
+      'Optional MaskField weights the blend per pixel; optional Scalar mod dynamically animates mix or depthSplit.',
+    ],
+    wgslFile: 'src/shaders/blendCompositor.wgsl',
+    wgslSource: blendCompositorWgsl,
+  },
+  fieldRemap: {
+    laneLabel: 'FAST GPU · FIELD MATH',
+    memoryDomain: 'GPU_VRAM',
+    contract: 'DepthField 320×180 -> DepthField 320×180 rgba16float (461 KB)',
+    mechanics: [
+      'Remaps raw DepthField values through [lo, hi] windowing, gamma curve, optional inversion, and discrete posterization.',
+      'Recomputes clean spatial partial derivatives (dx, dy) in channels .gb so downstream refractive and normal shaders stay crisp.',
+    ],
+    wgslFile: 'src/shaders/fieldRemap.wgsl',
+    wgslSource: fieldRemapWgsl,
+  },
+  customWgsl: {
+    laneLabel: 'FAST GPU · HOT-COMPILED WGSL',
+    memoryDomain: 'GPU_VRAM',
+    contract: 'User shade(uv) -> createShaderModule() + getCompilationInfo()',
+    mechanics: [
+      'Wraps your editable shade(uv) function in a standard bind group exposing tex0, tex1, depth, flow, mask, time, modVal, and u0..u3.',
+      'Compiles asynchronously via createComputePipelineAsync(); if WGSL validation reports an error, the last-good pipeline continues rendering smoothly.',
+      'Maps compiler line numbers back to your editor lines by subtracting the prelude offset and serializes code inside exported patch JSON/URLs.',
+    ],
+    wgslFile: 'Live Editor (CustomWGSL)',
+    wgslSource: DEFAULT_CUSTOM_WGSL,
+  },
+  particleSim: {
+    laneLabel: 'FAST GPU · 65K COMPUTE PARTICLES',
+    memoryDomain: 'GPU_VRAM',
+    contract: '65,536 × 32 B storage buffer (2.09 MB) + ping-pong rgba16float',
+    mechanics: [
+      'Pass 1 (csFade) decays the ping-pong particle canvas; Pass 2 (csStep) advects 65,536 particles across 256 workgroups.',
+      'Particles respond to OpticalFlow velocity, DepthField tangential silhouette swirl, MoveNet wrist/nose vortex dipoles, and curl turbulence.',
+      'Pass 3 (vsParticle/fsParticle) renders 65,536 additive soft-disk quads via instanced drawing with zero atomic contention.',
+    ],
+    wgslFile: 'src/shaders/particles.wgsl',
+    wgslSource: particlesWgsl,
+  },
+  fluidSim: {
+    laneLabel: 'FAST GPU · NAVIER-STOKES / RD',
+    memoryDomain: 'GPU_VRAM',
+    contract: '384×216 rgba16float ping-pong velocity/pressure/dye + 8 Jacobi iters',
+    mechanics: [
+      'In Fluid mode: semi-Lagrangian velocity advection + OpticalFlow force injection -> divergence -> 8-iteration Jacobi pressure solve -> gradient projection -> RGB dye advection.',
+      'In Reaction-Diffusion mode: 4 substeps/frame of the Gray-Scott PDE seeded continuously by live motion and luminance.',
+      'Optional MaskField acts as a solid viscous boundary / obstacle inside the velocity field.',
+    ],
+    wgslFile: 'src/shaders/fluidSim.wgsl',
+    wgslSource: fluidSimWgsl,
+  },
+  fresnelOptics: {
+    laneLabel: 'FAST GPU · WAVE OPTICS (1969)',
+    memoryDomain: 'GPU_VRAM',
+    contract: '2-pass separable complex Fresnel Re/Im 480×270 -> 960×540 rgba16float',
+    mechanics: [
+      'Implements Lesem, Hirsch & Jordan (1969) phase-only kinoform reconstruction: U_0(x,y) = A(x,y) * exp(i * 2pi * phaseDepth * z(x,y)).',
+      'Pass 1 (csFresnelH) convolves horizontally with the quadratic Fresnel chirp kernel into separate rgba16float Re and Im buffers.',
+      'Pass 2 (csFresnelV) convolves vertically with chromatic wavelength scaling (R/G/B dispersion) and outputs reconstructed irradiance |U_z|^2.',
+    ],
+    wgslFile: 'src/shaders/fresnelOptics.wgsl',
+    wgslSource: fresnelOpticsWgsl,
+  },
+  signalExtractor: {
+    laneLabel: 'SIGNAL BUS · SCALAR MODULATION',
+    memoryDomain: 'GPU_VRAM',
+    contract: '16-byte GPU workgroup reduction / Host Telemetry -> Scalar [min..max]',
+    mechanics: [
+      'Runs fieldReduce.wgsl (16×16 single-workgroup parallel tree reduction) for flowEnergy and depthCentroid into a 16-byte 3-slot MAP_READ ring buffer.',
+      'Also extracts MoveNet joint velocity, primary YOLO box area, optional Web Audio AnalyserNode FFT bands (bass/mid/treble), or an LFO.',
+      'Applies EMA smoothing and linear [minOut, maxOut] remapping before binding directly into any downstream node mod port.',
+    ],
+    wgslFile: 'src/shaders/fieldReduce.wgsl',
+    wgslSource: fieldReduceWgsl,
+  },
+  mp4Export: {
+    laneLabel: 'WEBCODECS SINK · ISO BMFF',
+    memoryDomain: 'BITSTREAM',
+    contract: 'WebGPU Canvas -> VideoFrame -> VideoEncoder -> +faststart .mp4',
+    mechanics: [
+      'Captures presented WebGPU frames via new VideoFrame(canvas, { timestamp }) and releases each handle deterministically with frame.close().',
+      'Hardware-encodes H.264 (avc1) or VP9 under explicit encodeQueueSize <= 8 backpressure so the 120 Hz stage never stalls.',
+      'Two-pass pure-TypeScript ISO BMFF muxer places moov (mvhd/trak/stbl/avcC) BEFORE mdat (+faststart) for instant seekable playback.',
+    ],
+    wgslFile: 'src/shaders/contactSheet.wgsl',
+    wgslSource: contactSheetWgsl,
+  },
   outputStage: {
     laneLabel: 'DISPLAY SINK · 60–120 Hz',
     memoryDomain: 'GPU_VRAM',
-    contract: 'Multi-field BindGroup -> swapchain (fullscreen triangle)',
+    contract: 'Composable RenderGraph / Multi-field BindGroup -> swapchain',
     mechanics: [
-      'Draws a single fullscreen triangle (3 procedural vertices, zero vertex buffers) compositing all wired GPU fields.',
-      'Branches strictly on uniform u.viewMode (0..10) and hoists all textureSample() and fwidth() calls into WGSL uniform control flow.',
-      'Unifies optical refraction, topographic isolines, kaleidoscope, depth/flow diagnostics, alignment split, trails, pose dipole, matte, and cascade detect.',
-      'Presents straight to the WebGPU swapchain surface with zero readbacks on the display path.',
+      'When fed by composable shader/sim layers (or Contact Sheet mode), presents via contactSheet.wgsl with ACES filmic tone mapping.',
+      'When wired directly from VideoSource, runs the classic 11-mode render.wgsl optical composite shader.',
+      'Press C to toggle the live 6-tile Contact Sheet inspecting Frame, Flow, Depth, Mask, ROI, and active shader layers side-by-side.',
     ],
     wgslFile: 'src/shaders/render.wgsl',
     wgslSource: renderWgsl,
@@ -277,6 +417,15 @@ const NODE_DISPLAY_NAMES: Record<ExtendedNodeKind, string> = {
   detectModel: 'YOLOv8n Detect',
   roiCrop: 'GPU ROI Crop',
   feedbackTrail: 'Feedback Trail',
+  shaderEffect: 'Shader Layer',
+  blendCompositor: 'Blend / Comp',
+  fieldRemap: 'Field Remap',
+  customWgsl: 'Custom WGSL',
+  particleSim: 'GPU Particles',
+  fluidSim: 'Eulerian Fluid',
+  fresnelOptics: 'Fresnel Kinoform',
+  signalExtractor: 'Signal Modulator',
+  mp4Export: 'WebCodecs MP4',
   outputStage: 'Output Stage',
 };
 
@@ -290,6 +439,14 @@ const PORT_DISPLAY_NAMES: Record<string, string> = {
   boxes: 'Boxes',
   roi: 'ROI',
   trails: 'Trails',
+  in: 'In',
+  out: 'Out',
+  a: 'Layer A',
+  b: 'Layer B',
+  tex0: 'Tex 0',
+  tex1: 'Tex 1',
+  mod: 'Mod',
+  value: 'Scalar',
 };
 
 function formatPortEndpoint(kind: ExtendedNodeKind, portId: string): string {
@@ -358,6 +515,7 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
   switch (portType) {
     case 'Texture2D': {
       if (fromKind === 'roiCrop' || fromPort === 'roi') {
+        const isCascade = toKind === 'depthModel' || toKind === 'poseModel';
         return {
           edgeId,
           fromLabel,
@@ -367,10 +525,36 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
           dimensions: '320×320',
           vramKB: 410,
           cadenceHz: fastHz,
-          transferPath: 'VRAM → VRAM (Zero-Copy GPU Compute Crop)',
+          transferPath: isCascade
+            ? '2-Stage Cascade: VRAM ROI Crop -> Neural Worker / Zero-Copy'
+            : 'VRAM → VRAM (Zero-Copy GPU Compute Crop)',
+          isReadback: false,
+          notes: isCascade
+            ? 'True 2-stage neural cascade: YOLOv8n crops the primary target in VRAM (roiCrop.wgsl) and feeds the 320×320 ROI straight into the downstream neural model.'
+            : 'roiCrop.wgsl crops primary BoxBuffer[0] directly in VRAM into a 320×320 texture (410 KB) with zero CPU canvas slicing.',
+        };
+      }
+      if (
+        fromKind === 'shaderEffect' ||
+        fromKind === 'blendCompositor' ||
+        fromKind === 'customWgsl' ||
+        fromKind === 'particleSim' ||
+        fromKind === 'fluidSim' ||
+        fromKind === 'fresnelOptics'
+      ) {
+        return {
+          edgeId,
+          fromLabel,
+          toLabel,
+          portType,
+          format: 'rgba16float (64 bpp HDR)',
+          dimensions: '960×540',
+          vramKB: 4147,
+          cadenceHz: fastHz,
+          transferPath: 'VRAM → VRAM (Transient Aliased Pool Slot)',
           isReadback: false,
           notes:
-            'roiCrop.wgsl crops primary BoxBuffer[0] directly in VRAM into a 320×320 texture (410 KB) with zero CPU canvas slicing.',
+            'Passes HDR linear color through the RenderGraphExecutor transient texture pool; slots are automatically aliased once all downstream consumers finish.',
         };
       }
 
@@ -611,6 +795,23 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
         isReadback: false,
         notes:
           'Half-resolution HDR temporal wake (1,037 KB per ping-pong surface) advected every frame by optical flow with 5-tap diffusion.',
+      };
+    }
+
+    case 'Scalar': {
+      return {
+        edgeId,
+        fromLabel,
+        toLabel,
+        portType,
+        format: 'f32 scalar (EMA smoothed)',
+        dimensions: '1 float (4 B)',
+        vramKB: 0,
+        cadenceHz: fastHz,
+        transferPath: '16 B Async GPU Reduction Ring / Host Bus → Pass Uniform',
+        isReadback: false,
+        notes:
+          'Cross-domain control modulation signal driving the target node parameter (modTarget) with zero blocking readbacks.',
       };
     }
 

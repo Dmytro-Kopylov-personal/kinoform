@@ -682,14 +682,16 @@ export class StoryView {
       );
     }
 
-    // Workbench CTA (Chapter 10)
-    this.must<HTMLButtonElement>('[data-action="open-workbench"]').addEventListener(
-      'click',
-      () => {
-        this.callbacks.onOpenWorkbench('full-studio');
-      },
-      { signal },
-    );
+    // Workbench CTAs (Chapter 10)
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-action="open-workbench"]')) {
+      btn.addEventListener(
+        'click',
+        () => {
+          this.callbacks.onOpenWorkbench(btn.dataset.preset ?? 'layered-optics');
+        },
+        { signal },
+      );
+    }
 
     // Tabbed code blocks & copy-to-clipboard buttons across all chapters
     const codeCards = this.container.querySelectorAll<HTMLElement>('[data-code-tabs]');
@@ -3260,22 +3262,39 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <div class="story-climax">
             <p>
-              Every live WebGPU figure in Part II ran on one unified 120 fps typed GPU graph — reusing the same device and models you just loaded. Open the visual node patcher to rewire the graph yourself, click any wire to X-Ray its memory bus, or jump into the 12-stage browser video reference.
+              Every live WebGPU figure in Part II ran on one unified 120 fps typed GPU graph — now powered by a <strong>topological render-graph compiler</strong> with lifetime-aliased <code>rgba16float</code> texture pools, <strong>per-node <code>GPUQuerySet</code> timings</strong>, a <strong>live-editable Custom WGSL node</strong>, a <strong>Scalar Modulation Bus</strong> (GPU flow/depth reductions, MoveNet kinematics, YOLO area, Web Audio FFT), <strong>65k GPU Particles</strong>, <strong>Navier-Stokes Fluid / Gray-Scott RD</strong>, a <strong>2-pass complex Fresnel Kinoform</strong> diffraction pass, <strong>2-stage ROI→Depth cascading</strong>, a <strong>6-tile Contact Sheet (<code>C</code>)</strong>, and hardware <strong>WebCodecs <code>+faststart</code> MP4 export</strong>.
             </p>
             <div class="story-climax-actions">
               <button
                 type="button"
                 class="story-cta-primary"
                 data-action="open-workbench"
+                data-preset="layered-optics"
               >
-                Open the Kinoform Workbench →
+                Open Layered Shader Workbench →
+              </button>
+              <button
+                type="button"
+                class="story-cta-secondary"
+                data-action="open-workbench"
+                data-preset="fresnel-kinoform"
+              >
+                Try Fresnel Kinoform (1969)
+              </button>
+              <button
+                type="button"
+                class="story-cta-secondary"
+                data-action="open-workbench"
+                data-preset="custom-wgsl-lab"
+              >
+                Live Custom WGSL Lab
               </button>
               <button
                 type="button"
                 class="story-cta-secondary"
                 data-action="open-reference"
               >
-                Open 12-Stage Browser Video Reference
+                Open 12-Stage Reference
               </button>
             </div>
           </div>

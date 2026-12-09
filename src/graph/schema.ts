@@ -1,9 +1,32 @@
+import { DEFAULT_CUSTOM_WGSL } from '../shaders/customWgslTemplate';
 import { VIEW_MODE_INDEX, type ViewMode } from '../types';
 
 const VALID_DEPTH_SIZES = new Set([224, 252, 280, 336, 392, 518]);
 const VALID_MASK_SIZES = new Set([256, 320, 384, 512]);
 const VALID_IO_MODES = new Set(['worker-isolated', 'zero-copy', 'naive-cpu']);
 const VALID_SOURCE_KINDS = new Set(['synth', 'webcam', 'file']);
+const VALID_EFFECT_MODES = new Set([
+  'refract',
+  'chromatic',
+  'dof',
+  'sobel',
+  'kawase',
+  'dither',
+  'normalMap',
+  'filmGrade',
+]);
+const VALID_BLEND_MODES = new Set(['over', 'add', 'screen', 'multiply', 'difference', 'depthMerge']);
+const VALID_SIGNAL_SOURCES = new Set([
+  'flowEnergy',
+  'depthCentroid',
+  'poseJoint',
+  'boxTracker',
+  'audioFft',
+  'lfo',
+]);
+const VALID_FLUID_MODES = new Set(['fluid', 'reactionDiffusion']);
+const VALID_AUDIO_BANDS = new Set(['bass', 'mid', 'treble']);
+const VALID_MP4_CODECS = new Set(['avc1.640028', 'avc1.42001f', 'vp09.00.41.08']);
 
 const MAX_GRAPH_JSON_CHARS = 131_072;
 const MAX_HASH_CHARS = 65_536;
@@ -12,6 +35,7 @@ const MAX_EDGES = 256;
 const MAX_ID_LEN = 64;
 const MAX_NAME_LEN = 120;
 const MAX_URL_LEN = 1024;
+const MAX_WGSL_CHARS = 16_384;
 
 export type PortType =
   | 'Texture2D'
@@ -20,7 +44,8 @@ export type PortType =
   | 'MaskField'
   | 'PointBuffer'
   | 'BoxBuffer'
-  | 'FeedbackField';
+  | 'FeedbackField'
+  | 'Scalar';
 
 export const PORT_COLORS: Record<PortType, string> = {
   Texture2D: '#1f5673',
@@ -30,6 +55,7 @@ export const PORT_COLORS: Record<PortType, string> = {
   PointBuffer: '#664478',
   BoxBuffer: '#3d6b7c',
   FeedbackField: '#8c4a5c',
+  Scalar: '#b86f1c',
 };
 
 export type NodeKind =
@@ -41,6 +67,15 @@ export type NodeKind =
   | 'detectModel'
   | 'roiCrop'
   | 'feedbackTrail'
+  | 'shaderEffect'
+  | 'blendCompositor'
+  | 'fieldRemap'
+  | 'customWgsl'
+  | 'particleSim'
+  | 'fluidSim'
+  | 'fresnelOptics'
+  | 'signalExtractor'
+  | 'mp4Export'
   | 'outputStage';
 
 export interface PortDef {
@@ -177,19 +212,200 @@ export const NODE_CATALOG: Record<NodeKind, NodeSpec> = {
       { id: 'depth', label: 'Depth', type: 'DepthField', optional: true },
       { id: 'mask', label: 'Mask', type: 'MaskField', optional: true },
       { id: 'pose', label: 'Pose', type: 'PointBuffer', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
     ],
     outputs: [{ id: 'trails', label: 'Trails', type: 'FeedbackField' }],
     defaultParams: {
       decay: 0.93,
       intensity: 0.75,
+      modTarget: 'decay',
     },
     peekView: 'trails',
+  },
+  shaderEffect: {
+    kind: 'shaderEffect',
+    title: 'Shader Layer',
+    lane: 'fast',
+    description:
+      'Stackable WebGPU compute shader layer (Refract, Chromatic, DoF, Sobel, Kawase, Dither, Normals, Film Grade).',
+    inputs: [
+      { id: 'in', label: 'Image', type: 'Texture2D' },
+      { id: 'depth', label: 'Depth', type: 'DepthField', optional: true },
+      { id: 'flow', label: 'Flow', type: 'VectorField', optional: true },
+      { id: 'mask', label: 'Mask', type: 'MaskField', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
+    ],
+    outputs: [{ id: 'out', label: 'Out', type: 'Texture2D' }],
+    defaultParams: {
+      effect: 'refract',
+      strength: 0.75,
+      paramA: 0.45,
+      paramB: 0.35,
+      modTarget: 'strength',
+    },
+  },
+  blendCompositor: {
+    kind: 'blendCompositor',
+    title: 'Blend / Comp',
+    lane: 'fast',
+    description: 'Two-layer GPU compositor supporting Over, Add, Screen, Multiply, Difference, and Depth Z-Merge.',
+    inputs: [
+      { id: 'a', label: 'Layer A', type: 'Texture2D' },
+      { id: 'b', label: 'Layer B', type: 'Texture2D' },
+      { id: 'mask', label: 'Mask', type: 'MaskField', optional: true },
+      { id: 'depth', label: 'Depth', type: 'DepthField', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
+    ],
+    outputs: [{ id: 'out', label: 'Comp', type: 'Texture2D' }],
+    defaultParams: {
+      blendMode: 'screen',
+      mix: 0.7,
+      depthSplit: 0.5,
+      modTarget: 'mix',
+    },
+  },
+  fieldRemap: {
+    kind: 'fieldRemap',
+    title: 'Field Remap',
+    lane: 'fast',
+    description: 'Remaps, feathers, inverts, or posterizes a DepthField in VRAM before downstream shader layers.',
+    inputs: [
+      { id: 'in', label: 'Depth', type: 'DepthField' },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
+    ],
+    outputs: [{ id: 'out', label: 'Depth Out', type: 'DepthField' }],
+    defaultParams: {
+      lo: 0.08,
+      hi: 0.92,
+      gamma: 1.0,
+      invert: false,
+      posterize: 0,
+      modTarget: 'gamma',
+    },
+  },
+  customWgsl: {
+    kind: 'customWgsl',
+    title: 'Custom WGSL',
+    lane: 'fast',
+    description: 'Live-editable WGSL compute shader hot-compiled on GPU with last-good fallback and line diagnostics.',
+    inputs: [
+      { id: 'tex0', label: 'Tex 0', type: 'Texture2D' },
+      { id: 'tex1', label: 'Tex 1', type: 'Texture2D', optional: true },
+      { id: 'depth', label: 'Depth', type: 'DepthField', optional: true },
+      { id: 'flow', label: 'Flow', type: 'VectorField', optional: true },
+      { id: 'mask', label: 'Mask', type: 'MaskField', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
+    ],
+    outputs: [{ id: 'out', label: 'Out', type: 'Texture2D' }],
+    defaultParams: {
+      u0: 0.65,
+      u1: 0.45,
+      u2: 0.35,
+      u3: 0.4,
+      modTarget: 'u0',
+      code: DEFAULT_CUSTOM_WGSL,
+    },
+  },
+  particleSim: {
+    kind: 'particleSim',
+    title: 'GPU Particles',
+    lane: 'fast',
+    description: '65,536-particle WebGPU compute simulation advected by optical flow, depth gradients, and pose dipoles.',
+    inputs: [
+      { id: 'frame', label: 'Frame', type: 'Texture2D' },
+      { id: 'flow', label: 'Flow', type: 'VectorField', optional: true },
+      { id: 'depth', label: 'Depth', type: 'DepthField', optional: true },
+      { id: 'mask', label: 'Mask', type: 'MaskField', optional: true },
+      { id: 'pose', label: 'Pose', type: 'PointBuffer', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
+    ],
+    outputs: [{ id: 'out', label: 'Particles', type: 'Texture2D' }],
+    defaultParams: {
+      turbulence: 0.55,
+      flowForce: 1.15,
+      decay: 0.91,
+      pointSize: 1.5,
+      modTarget: 'turbulence',
+    },
+  },
+  fluidSim: {
+    kind: 'fluidSim',
+    title: 'Eulerian Fluid',
+    lane: 'fast',
+    description: 'Multi-pass 2D Navier-Stokes (advect, divergence, Jacobi pressure, project) & Gray-Scott reaction-diffusion.',
+    inputs: [
+      { id: 'frame', label: 'Dye', type: 'Texture2D' },
+      { id: 'flow', label: 'Force', type: 'VectorField', optional: true },
+      { id: 'mask', label: 'Obstacle', type: 'MaskField', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
+    ],
+    outputs: [{ id: 'out', label: 'Fluid', type: 'Texture2D' }],
+    defaultParams: {
+      simMode: 'fluid',
+      viscosity: 0.985,
+      forceGain: 1.4,
+      dyeFade: 0.96,
+      modTarget: 'forceGain',
+    },
+  },
+  fresnelOptics: {
+    kind: 'fresnelOptics',
+    title: 'Fresnel Kinoform',
+    lane: 'fast',
+    description: 'Two-pass separable complex wave-optics Fresnel diffraction plate modulated by phase depth (Lesem 1969).',
+    inputs: [
+      { id: 'frame', label: 'Wavefront', type: 'Texture2D' },
+      { id: 'depth', label: 'Phase', type: 'DepthField', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
+    ],
+    outputs: [{ id: 'out', label: 'Diffracted', type: 'Texture2D' }],
+    defaultParams: {
+      propagation: 0.55,
+      phaseDepth: 1.1,
+      dispersion: 0.45,
+      modTarget: 'propagation',
+    },
+  },
+  signalExtractor: {
+    kind: 'signalExtractor',
+    title: 'Signal Modulator',
+    lane: 'fast',
+    description: 'Extracts normalized Scalar modulation from GPU Flow Energy, Depth Centroid, Pose Joint, YOLO Box, Audio FFT, or LFO.',
+    inputs: [
+      { id: 'flow', label: 'Flow', type: 'VectorField', optional: true },
+      { id: 'depth', label: 'Depth', type: 'DepthField', optional: true },
+      { id: 'pose', label: 'Pose', type: 'PointBuffer', optional: true },
+      { id: 'boxes', label: 'Boxes', type: 'BoxBuffer', optional: true },
+    ],
+    outputs: [{ id: 'value', label: 'Scalar', type: 'Scalar' }],
+    defaultParams: {
+      signalSource: 'flowEnergy',
+      jointIndex: 10,
+      audioBand: 'bass',
+      minOut: 0.1,
+      maxOut: 1.25,
+      smoothing: 0.22,
+      lfoHz: 0.5,
+    },
+  },
+  mp4Export: {
+    kind: 'mp4Export',
+    title: 'WebCodecs MP4',
+    lane: 'sink',
+    description: 'Hardware VideoEncoder + ISO BMFF MP4 muxer capturing the live WebGPU stage directly to downloadable .mp4.',
+    inputs: [{ id: 'in', label: 'Stage In', type: 'Texture2D' }],
+    outputs: [],
+    defaultParams: {
+      codec: 'avc1.640028',
+      bitrateMbps: 8,
+      fps: 60,
+    },
   },
   outputStage: {
     kind: 'outputStage',
     title: 'Output Stage',
     lane: 'sink',
-    description: 'Final WebGPU composite shader rendering optical refraction, trails, and debug views.',
+    description: 'Final WebGPU composite stage supporting stacked shader graphs, classic debug views, and live Contact Sheet.',
     inputs: [
       { id: 'frame', label: 'Frame', type: 'Texture2D' },
       { id: 'depth', label: 'Depth', type: 'DepthField', optional: true },
@@ -199,11 +415,14 @@ export const NODE_CATALOG: Record<NodeKind, NodeSpec> = {
       { id: 'pose', label: 'Pose', type: 'PointBuffer', optional: true },
       { id: 'boxes', label: 'Boxes', type: 'BoxBuffer', optional: true },
       { id: 'roi', label: 'ROI Crop', type: 'Texture2D', optional: true },
+      { id: 'mod', label: 'Mod', type: 'Scalar', optional: true },
     ],
     outputs: [],
     defaultParams: {
       viewMode: 'refract',
       intensity: 0.7,
+      contactSheet: false,
+      modTarget: 'intensity',
     },
   },
 };
@@ -299,6 +518,52 @@ function sanitizeNodeParams(
       result[key] = clampNum(val, 0, 0.4);
     } else if (key === 'modelUrl' && typeof val === 'string' && isSafeModelUrl(val)) {
       result[key] = val.trim();
+    } else if (key === 'effect' && typeof val === 'string' && VALID_EFFECT_MODES.has(val)) {
+      result[key] = val;
+    } else if (key === 'blendMode' && typeof val === 'string' && VALID_BLEND_MODES.has(val)) {
+      result[key] = val;
+    } else if (key === 'signalSource' && typeof val === 'string' && VALID_SIGNAL_SOURCES.has(val)) {
+      result[key] = val;
+    } else if (key === 'simMode' && typeof val === 'string' && VALID_FLUID_MODES.has(val)) {
+      result[key] = val;
+    } else if (key === 'audioBand' && typeof val === 'string' && VALID_AUDIO_BANDS.has(val)) {
+      result[key] = val;
+    } else if (key === 'codec' && typeof val === 'string' && VALID_MP4_CODECS.has(val)) {
+      result[key] = val;
+    } else if (key === 'code' && typeof val === 'string' && val.length <= MAX_WGSL_CHARS) {
+      result[key] = val;
+    } else if (key === 'strength' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 2);
+    } else if ((key === 'paramA' || key === 'paramB' || key === 'mix' || key === 'depthSplit') && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 1);
+    } else if ((key === 'lo' || key === 'hi') && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 1);
+    } else if (key === 'gamma' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0.2, 3.0);
+    } else if (key === 'posterize' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = Math.round(clampNum(val, 0, 24));
+    } else if ((key === 'u0' || key === 'u1' || key === 'u2' || key === 'u3') && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 2);
+    } else if ((key === 'turbulence' || key === 'flowForce' || key === 'forceGain' || key === 'phaseDepth') && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 3);
+    } else if (key === 'pointSize' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0.5, 4);
+    } else if ((key === 'viscosity' || key === 'dyeFade') && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0.85, 0.999);
+    } else if ((key === 'propagation' || key === 'dispersion') && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0, 2);
+    } else if (key === 'jointIndex' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = Math.round(clampNum(val, 0, 16));
+    } else if ((key === 'minOut' || key === 'maxOut') && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, -2, 4);
+    } else if (key === 'smoothing' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0.02, 1);
+    } else if (key === 'lfoHz' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 0.05, 8);
+    } else if (key === 'bitrateMbps' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = clampNum(val, 1, 40);
+    } else if (key === 'fps' && typeof val === 'number' && Number.isFinite(val)) {
+      result[key] = Math.round(clampNum(val, 15, 60));
     } else if (typeof val === typeof defaultVal) {
       if (typeof val === 'number' && Number.isFinite(val)) {
         result[key] = val;

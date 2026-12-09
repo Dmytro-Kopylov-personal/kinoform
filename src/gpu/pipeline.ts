@@ -15,6 +15,9 @@ import renderWgsl from '../shaders/render.wgsl?raw';
 
 import type { GpuContext } from './device';
 import { GpuPassTimer } from './timers';
+import { RenderGraphExecutor, type CorePipelineResources } from './renderGraph';
+import { SignalModulationBus } from './signalBus';
+import { WebCodecsMp4Recorder } from '../media/mp4Recorder';
 import {
   DEPTH_MODEL_SIZE,
   DepthEngine,
@@ -35,6 +38,7 @@ import type { VideoSourceManager } from '../media/videoSource';
 import {
   VIEW_MODE_INDEX,
   type GraphExecutionFlags,
+  type Mp4RecorderStatus,
   type PipelineConfig,
   type TelemetrySnapshot,
 } from '../types';
@@ -62,6 +66,9 @@ function ceilDiv(a: number, b: number): number {
 export class KinoformPipeline {
   private readonly gpu: GpuContext;
   private readonly timer: GpuPassTimer;
+  private readonly renderGraph: RenderGraphExecutor;
+  private readonly signalBus: SignalModulationBus;
+  private readonly mp4Recorder: WebCodecsMp4Recorder;
   private readonly depthEngine: DepthEngine;
   private readonly workerClient: DepthWorkerClient;
   private readonly maskClient: MaskWorkerClient;
@@ -98,6 +105,10 @@ export class KinoformPipeline {
   private synthReadbackBytesPerRow = 0;
   private synthReadbackInFlight = false;
   private synthSnapUniformBuf: GPUBuffer;
+
+  // Offscreen 320x320 canvas for True 2-Stage ROI -> Depth/Pose neural cascade
+  private roiSnapCanvas: OffscreenCanvas;
+  private roiSnapCtx: GPUCanvasContext | null;
 
   // Persistent GPU Textures
   private frameTex: GPUTexture;
@@ -235,6 +246,10 @@ export class KinoformPipeline {
       addressModeV: 'clamp-to-edge',
     });
 
+    this.renderGraph = new RenderGraphExecutor(device, this.sampler, presentationFormat);
+    this.signalBus = new SignalModulationBus(device, this.sampler);
+    this.mp4Recorder = new WebCodecsMp4Recorder();
+
     this.synthPipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module: device.createShaderModule({ code: synthWgsl }), entryPoint: 'main' },
@@ -343,6 +358,16 @@ export class KinoformPipeline {
       this.synthReadbackBuf = device.createBuffer({
         size: this.synthReadbackBytesPerRow * FRAME_H,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+    }
+
+    this.roiSnapCanvas = new OffscreenCanvas(ROI_SIZE, ROI_SIZE);
+    this.roiSnapCtx = this.roiSnapCanvas.getContext('webgpu');
+    if (this.roiSnapCtx) {
+      this.roiSnapCtx.configure({
+        device,
+        format: presentationFormat,
+        alphaMode: 'opaque',
       });
     }
 
@@ -1087,6 +1112,7 @@ export class KinoformPipeline {
       this.lastPoseMs = p.inferenceMs;
       this.lastActiveKeypoints = p.activeKeypoints;
       this.hasPoseData = true;
+      this.signalBus.updatePoseBuffer(p.points);
       device.queue.writeBuffer(
         this.posePointsBuf,
         0,
@@ -1134,7 +1160,26 @@ export class KinoformPipeline {
       pass.end();
     }
 
-    // 9. Step 60-120fps Flow-Advected Feedback / Trail buffer
+    // 9. Step 60-120fps Flow-Advected Feedback / Trail buffer + Scalar Signal Bus
+    const schedule = f.compiledSchedule ?? null;
+    const signalValues = schedule
+      ? this.signalBus.evaluate(schedule.signalExtractors, this.simTime, this.lastDetectedBoxes)
+      : {};
+
+    const effectiveTrailDecay =
+      schedule?.feedbackModSourceNodeId &&
+      schedule.feedbackModTarget === 'decay' &&
+      signalValues[schedule.feedbackModSourceNodeId] !== undefined
+        ? Math.max(0.5, Math.min(0.99, signalValues[schedule.feedbackModSourceNodeId]))
+        : config.trailDecay;
+
+    const effectiveIntensity =
+      schedule?.outputModSourceNodeId &&
+      schedule.outputModTarget === 'intensity' &&
+      signalValues[schedule.outputModSourceNodeId] !== undefined
+        ? Math.max(0.05, Math.min(2.0, signalValues[schedule.outputModSourceNodeId]))
+        : config.intensity;
+
     const prevFbIdx = this.feedbackIdx;
     const currFbIdx = f.useFeedback ? 1 - this.feedbackIdx : this.feedbackIdx;
     this.feedbackIdx = currFbIdx;
@@ -1144,11 +1189,11 @@ export class KinoformPipeline {
       new Uint32Array(fbAb, 0, 2).set([FEEDBACK_W, FEEDBACK_H]);
       new Float32Array(fbAb, 8, 6).set([
         this.simTime,
-        config.trailDecay,
+        effectiveTrailDecay,
         f.useFlow ? Math.max(0.25, config.advectGain * 1.25) : 0.0,
         f.useMask && this.hasMaskData ? 1.0 : 0.0,
         f.usePose && this.hasPoseData ? 1.0 : 0.0,
-        config.intensity,
+        effectiveIntensity,
       ]);
       device.queue.writeBuffer(this.feedbackUniformBuf, 0, fbAb);
 
@@ -1211,6 +1256,7 @@ export class KinoformPipeline {
       (this.frameCounter + 3) % detectCadence === 0;
 
     if (shouldLaunchDepth && config.ioMode === 'zero-copy') {
+      const depthSourceTex = f.depthFromRoi && f.useRoi ? this.roiTex : this.frameTex;
       device.queue.writeBuffer(
         this.packUniformBuf,
         0,
@@ -1221,7 +1267,7 @@ export class KinoformPipeline {
         entries: [
           { binding: 0, resource: { buffer: this.packUniformBuf } },
           { binding: 1, resource: this.sampler },
-          { binding: 2, resource: this.frameTex.createView() },
+          { binding: 2, resource: depthSourceTex.createView() },
           { binding: 3, resource: { buffer: this.modelInputBuf } },
         ],
       });
@@ -1281,13 +1327,80 @@ export class KinoformPipeline {
       }
     }
 
-    // 11. Final artistic / diagnostic render pass (closes GPUQuerySet fast-lane span)
+    // 10b. Encode GPU Signal Reduction + Composable DAG Render-Graph Passes + Optional ROI Snap
+    const coreResources: CorePipelineResources = {
+      frameTex: this.frameTex,
+      roiTex: this.roiTex,
+      flowTex: this.flowL0[currFlowIdx],
+      depthTex: this.displayDepth[currDispIdx],
+      maskTex: this.displayMask[currMaskDispIdx],
+      trailsTex: this.feedbackTex[currFbIdx],
+      posePointsBuf: this.posePointsBuf,
+      hasFlow: f.useFlow,
+      hasDepth: f.useDepth,
+      hasMask: f.useMask && this.hasMaskData,
+      hasPose: f.usePose && this.hasPoseData,
+    };
+
+    const reduceSlot = schedule
+      ? this.signalBus.encodeReduction(
+          encoder,
+          coreResources.flowTex,
+          coreResources.depthTex,
+          schedule.signalExtractors,
+        )
+      : -1;
+
+    if (schedule && schedule.passes.length > 0) {
+      this.renderGraph.executePasses(
+        encoder,
+        schedule,
+        coreResources,
+        signalValues,
+        this.simTime,
+        dtMs / 1000,
+        timerSlot,
+      );
+    }
+
+    const needsRoiSnap =
+      f.useRoi &&
+      this.roiSnapCtx !== null &&
+      ((shouldLaunchDepth && f.depthFromRoi && config.ioMode !== 'zero-copy') ||
+        (shouldLaunchPose && f.poseFromRoi));
+    if (needsRoiSnap && this.roiSnapCtx) {
+      this.renderGraph.encodePresent(
+        encoder,
+        this.roiSnapCtx.getCurrentTexture().createView(),
+        {
+          passes: [],
+          signalExtractors: [],
+          poolSlotCount: 0,
+          fieldPoolSlotCount: 0,
+          finalOutputRef: { sourceKind: 'roi', nodeId: 'roi', portId: 'roi', poolSlot: -1 },
+          hasComposableChain: true,
+          outputModSourceNodeId: null,
+          outputModTarget: '',
+          feedbackModSourceNodeId: null,
+          feedbackModTarget: '',
+          contactSheetTiles: [],
+        },
+        coreResources,
+        false,
+        1.0,
+      );
+    }
+
+    // 11. Final artistic / composable / contact-sheet render pass (closes GPUQuerySet fast-lane span)
+    const useComposablePresent = Boolean(
+      schedule && (schedule.hasComposableChain || config.contactSheet),
+    );
     const aspect = canvasEl.width / Math.max(canvasEl.height, 1);
     const renderAb = new ArrayBuffer(32);
     new Float32Array(renderAb, 0, 1).set([this.simTime]);
     new Uint32Array(renderAb, 4, 1).set([VIEW_MODE_INDEX[config.viewMode]]);
     new Float32Array(renderAb, 8, 6).set([
-      config.intensity,
+      effectiveIntensity,
       aspect,
       f.useMask && this.hasMaskData ? 1.0 : 0.0,
       f.usePose && this.hasPoseData ? 1.0 : 0.0,
@@ -1315,25 +1428,41 @@ export class KinoformPipeline {
     try {
       const activeCtx = targetContext ?? canvasContext;
       const colorView = activeCtx.getCurrentTexture().createView();
-      const renderPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: colorView,
-            clearValue: { r: 0.02, g: 0.02, b: 0.03, a: 1.0 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-        ...(timerSlot.finalPassWrites ? { timestampWrites: timerSlot.finalPassWrites } : {}),
-      });
-      renderPass.setPipeline(this.renderPipeline);
-      renderPass.setBindGroup(0, renderBg);
-      renderPass.draw(3);
-      renderPass.end();
+      if (useComposablePresent && schedule) {
+        this.renderGraph.encodePresent(
+          encoder,
+          colorView,
+          schedule,
+          coreResources,
+          Boolean(config.contactSheet),
+          Math.max(0.7, effectiveIntensity / 0.7),
+          timerSlot.finalPassWrites,
+        );
+      } else {
+        const renderPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: colorView,
+              clearValue: { r: 0.02, g: 0.02, b: 0.03, a: 1.0 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+          ...(timerSlot.finalPassWrites ? { timestampWrites: timerSlot.finalPassWrites } : {}),
+        });
+        renderPass.setPipeline(this.renderPipeline);
+        renderPass.setBindGroup(0, renderBg);
+        renderPass.draw(3);
+        renderPass.end();
+      }
 
-      this.timer.resolve(encoder, timerSlot.slot);
+      this.timer.resolve(encoder, timerSlot);
       device.queue.submit([encoder.finish()]);
-      this.timer.scheduleRead(timerSlot.slot);
+      this.timer.scheduleRead(timerSlot);
+      this.signalBus.scheduleReductionRead(reduceSlot);
+      if (this.mp4Recorder.getStatus().state === 'recording') {
+        this.mp4Recorder.captureFrame(canvasEl, nowMs);
+      }
       if (scheduledFallbackReadback) {
         this.scheduleSynthReadback();
       }
@@ -1345,6 +1474,10 @@ export class KinoformPipeline {
 
     // 12. Dispatch async slow-lane workers AFTER fast-lane submission
     const bitmapSource: CanvasImageSource = useVideo ? this.source.video : this.synthSnapCanvas;
+    const depthBitmapSource: CanvasImageSource =
+      f.depthFromRoi && f.useRoi && this.roiSnapCtx ? this.roiSnapCanvas : bitmapSource;
+    const poseBitmapSource: CanvasImageSource =
+      f.poseFromRoi && f.useRoi && this.roiSnapCtx ? this.roiSnapCanvas : bitmapSource;
     const epoch = this.dispatchEpoch;
     let readbacksThisFrame = 0;
 
@@ -1353,7 +1486,7 @@ export class KinoformPipeline {
       this.depthDispatching = true;
 
       if (config.ioMode === 'worker-isolated') {
-        void createImageBitmap(bitmapSource, {
+        void createImageBitmap(depthBitmapSource, {
           resizeWidth: activeModelSize,
           resizeHeight: activeModelSize,
           resizeQuality: 'low',
@@ -1458,7 +1591,7 @@ export class KinoformPipeline {
       const seqId = ++this.inferSeq;
       const poseSize = this.poseClient.inputSize;
       this.poseDispatching = true;
-      void createImageBitmap(bitmapSource, {
+      void createImageBitmap(poseBitmapSource, {
         resizeWidth: poseSize,
         resizeHeight: poseSize,
         resizeQuality: 'low',
@@ -1514,6 +1647,8 @@ export class KinoformPipeline {
 
     this.frameCounter += 1;
 
+    const poolStats = this.renderGraph.getPoolStats();
+
     return {
       fps: 1000 / Math.max(this.smoothFrameMs, 0.1),
       dtMs,
@@ -1538,14 +1673,47 @@ export class KinoformPipeline {
         config.ioMode === 'worker-isolated'
           ? this.workerClient.effectiveModelSize
           : this.depthEngine.effectiveModelSize,
+      nodeGpuMs: this.timer.getNodeMsSnapshot(),
+      signalValues,
+      poolTexturesActive: poolStats.texturesActive,
+      poolVramBytes: poolStats.vramBytes,
+      customWgslErrors: this.renderGraph.getCustomWgslErrors(),
+      recorderStatus: this.mp4Recorder.getStatus(),
     };
+  }
+
+  get isAudioActive(): boolean {
+    return this.signalBus.isAudioActive;
+  }
+
+  async toggleAudioMic(): Promise<boolean> {
+    return this.signalBus.toggleAudioMic();
+  }
+
+  async startMp4Recording(
+    canvas: HTMLCanvasElement,
+    options: { codec: string; bitrateMbps: number; fps: number },
+  ): Promise<void> {
+    await this.mp4Recorder.start(canvas, options);
+  }
+
+  async stopMp4Recording(filename?: string): Promise<boolean> {
+    return this.mp4Recorder.stopAndDownload(filename);
+  }
+
+  getMp4Status(): Mp4RecorderStatus {
+    return this.mp4Recorder.getStatus();
   }
 
   destroy(): void {
     this.destroyed = true;
     this.invalidateInFlight();
     this.timer.destroy();
+    this.renderGraph.destroy();
+    this.signalBus.destroy();
+    this.mp4Recorder.destroy();
     this.synthSnapCtx?.unconfigure();
+    this.roiSnapCtx?.unconfigure();
     this.synthReadbackBuf?.destroy();
     this.frameTex.destroy();
     this.synthDepthTex.destroy();

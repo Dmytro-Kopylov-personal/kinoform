@@ -1,7 +1,14 @@
 import { NODE_CATALOG, PORT_COLORS, type NodeKind, type PatchNode } from '../graph/schema';
 import { NODE_TECH_DOCS, type WireXRayInfo } from '../labs/curriculum';
 import { YOLOV8N_URL, YOLO11N_URL, type DetectedBox } from '../ml/detectWorkerClient';
-import type { IoMode, SourceKind, ViewMode } from '../types';
+import { DEFAULT_CUSTOM_WGSL } from '../shaders/customWgslTemplate';
+import type {
+  CustomWgslDiagnostic,
+  IoMode,
+  Mp4RecorderStatus,
+  SourceKind,
+  ViewMode,
+} from '../types';
 
 export interface InspectorModelState {
   sourceKind: SourceKind;
@@ -19,6 +26,13 @@ export interface InspectorModelState {
   detectReady: boolean;
   detectLoading: boolean;
   detectedBoxes: DetectedBox[];
+  audioActive: boolean;
+  recorderStatus: Mp4RecorderStatus;
+  signalValues: Record<string, number>;
+  customWgslErrors: Record<string, CustomWgslDiagnostic[]>;
+  nodeGpuMs: Record<string, number>;
+  poolTexturesActive: number;
+  poolVramBytes: number;
 }
 
 export interface InspectorCallbacks {
@@ -33,6 +47,9 @@ export interface InspectorCallbacks {
   onLoadDetectUrl: (url: string) => void;
   onTogglePeek: (nodeId: string) => void;
   onDisconnectEdge: (edgeId: string) => void;
+  onToggleAudioMic: () => void;
+  onStartMp4: (codec: string, bitrateMbps: number, fps: number) => void;
+  onStopMp4: () => void;
 }
 
 type InspectorTab = 'controls' | 'hood' | 'wgsl';
@@ -217,6 +234,64 @@ export class NodeInspector {
     const pauseBtn = this.container.querySelector<HTMLButtonElement>('[data-action="toggle-pause"]');
     if (pauseBtn) {
       pauseBtn.textContent = state.paused ? 'Resume' : 'Pause';
+    }
+
+    const audioBtn = this.container.querySelector<HTMLButtonElement>('[data-action="toggle-audio-mic"]');
+    if (audioBtn) {
+      audioBtn.textContent = state.audioActive ? 'Stop Mic FFT' : 'Enable Mic FFT';
+      audioBtn.classList.toggle('active', state.audioActive);
+    }
+
+    if (this.currentNode?.kind === 'signalExtractor') {
+      const val = state.signalValues[this.currentNode.id];
+      const readout = this.container.querySelector<HTMLElement>('[data-signal-live]');
+      const bar = this.container.querySelector<HTMLElement>('[data-signal-bar]');
+      if (readout && val !== undefined) {
+        readout.textContent = val.toFixed(3);
+      }
+      if (bar && val !== undefined) {
+        const minOut = getParam<number>(this.currentNode, 'minOut', 0);
+        const maxOut = getParam<number>(this.currentNode, 'maxOut', 1);
+        const span = Math.max(0.001, maxOut - minOut);
+        const pct = Math.max(0, Math.min(100, ((val - minOut) / span) * 100));
+        bar.style.width = `${pct.toFixed(1)}%`;
+      }
+    }
+
+    if (this.currentNode?.kind === 'customWgsl') {
+      const diagBox = this.container.querySelector<HTMLElement>('[data-wgsl-diag]');
+      if (diagBox) {
+        const errs = state.customWgslErrors[this.currentNode.id] ?? [];
+        if (errs.length === 0) {
+          diagBox.className = 'wgsl-diag is-ok';
+          diagBox.textContent = 'Compiled OK · Live on GPU';
+        } else {
+          diagBox.className = 'wgsl-diag is-err';
+          diagBox.textContent = errs
+            .map((e) => `L${e.line}:${e.column} [${e.severity}] ${e.message}`)
+            .join('\n');
+        }
+      }
+    }
+
+    if (this.currentNode?.kind === 'mp4Export') {
+      const rec = state.recorderStatus;
+      const recStatus = this.container.querySelector<HTMLElement>('[data-mp4-status]');
+      const btnStart = this.container.querySelector<HTMLButtonElement>('[data-action="mp4-start"]');
+      const btnStop = this.container.querySelector<HTMLButtonElement>('[data-action="mp4-stop"]');
+      if (recStatus) {
+        if (rec.state === 'recording') {
+          recStatus.textContent = `REC · ${rec.framesEncoded} frames · ${rec.durationSec.toFixed(1)}s · ${(rec.estimatedBytes / 1024).toFixed(0)} KB (${rec.codec})`;
+        } else if (rec.state === 'finalizing') {
+          recStatus.textContent = 'Flushing VideoEncoder & muxing +faststart MP4...';
+        } else if (rec.state === 'unsupported' || rec.state === 'error') {
+          recStatus.textContent = rec.errorMessage ?? 'VideoEncoder error';
+        } else {
+          recStatus.textContent = `Ready · Hardware WebCodecs VideoEncoder (${rec.codec})`;
+        }
+      }
+      if (btnStart) btnStart.disabled = rec.state === 'recording' || rec.state === 'finalizing' || rec.state === 'unsupported';
+      if (btnStop) btnStop.disabled = rec.state !== 'recording';
     }
   }
 
@@ -576,6 +651,7 @@ export class NodeInspector {
       case 'feedbackTrail': {
         const decay = getParam<number>(node, 'decay', 0.93);
         const intensity = getParam<number>(node, 'intensity', 0.75);
+        const modTarget = getParam<string>(node, 'modTarget', 'decay');
         return `
           <label class="control">
             <span>Trail Persistence</span>
@@ -587,13 +663,372 @@ export class NodeInspector {
             <span class="val" data-val="intensity">${intensity.toFixed(2)}</span>
             <input type="range" data-param="intensity" min="0" max="1.5" step="0.05" value="${intensity}" />
           </label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="decay" ${modTarget === 'decay' ? 'selected' : ''}>Trail Persistence (decay)</option>
+              <option value="none" ${modTarget === 'none' ? 'selected' : ''}>None</option>
+            </select>
+          </label>
+        `;
+      }
+
+      case 'shaderEffect': {
+        const effect = getParam<string>(node, 'effect', 'refract');
+        const strength = getParam<number>(node, 'strength', 0.75);
+        const paramA = getParam<number>(node, 'paramA', 0.45);
+        const paramB = getParam<number>(node, 'paramB', 0.35);
+        const modTarget = getParam<string>(node, 'modTarget', 'strength');
+        const effects: ReadonlyArray<[string, string]> = [
+          ['refract', 'Refract (Phase Lens)'],
+          ['chromatic', 'Chromatic Dispersion'],
+          ['dof', 'Depth of Field (Bokeh)'],
+          ['sobel', 'Sobel Ink Edges'],
+          ['kawase', 'Kawase Bloom / Diffusion'],
+          ['dither', 'Bayer 4×4 Print Dither'],
+          ['normalMap', 'Depth Normal Relief'],
+          ['filmGrade', 'Archival Film Grade'],
+        ];
+        return `
+          <label class="control">
+            <span>Shader Pass Mode</span>
+            <select data-param="effect">
+              ${effects.map(([k, lbl]) => `<option value="${k}" ${k === effect ? 'selected' : ''}>${lbl}</option>`).join('')}
+            </select>
+          </label>
+          <label class="control">
+            <span>Strength</span>
+            <span class="val" data-val="strength">${strength.toFixed(2)}</span>
+            <input type="range" data-param="strength" min="0" max="2" step="0.02" value="${strength}" />
+          </label>
+          <label class="control">
+            <span>Param A (Focus / Dispersion / Threshold)</span>
+            <span class="val" data-val="paramA">${paramA.toFixed(2)}</span>
+            <input type="range" data-param="paramA" min="0" max="1" step="0.01" value="${paramA}" />
+          </label>
+          <label class="control">
+            <span>Param B (Flow / Paper / Grain)</span>
+            <span class="val" data-val="paramB">${paramB.toFixed(2)}</span>
+            <input type="range" data-param="paramB" min="0" max="1" step="0.01" value="${paramB}" />
+          </label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="strength" ${modTarget === 'strength' ? 'selected' : ''}>Strength</option>
+              <option value="paramA" ${modTarget === 'paramA' ? 'selected' : ''}>Param A</option>
+              <option value="paramB" ${modTarget === 'paramB' ? 'selected' : ''}>Param B</option>
+            </select>
+          </label>
+        `;
+      }
+
+      case 'blendCompositor': {
+        const blendMode = getParam<string>(node, 'blendMode', 'screen');
+        const mix = getParam<number>(node, 'mix', 0.7);
+        const depthSplit = getParam<number>(node, 'depthSplit', 0.5);
+        const modTarget = getParam<string>(node, 'modTarget', 'mix');
+        const modes: ReadonlyArray<[string, string]> = [
+          ['over', 'Over (Linear Mix)'],
+          ['add', 'Add (HDR Luminous)'],
+          ['screen', 'Screen (Optical)'],
+          ['multiply', 'Multiply (Filter)'],
+          ['difference', 'Difference (A/B Delta)'],
+          ['depthMerge', 'Depth Z-Merge'],
+        ];
+        return `
+          <label class="control">
+            <span>Blend Operator</span>
+            <select data-param="blendMode">
+              ${modes.map(([k, lbl]) => `<option value="${k}" ${k === blendMode ? 'selected' : ''}>${lbl}</option>`).join('')}
+            </select>
+          </label>
+          <label class="control">
+            <span>Mix Amount</span>
+            <span class="val" data-val="mix">${mix.toFixed(2)}</span>
+            <input type="range" data-param="mix" min="0" max="1" step="0.01" value="${mix}" />
+          </label>
+          <label class="control">
+            <span>Depth Split Plane</span>
+            <span class="val" data-val="depthSplit">${depthSplit.toFixed(2)}</span>
+            <input type="range" data-param="depthSplit" min="0.05" max="0.95" step="0.01" value="${depthSplit}" />
+          </label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="mix" ${modTarget === 'mix' ? 'selected' : ''}>Mix Amount</option>
+              <option value="depthSplit" ${modTarget === 'depthSplit' ? 'selected' : ''}>Depth Split Plane</option>
+            </select>
+          </label>
+        `;
+      }
+
+      case 'fieldRemap': {
+        const lo = getParam<number>(node, 'lo', 0.08);
+        const hi = getParam<number>(node, 'hi', 0.92);
+        const gamma = getParam<number>(node, 'gamma', 1.0);
+        const posterize = getParam<number>(node, 'posterize', 0);
+        const invert = getParam<boolean>(node, 'invert', false);
+        const modTarget = getParam<string>(node, 'modTarget', 'gamma');
+        return `
+          <label class="control">
+            <span>Window Low</span>
+            <span class="val" data-val="lo">${lo.toFixed(2)}</span>
+            <input type="range" data-param="lo" min="0" max="0.9" step="0.01" value="${lo}" />
+          </label>
+          <label class="control">
+            <span>Window High</span>
+            <span class="val" data-val="hi">${hi.toFixed(2)}</span>
+            <input type="range" data-param="hi" min="0.1" max="1" step="0.01" value="${hi}" />
+          </label>
+          <label class="control">
+            <span>Gamma Curve</span>
+            <span class="val" data-val="gamma">${gamma.toFixed(2)}</span>
+            <input type="range" data-param="gamma" min="0.2" max="2.8" step="0.05" value="${gamma}" />
+          </label>
+          <label class="control">
+            <span>Posterize Bands (0 = smooth)</span>
+            <span class="val" data-val="posterize">${posterize}</span>
+            <input type="range" data-param="posterize" min="0" max="16" step="1" value="${posterize}" />
+          </label>
+          <label class="control-check">
+            <input type="checkbox" data-check="invert" ${invert ? 'checked' : ''} />
+            <span>Invert Depth Field</span>
+          </label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="gamma" ${modTarget === 'gamma' ? 'selected' : ''}>Gamma</option>
+              <option value="lo" ${modTarget === 'lo' ? 'selected' : ''}>Window Low</option>
+              <option value="hi" ${modTarget === 'hi' ? 'selected' : ''}>Window High</option>
+            </select>
+          </label>
+        `;
+      }
+
+      case 'customWgsl': {
+        const u0 = getParam<number>(node, 'u0', 0.65);
+        const u1 = getParam<number>(node, 'u1', 0.45);
+        const u2 = getParam<number>(node, 'u2', 0.35);
+        const u3 = getParam<number>(node, 'u3', 0.4);
+        const modTarget = getParam<string>(node, 'modTarget', 'u0');
+        const code = getParam<string>(node, 'code', DEFAULT_CUSTOM_WGSL);
+        const errs = state.customWgslErrors[node.id] ?? [];
+        const diagText =
+          errs.length === 0
+            ? 'Compiled OK · Live on GPU'
+            : errs.map((e) => `L${e.line}:${e.column} [${e.severity}] ${e.message}`).join('\n');
+        return `
+          <div class="wgsl-editor-head">
+            <span>Live WGSL · <code>fn shade(uv)</code></span>
+            <div class="btn-row">
+              <button type="button" class="primary" data-action="wgsl-compile">Compile</button>
+              <button type="button" data-action="wgsl-reset">Reset</button>
+            </div>
+          </div>
+          <textarea class="wgsl-editor" data-wgsl-code spellcheck="false" rows="11">${escapeHtml(code)}</textarea>
+          <pre class="wgsl-diag ${errs.length === 0 ? 'is-ok' : 'is-err'}" data-wgsl-diag>${escapeHtml(diagText)}</pre>
+          <label class="control"><span>u.p.x (u0)</span><span class="val" data-val="u0">${u0.toFixed(2)}</span><input type="range" data-param="u0" min="0" max="2" step="0.02" value="${u0}" /></label>
+          <label class="control"><span>u.p.y (u1)</span><span class="val" data-val="u1">${u1.toFixed(2)}</span><input type="range" data-param="u1" min="0" max="2" step="0.02" value="${u1}" /></label>
+          <label class="control"><span>u.p.z (u2)</span><span class="val" data-val="u2">${u2.toFixed(2)}</span><input type="range" data-param="u2" min="0" max="2" step="0.02" value="${u2}" /></label>
+          <label class="control"><span>u.p.w (u3)</span><span class="val" data-val="u3">${u3.toFixed(2)}</span><input type="range" data-param="u3" min="0" max="2" step="0.02" value="${u3}" /></label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="u0" ${modTarget === 'u0' ? 'selected' : ''}>u0 (u.p.x)</option>
+              <option value="u1" ${modTarget === 'u1' ? 'selected' : ''}>u1 (u.p.y)</option>
+              <option value="u2" ${modTarget === 'u2' ? 'selected' : ''}>u2 (u.p.z)</option>
+              <option value="u3" ${modTarget === 'u3' ? 'selected' : ''}>u3 (u.p.w)</option>
+            </select>
+          </label>
+        `;
+      }
+
+      case 'particleSim': {
+        const turbulence = getParam<number>(node, 'turbulence', 0.55);
+        const flowForce = getParam<number>(node, 'flowForce', 1.15);
+        const decay = getParam<number>(node, 'decay', 0.91);
+        const pointSize = getParam<number>(node, 'pointSize', 1.5);
+        const modTarget = getParam<string>(node, 'modTarget', 'turbulence');
+        return `
+          <label class="control"><span>Curl Turbulence</span><span class="val" data-val="turbulence">${turbulence.toFixed(2)}</span><input type="range" data-param="turbulence" min="0" max="2.5" step="0.05" value="${turbulence}" /></label>
+          <label class="control"><span>Flow / Pose Force</span><span class="val" data-val="flowForce">${flowForce.toFixed(2)}</span><input type="range" data-param="flowForce" min="0" max="3" step="0.05" value="${flowForce}" /></label>
+          <label class="control"><span>Trail Decay</span><span class="val" data-val="decay">${decay.toFixed(2)}</span><input type="range" data-param="decay" min="0.7" max="0.98" step="0.01" value="${decay}" /></label>
+          <label class="control"><span>Particle Radius (px)</span><span class="val" data-val="pointSize">${pointSize.toFixed(2)}</span><input type="range" data-param="pointSize" min="0.6" max="3.5" step="0.1" value="${pointSize}" /></label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="turbulence" ${modTarget === 'turbulence' ? 'selected' : ''}>Curl Turbulence</option>
+              <option value="flowForce" ${modTarget === 'flowForce' ? 'selected' : ''}>Flow Force</option>
+              <option value="pointSize" ${modTarget === 'pointSize' ? 'selected' : ''}>Particle Radius</option>
+            </select>
+          </label>
+          <p class="hint">65,536 particles in a 2.09 MB GPU storage buffer — compute advection + additive instanced draw.</p>
+        `;
+      }
+
+      case 'fluidSim': {
+        const simMode = getParam<string>(node, 'simMode', 'fluid');
+        const viscosity = getParam<number>(node, 'viscosity', 0.985);
+        const forceGain = getParam<number>(node, 'forceGain', 1.4);
+        const dyeFade = getParam<number>(node, 'dyeFade', 0.96);
+        const modTarget = getParam<string>(node, 'modTarget', 'forceGain');
+        return `
+          <label class="control">
+            <span>Simulation PDE</span>
+            <select data-param="simMode">
+              <option value="fluid" ${simMode === 'fluid' ? 'selected' : ''}>Navier-Stokes (Chorin 8-iter Jacobi)</option>
+              <option value="reactionDiffusion" ${simMode === 'reactionDiffusion' ? 'selected' : ''}>Gray-Scott Reaction-Diffusion</option>
+            </select>
+          </label>
+          <label class="control"><span>Velocity Persistence</span><span class="val" data-val="viscosity">${viscosity.toFixed(3)}</span><input type="range" data-param="viscosity" min="0.90" max="0.998" step="0.002" value="${viscosity}" /></label>
+          <label class="control"><span>Force / Reaction Gain</span><span class="val" data-val="forceGain">${forceGain.toFixed(2)}</span><input type="range" data-param="forceGain" min="0.2" max="3" step="0.05" value="${forceGain}" /></label>
+          <label class="control"><span>Dye Persistence</span><span class="val" data-val="dyeFade">${dyeFade.toFixed(2)}</span><input type="range" data-param="dyeFade" min="0.86" max="0.995" step="0.005" value="${dyeFade}" /></label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="forceGain" ${modTarget === 'forceGain' ? 'selected' : ''}>Force Gain</option>
+              <option value="viscosity" ${modTarget === 'viscosity' ? 'selected' : ''}>Velocity Persistence</option>
+            </select>
+          </label>
+        `;
+      }
+
+      case 'fresnelOptics': {
+        const propagation = getParam<number>(node, 'propagation', 0.55);
+        const phaseDepth = getParam<number>(node, 'phaseDepth', 1.1);
+        const dispersion = getParam<number>(node, 'dispersion', 0.45);
+        const modTarget = getParam<string>(node, 'modTarget', 'propagation');
+        return `
+          <label class="control"><span>Propagation Distance (z)</span><span class="val" data-val="propagation">${propagation.toFixed(2)}</span><input type="range" data-param="propagation" min="0.05" max="1.6" step="0.02" value="${propagation}" /></label>
+          <label class="control"><span>Phase Modulation (2π rad)</span><span class="val" data-val="phaseDepth">${phaseDepth.toFixed(2)}</span><input type="range" data-param="phaseDepth" min="0.1" max="2.5" step="0.05" value="${phaseDepth}" /></label>
+          <label class="control"><span>Chromatic λ Dispersion</span><span class="val" data-val="dispersion">${dispersion.toFixed(2)}</span><input type="range" data-param="dispersion" min="0" max="1.5" step="0.02" value="${dispersion}" /></label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="propagation" ${modTarget === 'propagation' ? 'selected' : ''}>Propagation Distance (z)</option>
+              <option value="phaseDepth" ${modTarget === 'phaseDepth' ? 'selected' : ''}>Phase Modulation</option>
+              <option value="dispersion" ${modTarget === 'dispersion' ? 'selected' : ''}>Chromatic Dispersion</option>
+            </select>
+          </label>
+          <p class="hint">2-pass separable complex Fresnel chirp convolution reconstructing |U_z(x,y)|² from phase-only depth.</p>
+        `;
+      }
+
+      case 'signalExtractor': {
+        const signalSource = getParam<string>(node, 'signalSource', 'flowEnergy');
+        const jointIndex = getParam<number>(node, 'jointIndex', 10);
+        const audioBand = getParam<string>(node, 'audioBand', 'bass');
+        const minOut = getParam<number>(node, 'minOut', 0.1);
+        const maxOut = getParam<number>(node, 'maxOut', 1.25);
+        const smoothing = getParam<number>(node, 'smoothing', 0.22);
+        const lfoHz = getParam<number>(node, 'lfoHz', 0.5);
+        const liveVal = state.signalValues[node.id] ?? minOut;
+        const pct = Math.max(0, Math.min(100, ((liveVal - minOut) / Math.max(0.001, maxOut - minOut)) * 100));
+        return `
+          <div class="signal-meter-box">
+            <div class="signal-meter-head">
+              <span>LIVE SCALAR</span>
+              <span class="mono-accent" data-signal-live>${liveVal.toFixed(3)}</span>
+            </div>
+            <div class="signal-meter-track"><div class="signal-meter-fill" data-signal-bar style="width:${pct.toFixed(1)}%"></div></div>
+          </div>
+          <label class="control">
+            <span>Signal Source</span>
+            <select data-param="signalSource">
+              <option value="flowEnergy" ${signalSource === 'flowEnergy' ? 'selected' : ''}>GPU Flow Energy (16B Reduction)</option>
+              <option value="depthCentroid" ${signalSource === 'depthCentroid' ? 'selected' : ''}>GPU Depth Nearest/Mean</option>
+              <option value="poseJoint" ${signalSource === 'poseJoint' ? 'selected' : ''}>MoveNet Keypoint Velocity</option>
+              <option value="boxTracker" ${signalSource === 'boxTracker' ? 'selected' : ''}>YOLO Primary Box Area</option>
+              <option value="audioFft" ${signalSource === 'audioFft' ? 'selected' : ''}>Web Audio Mic FFT</option>
+              <option value="lfo" ${signalSource === 'lfo' ? 'selected' : ''}>Sine LFO Oscillator</option>
+            </select>
+          </label>
+          ${
+            signalSource === 'audioFft'
+              ? `
+                <button type="button" class="${state.audioActive ? 'active' : 'primary'}" data-action="toggle-audio-mic">
+                  ${state.audioActive ? 'Stop Mic FFT' : 'Enable Mic FFT'}
+                </button>
+                <label class="control">
+                  <span>Frequency Band</span>
+                  <select data-param="audioBand">
+                    <option value="bass" ${audioBand === 'bass' ? 'selected' : ''}>Bass (20–250 Hz)</option>
+                    <option value="mid" ${audioBand === 'mid' ? 'selected' : ''}>Mid (250–2000 Hz)</option>
+                    <option value="treble" ${audioBand === 'treble' ? 'selected' : ''}>Treble (2–12 kHz)</option>
+                  </select>
+                </label>
+              `
+              : ''
+          }
+          ${
+            signalSource === 'poseJoint'
+              ? `
+                <label class="control">
+                  <span>MoveNet Joint</span>
+                  <select data-param="jointIndex" data-num="true">
+                    <option value="0" ${jointIndex === 0 ? 'selected' : ''}>0 · Nose</option>
+                    <option value="9" ${jointIndex === 9 ? 'selected' : ''}>9 · Left Wrist</option>
+                    <option value="10" ${jointIndex === 10 ? 'selected' : ''}>10 · Right Wrist</option>
+                    <option value="7" ${jointIndex === 7 ? 'selected' : ''}>7 · Left Elbow</option>
+                    <option value="8" ${jointIndex === 8 ? 'selected' : ''}>8 · Right Elbow</option>
+                  </select>
+                </label>
+              `
+              : ''
+          }
+          ${
+            signalSource === 'lfo'
+              ? `
+                <label class="control"><span>LFO Rate (Hz)</span><span class="val" data-val="lfoHz">${lfoHz.toFixed(2)}</span><input type="range" data-param="lfoHz" min="0.05" max="4" step="0.05" value="${lfoHz}" /></label>
+              `
+              : ''
+          }
+          <label class="control"><span>Remap Min</span><span class="val" data-val="minOut">${minOut.toFixed(2)}</span><input type="range" data-param="minOut" min="0" max="2" step="0.05" value="${minOut}" /></label>
+          <label class="control"><span>Remap Max</span><span class="val" data-val="maxOut">${maxOut.toFixed(2)}</span><input type="range" data-param="maxOut" min="0.1" max="3" step="0.05" value="${maxOut}" /></label>
+          <label class="control"><span>EMA Smoothing</span><span class="val" data-val="smoothing">${smoothing.toFixed(2)}</span><input type="range" data-param="smoothing" min="0.04" max="0.85" step="0.02" value="${smoothing}" /></label>
+        `;
+      }
+
+      case 'mp4Export': {
+        const codec = getParam<string>(node, 'codec', 'avc1.640028');
+        const bitrateMbps = getParam<number>(node, 'bitrateMbps', 8);
+        const fps = getParam<number>(node, 'fps', 60);
+        const rec = state.recorderStatus;
+        return `
+          <label class="control">
+            <span>VideoEncoder Codec</span>
+            <select data-param="codec">
+              <option value="avc1.640028" ${codec === 'avc1.640028' ? 'selected' : ''}>H.264 High L4.0 (avc1.640028)</option>
+              <option value="avc1.42001f" ${codec === 'avc1.42001f' ? 'selected' : ''}>H.264 Baseline L3.1 (avc1.42001f)</option>
+              <option value="vp09.00.41.08" ${codec === 'vp09.00.41.08' ? 'selected' : ''}>VP9 Profile 0 (vp09.00.41.08)</option>
+            </select>
+          </label>
+          <label class="control"><span>Target Bitrate (Mbps)</span><span class="val" data-val="bitrateMbps">${bitrateMbps.toFixed(0)}</span><input type="range" data-param="bitrateMbps" min="2" max="24" step="1" value="${bitrateMbps}" /></label>
+          <label class="control"><span>Capture FPS</span><span class="val" data-val="fps">${fps}</span><input type="range" data-param="fps" min="24" max="60" step="6" value="${fps}" /></label>
+          <div class="btn-row">
+            <button type="button" class="primary" data-action="mp4-start" ${rec.state === 'recording' || rec.state === 'finalizing' || rec.state === 'unsupported' ? 'disabled' : ''}>Record MP4</button>
+            <button type="button" data-action="mp4-stop" ${rec.state !== 'recording' ? 'disabled' : ''}>Stop &amp; Download</button>
+          </div>
+          <div class="status-line mono-accent" data-mp4-status>${escapeHtml(
+            rec.state === 'recording'
+              ? `REC · ${rec.framesEncoded} frames · ${rec.durationSec.toFixed(1)}s`
+              : rec.errorMessage ?? `Ready · Hardware WebCodecs VideoEncoder (${codec})`,
+          )}</div>
+          <p class="hint">Encodes directly from the live WebGPU canvas and writes a +faststart ISO BMFF .mp4 (moov before mdat).</p>
         `;
       }
 
       case 'outputStage': {
         const viewMode = getParam<string>(node, 'viewMode', 'refract') as ViewMode;
         const intensity = getParam<number>(node, 'intensity', 0.7);
+        const contactSheet = getParam<boolean>(node, 'contactSheet', false);
+        const modTarget = getParam<string>(node, 'modTarget', 'intensity');
         return `
+          <div class="btn-row">
+            <button type="button" class="${contactSheet ? 'active' : ''}" data-action="toggle-contact-sheet">
+              ${contactSheet ? 'Contact Sheet: ON (C)' : 'Contact Sheet: OFF (C)'}
+            </button>
+          </div>
           <div class="btn-grid">
             ${STAGE_VIEW_MODES.map(
               (m) =>
@@ -601,9 +1036,16 @@ export class NodeInspector {
             ).join('')}
           </div>
           <label class="control">
-            <span>Effect / Field Gain</span>
+            <span>Effect / Exposure Gain</span>
             <span class="val" data-val="intensity">${intensity.toFixed(2)}</span>
             <input type="range" data-param="intensity" min="0" max="1.5" step="0.05" value="${intensity}" />
+          </label>
+          <label class="control">
+            <span>Scalar Mod Target</span>
+            <select data-param="modTarget">
+              <option value="intensity" ${modTarget === 'intensity' ? 'selected' : ''}>Effect / Exposure Gain</option>
+              <option value="none" ${modTarget === 'none' ? 'selected' : ''}>None</option>
+            </select>
           </label>
         `;
       }
@@ -619,9 +1061,18 @@ export class NodeInspector {
         if (valEl) {
           if (key === 'cadence') valEl.textContent = num === 1 ? 'Every frame' : `Every ${num} frames`;
           else if (key === 'padding') valEl.textContent = `${Math.round(num * 100)}%`;
+          else if (key === 'posterize' || key === 'fps' || key === 'bitrateMbps') valEl.textContent = String(Math.round(num));
+          else if (key === 'viscosity') valEl.textContent = num.toFixed(3);
           else valEl.textContent = num.toFixed(2);
         }
         this.callbacks.onUpdateParams(node.id, { [key]: num });
+      });
+    }
+
+    for (const check of this.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"][data-check]')) {
+      check.addEventListener('change', () => {
+        const key = check.dataset.check!;
+        this.callbacks.onUpdateParams(node.id, { [key]: check.checked });
       });
     }
 
@@ -630,7 +1081,7 @@ export class NodeInspector {
         const key = select.dataset.param!;
         const val = select.dataset.num === 'true' ? Number(select.value) : select.value;
         this.callbacks.onUpdateParams(node.id, { [key]: val });
-        if (key === 'ioMode' || key === 'modelSize') {
+        if (key === 'ioMode' || key === 'modelSize' || key === 'signalSource') {
           if (this.currentNode && this.currentState) {
             this.currentNode = { ...this.currentNode, params: { ...this.currentNode.params, [key]: val } };
             this.renderedKey = '';
@@ -678,6 +1129,62 @@ export class NodeInspector {
     this.container.querySelector('[data-action="load-detect"]')?.addEventListener('click', () => {
       const sel = this.container.querySelector<HTMLSelectElement>('select[data-param="modelUrl"]');
       this.callbacks.onLoadDetectUrl(sel?.value ?? YOLOV8N_URL);
+    });
+
+    this.container.querySelector('[data-action="toggle-audio-mic"]')?.addEventListener('click', () => {
+      this.callbacks.onToggleAudioMic();
+    });
+
+    this.container.querySelector('[data-action="wgsl-compile"]')?.addEventListener('click', () => {
+      const ta = this.container.querySelector<HTMLTextAreaElement>('[data-wgsl-code]');
+      if (ta) this.callbacks.onUpdateParams(node.id, { code: ta.value });
+    });
+
+    this.container.querySelector('[data-action="wgsl-reset"]')?.addEventListener('click', () => {
+      const ta = this.container.querySelector<HTMLTextAreaElement>('[data-wgsl-code]');
+      if (ta) ta.value = DEFAULT_CUSTOM_WGSL;
+      this.callbacks.onUpdateParams(node.id, { code: DEFAULT_CUSTOM_WGSL });
+    });
+
+    const wgslTa = this.container.querySelector<HTMLTextAreaElement>('[data-wgsl-code]');
+    if (wgslTa) {
+      let debounce = 0;
+      wgslTa.addEventListener('keydown', (ev) => {
+        if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          this.callbacks.onUpdateParams(node.id, { code: wgslTa.value });
+        }
+      });
+      wgslTa.addEventListener('input', () => {
+        window.clearTimeout(debounce);
+        debounce = window.setTimeout(() => {
+          this.callbacks.onUpdateParams(node.id, { code: wgslTa.value });
+        }, 420);
+      });
+    }
+
+    this.container.querySelector('[data-action="mp4-start"]')?.addEventListener('click', () => {
+      const codec = getParam<string>(node, 'codec', 'avc1.640028');
+      const bitrateMbps = getParam<number>(node, 'bitrateMbps', 8);
+      const fps = getParam<number>(node, 'fps', 60);
+      this.callbacks.onStartMp4(codec, bitrateMbps, fps);
+    });
+
+    this.container.querySelector('[data-action="mp4-stop"]')?.addEventListener('click', () => {
+      this.callbacks.onStopMp4();
+    });
+
+    this.container.querySelector('[data-action="toggle-contact-sheet"]')?.addEventListener('click', () => {
+      const cur = getParam<boolean>(node, 'contactSheet', false);
+      this.callbacks.onUpdateParams(node.id, { contactSheet: !cur });
+      if (this.currentNode && this.currentState) {
+        this.currentNode = {
+          ...this.currentNode,
+          params: { ...this.currentNode.params, contactSheet: !cur },
+        };
+        this.renderedKey = '';
+        this.render(this.currentNode, this.currentState, this.currentPeeking, this.currentWire);
+      }
     });
   }
 

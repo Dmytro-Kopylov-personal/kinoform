@@ -9,10 +9,31 @@ import {
   type MaskModelSize,
 } from '../ml/maskWorkerClient';
 import { YOLOV8N_URL } from '../ml/detectWorkerClient';
-import { VIEW_MODE_INDEX, type IoMode, type PipelineConfig, type ViewMode } from '../types';
-import { NODE_CATALOG, type PatchEdge, type PatchGraph, type PatchNode } from './schema';
+import {
+  VIEW_MODE_INDEX,
+  type CompiledGraphSchedule,
+  type CompiledPass,
+  type CompiledPassInputRef,
+  type CompiledSignalExtractor,
+  type ContactSheetTileSpec,
+  type IoMode,
+  type PipelineConfig,
+  type SignalSourceKind,
+  type ViewMode,
+} from '../types';
+import { NODE_CATALOG, type NodeKind, type PatchEdge, type PatchGraph, type PatchNode } from './schema';
 
 const DEFAULT_DEPTH_MODEL_URL = String(NODE_CATALOG.depthModel.defaultParams.modelUrl);
+
+const COMPOSABLE_PASS_KINDS = new Set<NodeKind>([
+  'shaderEffect',
+  'blendCompositor',
+  'fieldRemap',
+  'customWgsl',
+  'particleSim',
+  'fluidSim',
+  'fresnelOptics',
+]);
 
 export interface CompiledPatchPlan {
   config: PipelineConfig;
@@ -31,6 +52,10 @@ export interface CompiledPatchPlan {
   useRoi: boolean;
   useFeedback: boolean;
   depthFromSynth: boolean;
+  depthFromRoi: boolean;
+  poseFromRoi: boolean;
+  useMp4Export: boolean;
+  schedule: CompiledGraphSchedule;
 }
 
 function asNumber(val: unknown, fallback: number): number {
@@ -39,6 +64,10 @@ function asNumber(val: unknown, fallback: number): number {
 
 function asString(val: unknown, fallback: string): string {
   return typeof val === 'string' && val.length > 0 ? val : fallback;
+}
+
+function asBool(val: unknown, fallback: boolean): boolean {
+  return typeof val === 'boolean' ? val : fallback;
 }
 
 function asViewMode(val: unknown, fallback: ViewMode): ViewMode {
@@ -63,10 +92,39 @@ function asMaskModelSize(val: unknown, fallback: MaskModelSize): MaskModelSize {
     : fallback;
 }
 
+function asSignalSource(val: unknown, fallback: SignalSourceKind): SignalSourceKind {
+  if (
+    val === 'flowEnergy' ||
+    val === 'depthCentroid' ||
+    val === 'poseJoint' ||
+    val === 'boxTracker' ||
+    val === 'audioFft' ||
+    val === 'lfo'
+  ) {
+    return val;
+  }
+  return fallback;
+}
+
+function asAudioBand(val: unknown, fallback: 'bass' | 'mid' | 'treble'): 'bass' | 'mid' | 'treble' {
+  return val === 'bass' || val === 'mid' || val === 'treble' ? val : fallback;
+}
+
 function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
 }
 
+function isComposableKind(kind: NodeKind): kind is CompiledPass['kind'] {
+  return COMPOSABLE_PASS_KINDS.has(kind);
+}
+
+/**
+ * Compiles a visual PatchGraph into:
+ * 1. Fast/Slow lane resource activation flags (for backwards compatibility with core KinoformPipeline).
+ * 2. A topologically sorted CompiledGraphSchedule (Kahn's algorithm) with lifetime-aliased
+ *    transient GPUTexture pool slots for stackable shader layers, compositors, CustomWGSL,
+ *    stateful simulations, and Scalar signal modulation bindings.
+ */
 export function compilePatchGraph(
   graph: PatchGraph,
   peekOverride?: ViewMode | null,
@@ -77,23 +135,37 @@ export function compilePatchGraph(
   }
 
   const incomingByNode = new Map<string, PatchEdge[]>();
+  const outgoingByNode = new Map<string, PatchEdge[]>();
   for (const edge of graph.edges) {
     if (!nodeMap.has(edge.fromNode) || !nodeMap.has(edge.toNode)) continue;
-    let list = incomingByNode.get(edge.toNode);
-    if (!list) {
-      list = [];
-      incomingByNode.set(edge.toNode, list);
+    let inList = incomingByNode.get(edge.toNode);
+    if (!inList) {
+      inList = [];
+      incomingByNode.set(edge.toNode, inList);
     }
-    list.push(edge);
+    inList.push(edge);
+
+    let outList = outgoingByNode.get(edge.fromNode);
+    if (!outList) {
+      outList = [];
+      outgoingByNode.set(edge.fromNode, outList);
+    }
+    outList.push(edge);
   }
 
+  // Reachability walk backwards from all sink nodes (outputStage + mp4Export)
   const outputNode = graph.nodes.find((n) => n.kind === 'outputStage') ?? null;
+  const mp4Node = graph.nodes.find((n) => n.kind === 'mp4Export') ?? null;
   const activeNodeIds = new Set<string>();
   const activeEdgeIds = new Set<string>();
 
-  if (outputNode) {
-    const stack: string[] = [outputNode.id];
-    activeNodeIds.add(outputNode.id);
+  const seedSinks: PatchNode[] = [];
+  if (outputNode) seedSinks.push(outputNode);
+  if (mp4Node) seedSinks.push(mp4Node);
+
+  for (const sink of seedSinks) {
+    const stack: string[] = [sink.id];
+    activeNodeIds.add(sink.id);
     while (stack.length > 0) {
       const currId = stack.pop()!;
       const incoming = incomingByNode.get(currId);
@@ -108,7 +180,6 @@ export function compilePatchGraph(
     }
   }
 
-  // Only active nodes reachable from OutputStage influence live pipeline execution.
   const findPreferredNode = (kind: PatchNode['kind']): PatchNode | null =>
     graph.nodes.find((n) => n.kind === kind && activeNodeIds.has(n.id)) ?? null;
 
@@ -123,12 +194,14 @@ export function compilePatchGraph(
   const isActiveKind = (node: PatchNode | null): boolean =>
     node !== null && activeNodeIds.has(node.id);
 
-  const hasActiveIncomingPort = (node: PatchNode | null, portId: string): boolean => {
-    if (!node || !activeNodeIds.has(node.id)) return false;
-    const incoming = incomingByNode.get(node.id);
-    if (!incoming) return false;
-    return incoming.some((e) => e.toPort === portId && activeEdgeIds.has(e.id));
+  const getIncomingEdge = (nodeId: string, portId: string): PatchEdge | null => {
+    const incoming = incomingByNode.get(nodeId);
+    if (!incoming) return null;
+    return incoming.find((e) => e.toPort === portId && activeEdgeIds.has(e.id)) ?? null;
   };
+
+  const hasActiveIncomingPort = (node: PatchNode | null, portId: string): boolean =>
+    node !== null && getIncomingEdge(node.id, portId) !== null;
 
   const depthFromSynth = (() => {
     for (const edge of graph.edges) {
@@ -141,79 +214,308 @@ export function compilePatchGraph(
     return false;
   })();
 
-  const useFlow = isActiveKind(flowNode);
-  const useDepth = isActiveKind(depthNode) || depthFromSynth;
-  const useDepthWarp = useFlow && hasActiveIncomingPort(depthNode, 'flow');
+  // True 2-stage ROI neural cascade: Depth or Pose fed directly by roiCrop.roi
+  const depthFromRoi = (() => {
+    if (!depthNode) return false;
+    const frameEdge = getIncomingEdge(depthNode.id, 'frame');
+    if (!frameEdge) return false;
+    const src = nodeMap.get(frameEdge.fromNode);
+    return src?.kind === 'roiCrop' && frameEdge.fromPort === 'roi';
+  })();
+
+  const poseFromRoi = (() => {
+    if (!poseNode) return false;
+    const frameEdge = getIncomingEdge(poseNode.id, 'frame');
+    if (!frameEdge) return false;
+    const src = nodeMap.get(frameEdge.fromNode);
+    return src?.kind === 'roiCrop' && frameEdge.fromPort === 'roi';
+  })();
+
+  // Identify active signal extractors
+  const signalExtractors: CompiledSignalExtractor[] = [];
+  for (const node of graph.nodes) {
+    if (node.kind === 'signalExtractor' && activeNodeIds.has(node.id)) {
+      signalExtractors.push({
+        nodeId: node.id,
+        source: asSignalSource(node.params.signalSource, 'flowEnergy'),
+        jointIndex: Math.round(clamp(asNumber(node.params.jointIndex, 10), 0, 16)),
+        audioBand: asAudioBand(node.params.audioBand, 'bass'),
+        minOut: clamp(asNumber(node.params.minOut, 0.1), -2, 4),
+        maxOut: clamp(asNumber(node.params.maxOut, 1.25), -2, 4),
+        smoothing: clamp(asNumber(node.params.smoothing, 0.22), 0.02, 1),
+        lfoHz: clamp(asNumber(node.params.lfoHz, 0.5), 0.05, 8),
+      });
+    }
+  }
+
+  // Kahn's algorithm topological sort across all active composable shader/simulation passes
+  const composableNodes = graph.nodes.filter(
+    (n) => activeNodeIds.has(n.id) && isComposableKind(n.kind),
+  );
+  const composableIdSet = new Set(composableNodes.map((n) => n.id));
+  const inDegree = new Map<string, number>();
+  const adj = new Map<string, string[]>();
+
+  for (const n of composableNodes) {
+    inDegree.set(n.id, 0);
+    adj.set(n.id, []);
+  }
+
+  for (const edge of graph.edges) {
+    if (!activeEdgeIds.has(edge.id)) continue;
+    if (composableIdSet.has(edge.fromNode) && composableIdSet.has(edge.toNode)) {
+      adj.get(edge.fromNode)!.push(edge.toNode);
+      inDegree.set(edge.toNode, (inDegree.get(edge.toNode) ?? 0) + 1);
+    }
+  }
+
+  // Deterministic tie-breaking by node horizontal X position then ID
+  const readyQueue: string[] = composableNodes
+    .filter((n) => (inDegree.get(n.id) ?? 0) === 0)
+    .sort((a, b) => a.x - b.x || a.id.localeCompare(b.id))
+    .map((n) => n.id);
+
+  const topoOrder: PatchNode[] = [];
+  while (readyQueue.length > 0) {
+    const id = readyQueue.shift()!;
+    const node = nodeMap.get(id);
+    if (!node) continue;
+    topoOrder.push(node);
+    const nexts = adj.get(id) ?? [];
+    for (const nextId of nexts) {
+      const deg = (inDegree.get(nextId) ?? 1) - 1;
+      inDegree.set(nextId, deg);
+      if (deg === 0) {
+        readyQueue.push(nextId);
+        readyQueue.sort((a, b) => {
+          const na = nodeMap.get(a);
+          const nb = nodeMap.get(b);
+          return (na?.x ?? 0) - (nb?.x ?? 0) || a.localeCompare(b);
+        });
+      }
+    }
+  }
+
+  const contactSheetEnabled = asBool(outputNode?.params.contactSheet, false);
+
+  // Map each composable pass to its stepIndex & compute last-consumer step for slot aliasing.
+  // When Contact Sheet is active, we disable slot aliasing so every intermediate pass retains
+  // its own texture slot for simultaneous tiled inspection!
+  const stepByNodeId = new Map<string, number>();
+  topoOrder.forEach((n, idx) => stepByNodeId.set(n.id, idx));
+
+  const lastConsumerStep = new Map<string, number>();
+  for (let i = 0; i < topoOrder.length; i++) {
+    lastConsumerStep.set(topoOrder[i].id, i);
+  }
+  const finalSinkStep = topoOrder.length;
+  for (const edge of graph.edges) {
+    if (!activeEdgeIds.has(edge.id) || !stepByNodeId.has(edge.fromNode)) continue;
+    const consumerStep = stepByNodeId.has(edge.toNode)
+      ? stepByNodeId.get(edge.toNode)!
+      : finalSinkStep;
+    const prev = lastConsumerStep.get(edge.fromNode) ?? 0;
+    if (consumerStep > prev) {
+      lastConsumerStep.set(edge.fromNode, consumerStep);
+    }
+  }
+
+  // Linear-scan interval slot allocator (separate transient pools for Texture2D vs DepthField)
+  const texSlotFreeAt: number[] = [];
+  const fieldSlotFreeAt: number[] = [];
+  const assignedPoolSlot = new Map<string, number>();
+
+  const allocateSlot = (
+    freeAtArr: number[],
+    startStep: number,
+    endStep: number,
+    allowAlias: boolean,
+  ): number => {
+    if (allowAlias) {
+      for (let s = 0; s < freeAtArr.length; s++) {
+        if (freeAtArr[s] < startStep) {
+          freeAtArr[s] = endStep;
+          return s;
+        }
+      }
+    }
+    const nextSlot = freeAtArr.length;
+    freeAtArr.push(endStep);
+    return nextSlot;
+  };
+
+  for (let i = 0; i < topoOrder.length; i++) {
+    const node = topoOrder[i];
+    const isFieldPass = node.kind === 'fieldRemap';
+    const endStep = lastConsumerStep.get(node.id) ?? i;
+    const slot = allocateSlot(
+      isFieldPass ? fieldSlotFreeAt : texSlotFreeAt,
+      i,
+      endStep,
+      !contactSheetEnabled,
+    );
+    assignedPoolSlot.set(node.id, slot);
+  }
+
+  const resolveInputRef = (edge: PatchEdge | null): CompiledPassInputRef | null => {
+    if (!edge) return null;
+    const src = nodeMap.get(edge.fromNode);
+    if (!src) return null;
+
+    if (assignedPoolSlot.has(src.id)) {
+      return {
+        sourceKind: 'pool',
+        nodeId: src.id,
+        portId: edge.fromPort,
+        poolSlot: assignedPoolSlot.get(src.id)!,
+      };
+    }
+
+    switch (src.kind) {
+      case 'videoSource':
+        return {
+          sourceKind: edge.fromPort === 'synthDepth' ? 'depth' : 'frame',
+          nodeId: src.id,
+          portId: edge.fromPort,
+          poolSlot: -1,
+        };
+      case 'roiCrop':
+        return { sourceKind: 'roi', nodeId: src.id, portId: edge.fromPort, poolSlot: -1 };
+      case 'opticalFlow':
+        return { sourceKind: 'flow', nodeId: src.id, portId: edge.fromPort, poolSlot: -1 };
+      case 'depthModel':
+        return { sourceKind: 'depth', nodeId: src.id, portId: edge.fromPort, poolSlot: -1 };
+      case 'maskModel':
+        return { sourceKind: 'mask', nodeId: src.id, portId: edge.fromPort, poolSlot: -1 };
+      case 'feedbackTrail':
+        return { sourceKind: 'trails', nodeId: src.id, portId: edge.fromPort, poolSlot: -1 };
+      case 'poseModel':
+        return { sourceKind: 'pose', nodeId: src.id, portId: edge.fromPort, poolSlot: -1 };
+      case 'detectModel':
+        return { sourceKind: 'boxes', nodeId: src.id, portId: edge.fromPort, poolSlot: -1 };
+      default:
+        return null;
+    }
+  };
+
+  const makePassLabel = (node: PatchNode): string => {
+    if (node.kind === 'shaderEffect') {
+      return `FX:${asString(node.params.effect, 'refract')}`;
+    }
+    if (node.kind === 'blendCompositor') {
+      return `COMP:${asString(node.params.blendMode, 'screen')}`;
+    }
+    if (node.kind === 'fluidSim') {
+      return asString(node.params.simMode, 'fluid') === 'reactionDiffusion' ? 'GRAY-SCOTT' : 'FLUID';
+    }
+    return NODE_CATALOG[node.kind].title.toUpperCase();
+  };
+
+  const passes: CompiledPass[] = topoOrder.map((node, stepIndex) => {
+    const inputs: Record<string, CompiledPassInputRef> = {};
+    const incoming = incomingByNode.get(node.id) ?? [];
+    let modSourceNodeId: string | null = null;
+
+    for (const edge of incoming) {
+      if (!activeEdgeIds.has(edge.id)) continue;
+      if (edge.toPort === 'mod') {
+        modSourceNodeId = edge.fromNode;
+        continue;
+      }
+      const ref = resolveInputRef(edge);
+      if (ref) {
+        inputs[edge.toPort] = ref;
+      }
+    }
+
+    return {
+      stepIndex,
+      nodeId: node.id,
+      kind: node.kind as CompiledPass['kind'],
+      label: makePassLabel(node),
+      outputKind: node.kind === 'fieldRemap' ? 'DepthField' : 'Texture2D',
+      outputPoolSlot: assignedPoolSlot.get(node.id) ?? 0,
+      inputs,
+      params: { ...node.params },
+      modSourceNodeId,
+      modTarget: asString(node.params.modTarget, ''),
+    };
+  });
+
+  const outputFrameEdge = outputNode ? getIncomingEdge(outputNode.id, 'frame') : null;
+  const finalOutputRef = resolveInputRef(outputFrameEdge);
+  const hasComposableChain =
+    finalOutputRef !== null && finalOutputRef.sourceKind === 'pool';
+
+  const outputModEdge = outputNode ? getIncomingEdge(outputNode.id, 'mod') : null;
+  const feedbackModEdge = feedbackNode ? getIncomingEdge(feedbackNode.id, 'mod') : null;
+
+  const useFlow = isActiveKind(flowNode) || signalExtractors.some((s) => s.source === 'flowEnergy');
+  const useDepth =
+    isActiveKind(depthNode) ||
+    depthFromSynth ||
+    signalExtractors.some((s) => s.source === 'depthCentroid');
+  const useDepthWarp = isActiveKind(depthNode) && hasActiveIncomingPort(depthNode, 'flow');
   const useMask = isActiveKind(maskNode);
-  const useMaskWarp = useFlow && hasActiveIncomingPort(maskNode, 'flow');
+  const useMaskWarp = isActiveKind(maskNode) && hasActiveIncomingPort(maskNode, 'flow');
   const usePose = isActiveKind(poseNode);
   const useDetect = isActiveKind(detectNode);
   const useRoi = isActiveKind(roiNode);
   const useFeedback = isActiveKind(feedbackNode);
+  const useMp4Export = isActiveKind(mp4Node);
 
-  // Mark both incoming Frame -> DepthModel (getImageData readback #1) and outgoing
-  // DepthModel -> consumer (getData readback #2 + writeBuffer upload) wires crimson in naive-cpu mode.
+  // Build live Contact Sheet tiles (up to 6 tiles: core signals + active composable layers)
+  const contactSheetTiles: ContactSheetTileSpec[] = [
+    { label: '01 SOURCE', sourceKind: 'frame', poolSlot: -1 },
+  ];
+  if (useFlow) contactSheetTiles.push({ label: '02 FLOW', sourceKind: 'flow', poolSlot: -1 });
+  if (useDepth) contactSheetTiles.push({ label: '03 DEPTH', sourceKind: 'depth', poolSlot: -1 });
+  if (useMask) contactSheetTiles.push({ label: '04 MASK', sourceKind: 'mask', poolSlot: -1 });
+  if (useRoi) contactSheetTiles.push({ label: 'ROI 320px', sourceKind: 'roi', poolSlot: -1 });
+  for (const pass of passes) {
+    if (pass.outputKind === 'Texture2D' && contactSheetTiles.length < 6) {
+      contactSheetTiles.push({
+        label: pass.label,
+        sourceKind: 'pool',
+        poolSlot: pass.outputPoolSlot,
+      });
+    }
+  }
+
+  const ioMode = asIoMode(depthNode?.params.ioMode, 'worker-isolated');
   const readbackEdgeIds = new Set<string>();
-  if (depthNode && depthNode.params.ioMode === 'naive-cpu') {
+  if (depthNode && ioMode === 'naive-cpu') {
     for (const edge of graph.edges) {
       if (!activeEdgeIds.has(edge.id)) continue;
       if (
         (edge.toNode === depthNode.id && edge.toPort === 'frame') ||
-        edge.fromNode === depthNode.id
+        (edge.fromNode === depthNode.id && edge.fromPort === 'depth')
       ) {
         readbackEdgeIds.add(edge.id);
       }
     }
   }
 
-  const stageViewMode = asViewMode(outputNode?.params.viewMode, 'refract');
-  const viewMode: ViewMode = peekOverride ?? stageViewMode;
-
-  const ioMode = asIoMode(depthNode?.params.ioMode, 'worker-isolated');
-  const modelSize = asDepthModelSize(depthNode?.params.modelSize, DEFAULT_MODEL_SIZE);
-  const maskSize = asMaskModelSize(maskNode?.params.maskSize, DEFAULT_MASK_SIZE);
-
-  const depthCadence = Math.round(clamp(asNumber(depthNode?.params.cadence, 4), 1, 12));
-  const maskCadence = Math.round(clamp(asNumber(maskNode?.params.cadence, 4), 1, 12));
-  const poseCadence = Math.round(clamp(asNumber(poseNode?.params.cadence, 2), 1, 12));
-  const detectCadence = Math.round(clamp(asNumber(detectNode?.params.cadence, 3), 1, 12));
-  const cadence = depthNode
-    ? depthCadence
-    : detectNode
-      ? detectCadence
-      : maskNode
-        ? maskCadence
-        : poseNode
-          ? poseCadence
-          : 4;
-
-  const intensity = clamp(
-    asNumber(outputNode?.params.intensity, asNumber(feedbackNode?.params.intensity, 0.7)),
-    0,
-    1.5,
-  );
-  const advectGain = clamp(asNumber(flowNode?.params.advectGain, 0.85), 0, 1);
-  const trailDecay = clamp(asNumber(feedbackNode?.params.decay, 0.93), 0.75, 0.98);
-  const detectConfThreshold = clamp(asNumber(detectNode?.params.confThreshold, 0.35), 0.1, 0.9);
-  const detectClassFilter = Math.round(asNumber(detectNode?.params.classFilter, -1));
-  const roiPadding = clamp(asNumber(roiNode?.params.padding, 0.08), 0, 0.35);
+  const baseViewMode = asViewMode(outputNode?.params.viewMode, 'refract');
+  const viewMode = peekOverride ?? baseViewMode;
 
   const config: PipelineConfig = {
     viewMode,
     ioMode,
-    modelSize,
-    maskSize,
-    cadence,
-    maskCadence,
-    poseCadence,
-    detectCadence,
+    modelSize: asDepthModelSize(depthNode?.params.modelSize, DEFAULT_MODEL_SIZE),
+    maskSize: asMaskModelSize(maskNode?.params.maskSize, DEFAULT_MASK_SIZE),
+    cadence: Math.round(clamp(asNumber(depthNode?.params.cadence, 4), 1, 60)),
+    maskCadence: Math.round(clamp(asNumber(maskNode?.params.cadence, 4), 1, 60)),
+    poseCadence: Math.round(clamp(asNumber(poseNode?.params.cadence, 2), 1, 60)),
+    detectCadence: Math.round(clamp(asNumber(detectNode?.params.cadence, 3), 1, 60)),
     warpEnabled: useDepthWarp || useMaskWarp,
-    intensity,
-    advectGain,
-    trailDecay,
-    detectConfThreshold,
-    detectClassFilter,
-    roiPadding,
+    intensity: clamp(asNumber(outputNode?.params.intensity, 0.7), 0, 2),
+    advectGain: clamp(asNumber(flowNode?.params.advectGain, 0.85), 0, 1),
+    trailDecay: clamp(asNumber(feedbackNode?.params.decay, 0.93), 0.5, 0.99),
+    detectConfThreshold: clamp(asNumber(detectNode?.params.confThreshold, 0.35), 0.05, 0.99),
+    detectClassFilter: Math.round(clamp(asNumber(detectNode?.params.classFilter, -1), -1, 79)),
+    roiPadding: clamp(asNumber(roiNode?.params.padding, 0.08), 0, 0.4),
+    contactSheet: contactSheetEnabled,
   };
 
   return {
@@ -233,5 +535,21 @@ export function compilePatchGraph(
     useRoi,
     useFeedback,
     depthFromSynth,
+    depthFromRoi,
+    poseFromRoi,
+    useMp4Export,
+    schedule: {
+      passes,
+      signalExtractors,
+      poolSlotCount: texSlotFreeAt.length,
+      fieldPoolSlotCount: fieldSlotFreeAt.length,
+      finalOutputRef,
+      hasComposableChain,
+      outputModSourceNodeId: outputModEdge?.fromNode ?? null,
+      outputModTarget: asString(outputNode?.params.modTarget, 'intensity'),
+      feedbackModSourceNodeId: feedbackModEdge?.fromNode ?? null,
+      feedbackModTarget: asString(feedbackNode?.params.modTarget, 'decay'),
+      contactSheetTiles,
+    },
   };
 }

@@ -18,7 +18,7 @@ Kinoform is organized into four views in the top navigation bar:
 |---|---|
 | **`STORY`** *(default)* | A 10-chapter interactive monograph split into **Part I** (universal browser video foundations with 7 Canvas2D micro-simulations, architectural plates, and runnable TypeScript/WGSL code tabs) and **Part II** (applied WebGPU case study with live embedded neural stages). |
 | **`REFERENCE`** | Interactive 12-stage browser video pipeline blueprint across four memory domains (`Bitstream → HW Surface → GPU VRAM → CPU Heap`), paired with a live hardware/codec capability probe and a bus-bandwidth calculator. |
-| **`WORKBENCH`** | Typed visual node patcher (`Texture2D`, `VectorField`, `DepthField`, `MaskField`, `PointBuffer`, `BoxBuffer`, `FeedbackField`) overlaid on the live WebGPU stage, with guided Labs (`00`–`05`), Wire X-Ray memory inspection, live WGSL shader viewer, URL/JSON sharing, and a 5-second `GPUQuerySet` benchmark recorder. |
+| **`WORKBENCH`** | Topological visual node patcher (`Texture2D`, `VectorField`, `DepthField`, `MaskField`, `PointBuffer`, `BoxBuffer`, `FeedbackField`, `Scalar`) with stackable shader layers, live-editable Custom WGSL, GPU simulations, signal modulation, Wire X-Ray, 6-tile Contact Sheet (`C`), WebCodecs MP4 export, guided Labs (`00`–`07`), URL/JSON sharing, and a 5-second `GPUQuerySet` benchmark recorder. |
 | **`STAGE`** | Fullscreen view of the live WebGPU output (`Tab` from Workbench). |
 
 ---
@@ -56,15 +56,21 @@ To hold locked display refresh rates while running multi-tens-of-milliseconds ne
    ┌────────────────────────────────────────────────────────────┐
    │  FAST LANE · 60–120 Hz · Pure WebGPU / WGSL (~0.38 ms GPU) │
    │  blitExternal → luma pyramid → 3-level opticalFlow         │
-   │  → dual flow accumulators → warpDepth → feedback → render  │
+   │  → dual flow accumulators → warpDepth → ROI crop           │
+   │  → Topological RenderGraphExecutor (aliased rgba16float)   │
+   │    [Shader Layers · Blend · CustomWGSL · 65k Particles ·   │
+   │     Navier-Stokes Fluid · Fresnel Kinoform · Signal Bus]   │
+   │  → Output Stage / 6-Tile Contact Sheet → WebCodecs MP4     │
    └─────────────────────────┬────────────────────────▲─────────┘
-                             │ cadence-gated snapshot │ Transferable / GPU buffer
+                             │ cadence-gated / ROI    │ Transferable / GPU buffer
                              ▼                        │
    ┌────────────────────────────────────────────────────────────┐
    │  SLOW LANE · Async ONNX Runtime Web (WebGPU EP in Workers) │
    │  Depth Anything V2 Small · MODNet · MoveNet · YOLOv8n      │
    └────────────────────────────────────────────────────────────┘
 ```
+
+For full mathematical, memory-layout, and protocol documentation of every subsystem, see **[docs/architecture/README.md](docs/architecture/README.md)**.
 
 ### Models
 
@@ -131,7 +137,8 @@ Active in `WORKBENCH` and `STAGE` modes:
 |---|---|
 | `Tab` | Toggle `WORKBENCH` ↔ `STAGE` |
 | `H` | Collapse / expand right inspector sidebar *(Workbench)* |
-| `1`–`0` | Switch stage render mode (`1` Refract, `2` Contours, `3` Kaleido, `4` Depth, `5` Flow, `6` Source, `7` Split, `8` Trails, `9` Pose, `0` Mask) |
+| `C` | Toggle live 6-tile GPU Contact Sheet (`Frame \| Flow \| Depth \| Mask \| Layers`) |
+| `1`–`0` | Switch classic stage render mode (`1` Refract, `2` Contours, `3` Kaleido, `4` Depth, `5` Flow, `6` Source, `7` Split, `8` Trails, `9` Pose, `0` Mask) |
 | `Space` | Pause / resume video source |
 | `Del` / `Backspace` | Disconnect selected wire (or double-click a wire) |
 | `Esc` | Exit solo node peek / clear wire selection |
@@ -143,17 +150,18 @@ Active in `WORKBENCH` and `STAGE` modes:
 ```text
 src/
 ├── main.ts            App bootstrap, workspace routing, rAF loop, telemetry HUD
-├── types.ts           Shared pipeline, telemetry, and workspace types
+├── types.ts           Shared pipeline, render-graph, signal bus, and recorder types
 ├── story/             10-chapter monograph (storyView.ts, story.css) + 7 Canvas2D sims (sim*.ts)
 ├── lab0/              12-stage browser video blueprint, live browser probe, bandwidth calc
-├── gpu/               WebGPU device init, KinoformPipeline, timestamp timers, 5s benchmark
-├── shaders/           14 raw WGSL compute & render shaders (opticalFlow, warpDepth, roiCrop, ...)
+├── gpu/               WebGPU device, KinoformPipeline, RenderGraphExecutor, SignalBus, per-pass timers
+├── shaders/           22 raw WGSL shaders (opticalFlow, shaderEffect, particles, fluidSim, fresnelOptics, ...)
 ├── ml/                Main-thread DepthEngine + 4 dedicated ONNX WebGPU workers & clients
-├── graph/             Typed patch graph schema, URL/JSON codec, presets, graph compiler
-├── labs/              Guided Labs 00–05 definitions and Wire X-Ray metadata
-├── media/             Webcam, local file, and procedural video source manager
-└── ui/                PatchCanvas node editor, NodeInspector, and workbench styles
+├── graph/             8-port/18-node schema, Kahn topological compiler, slot aliasing, 11 presets
+├── labs/              Guided Labs 00–07 definitions, node docs, and Wire X-Ray metadata
+├── media/             VideoSourceManager + WebCodecs VideoEncoder & +faststart ISO BMFF MP4 muxer
+└── ui/                PatchCanvas node editor, NodeInspector (with live WGSL editor), workbench styles
 docs/
+├── architecture/      Deep-dive specs for dual-lane engine, render graph, shaders, signal bus & MP4 muxer
 └── spike-0-benchmarks.md   GPUQuerySet instrumentation audit & recorded runs
 ```
 

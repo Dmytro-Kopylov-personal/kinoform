@@ -2628,6 +2628,103 @@ input[type='range'] {
   background: var(--paper-plate);
 }
 
+/* Live Custom WGSL editor, compiler diagnostics & Signal Modulator meter */
+.wgsl-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.wgsl-editor {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 10px;
+  background: #171614;
+  color: #e8e2d5;
+  border: 1px solid #35322c;
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.48;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.wgsl-editor:focus {
+  outline: none;
+  border-color: var(--accent-cobalt);
+}
+
+.wgsl-diag {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wgsl-diag.is-ok {
+  background: rgba(36, 104, 80, 0.1);
+  border: 1px solid rgba(36, 104, 80, 0.35);
+  color: #246850;
+}
+
+.wgsl-diag.is-err {
+  background: rgba(182, 56, 43, 0.1);
+  border: 1px solid rgba(182, 56, 43, 0.45);
+  color: #b6382b;
+}
+
+.signal-meter-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+}
+
+.signal-meter-head {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.signal-meter-track {
+  width: 100%;
+  height: 6px;
+  background: var(--paper-recess);
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.signal-meter-fill {
+  height: 100%;
+  background: #b86f1c;
+  transition: width 90ms linear;
+}
+
+.control-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
 .lab0-colophon {
   padding: 9px 22px;
   border-top: 1px solid var(--rule);
