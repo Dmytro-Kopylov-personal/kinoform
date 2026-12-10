@@ -1718,6 +1718,58 @@ async function boot(): Promise<void> {
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   }
+
+  // Live deep-link hash router (supports in-tab #reference, #preset=..., #story-ch..., #patch=...)
+  window.addEventListener('hashchange', () => {
+    const h = window.location.hash.trim();
+    const shared = decodeGraphFromHash(h);
+    if (shared) {
+      pushUndo(graph);
+      graph = shared;
+      workspace = 'patcher';
+      peekNodeId = null;
+      selectedEdgeId = null;
+      selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
+      syncUi(true);
+      hotSwapDepthBackendIfNeeded(getActiveDepthIoMode());
+      return;
+    }
+    const pm = h.match(/^#preset=([a-z0-9-]+)$/i);
+    if (pm) {
+      const p = getPresetById(pm[1]);
+      if (p) {
+        pushUndo(graph);
+        graph = p.create();
+        selectPreset.value = p.id;
+        workspace = 'patcher';
+        missionDismissed = true;
+        peekNodeId = null;
+        selectedEdgeId = null;
+        selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
+        syncUi(true);
+        hotSwapDepthBackendIfNeeded(getActiveDepthIoMode());
+        return;
+      }
+    }
+    if (h === '#reference' || h === '#pipeline') {
+      workspace = 'pipeline';
+      activeLab = KINOFORM_LABS[0];
+      syncWorkspaceDom();
+    } else if (h === '#workbench' || h === '#patcher') {
+      workspace = 'patcher';
+      syncUi(true);
+    } else if (h === '#stage') {
+      workspace = 'stage';
+      syncUi(false);
+    } else if (h === '' || h === '#story' || /^#story-[a-z0-9-]+$/i.test(h)) {
+      workspace = 'story';
+      syncWorkspaceDom();
+      if (/^#story-[a-z0-9-]+$/i.test(h)) {
+        const el = document.getElementById(h.slice(1));
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  });
   if (!pipeline) {
     btnBench.disabled = true;
     btnQuickWebcam.disabled = true;

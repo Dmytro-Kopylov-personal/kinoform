@@ -56,10 +56,10 @@ async function run() {
     await page.waitForSelector('#story-ch1');
     console.log('OK: STORY workspace rendered');
 
-    // 2. Deep-linked REFERENCE workspace
+    // 2. Deep-linked REFERENCE workspace (tests live hashchange routing!)
     await page.goto(`${BASE_URL}/#reference`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.lab0-node');
-    const stageCount = await page.locator('.lab0-node').count();
+    await page.waitForSelector('.lab0-stage');
+    const stageCount = await page.locator('.lab0-stage').count();
     if (stageCount !== 12) throw new Error(`Expected 12 reference stages, found ${stageCount}`);
     console.log('OK: REFERENCE 12-stage blueprint rendered');
 
