@@ -217,6 +217,7 @@ async function boot(): Promise<void> {
     void gpu.device.lost.then((info) => {
       deviceLost = true;
       stopLoop();
+      if (info.reason === 'destroyed') return;
       showError(
         `WebGPU device lost (${info.reason || 'unknown'}). Reload the page to restore live GPU rendering.`,
       );

@@ -43,6 +43,7 @@ export async function initWebGPU(canvas: HTMLCanvasElement): Promise<GpuContext>
   });
 
   device.lost.then((info) => {
+    if (info.reason === 'destroyed') return;
     console.error('[Kinoform] WebGPU device lost:', info.reason, info.message);
   });
 
