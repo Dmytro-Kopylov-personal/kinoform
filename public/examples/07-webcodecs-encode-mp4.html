@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>07 · Canvas to +faststart MP4 via WebCodecs — Kinoform Micro-Program</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="./index.html">← All Micro-Programs</a>
+        <a href="../#story-ch5-delivery">Read Chapter 05 in Monograph →</a>
+      </nav>
+
+      <div class="ex-eyebrow">MICRO-PROGRAM 07 · WEBCODECS VIDEOENCODER + ISO BMFF</div>
+      <h1>Animated Canvas → Hardware VideoEncoder → +faststart .mp4</h1>
+      <p class="ex-lead">
+        Encodes 3 seconds (180 frames @ 60 fps) from a live canvas using WebCodecs <code>VideoEncoder</code> with explicit <code>encodeQueueSize</code> backpressure and deterministic <code>VideoFrame.close()</code>, then muxes a seekable <code>+faststart</code> ISO BMFF <code>.mp4</code> in pure JavaScript with zero dependencies.
+      </p>
+
+      <div class="ex-card">
+        <div class="ex-toolbar">
+          <button id="btnRecord" class="primary" type="button">Record 3-Second 60fps MP4</button>
+          <a id="dlLink" style="display:none;font-family:var(--mono);font-size:12px;color:var(--cobalt);">Download capture.mp4 ↓</a>
+        </div>
+
+        <div class="ex-metrics">
+          <div class="ex-metric"><span class="k">Codec</span><span class="v accent" id="mCodec">--</span></div>
+          <div class="ex-metric"><span class="k">Encoded Frames</span><span class="v" id="mFrames">0 / 180</span></div>
+          <div class="ex-metric"><span class="k">MP4 Size</span><span class="v ok" id="mBytes">--</span></div>
+        </div>
+
+        <canvas id="stage" class="ex-stage" width="640" height="360"></canvas>
+        <pre id="log" class="ex-log" style="margin-top:12px;">Click "Record 3-Second 60fps MP4" to generate a real playable +faststart MP4 file.</pre>
+      </div>
+    </main>
+
+    <script type="module">
+      const canvas = document.getElementById('stage');
+      const ctx = canvas.getContext('2d');
+      const logEl = document.getElementById('log');
+      const dlLink = document.getElementById('dlLink');
+
+      let t = 0;
+      function drawFrame(idx) {
+        t = idx / 60;
+        ctx.fillStyle = '#171614';
+        ctx.fillRect(0, 0, 640, 360);
+        for (let r = 1; r <= 7; r++) {
+          ctx.strokeStyle = r % 2 === 0 ? '#1f5673' : '#c88c3a';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(320 + Math.cos(t * 2 + r) * 70, 180 + Math.sin(t * 1.5 + r) * 40, r * 20, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#f4f0e8';
+        ctx.font = '600 18px monospace';
+        ctx.fillText(`KINOFORM WEBCODECS · FRAME ${String(idx).padStart(3, '0')} · ${t.toFixed(2)}s`, 24, 34);
+      }
+      drawFrame(0);
+
+      // Minimal two-pass +faststart ISO BMFF muxer (moov placed BEFORE mdat)
+      const str = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+      const u32 = (v) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, false); return b; };
+      const u16 = (v) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v & 0xffff, false); return b; };
+      const cat = (arr) => { const out = new Uint8Array(arr.reduce((s, a) => s + a.byteLength, 0)); let o = 0; for (const a of arr) { out.set(a, o); o += a.byteLength; } return out; };
+      const box = (type, ...p) => { const body = cat(p); return cat([u32(8 + body.byteLength), str(type), body]); };
+      const fbox = (type, v, f, ...p) => box(type, new Uint8Array([v, (f >> 16) & 255, (f >> 8) & 255, f & 255]), ...p);
+      const mat = () => cat([u32(0x10000), u32(0), u32(0), u32(0), u32(0x10000), u32(0), u32(0), u32(0), u32(0x40000000)]);
+
+      function muxMp4(w, h, description, samples) {
+        const TS = 90000, step = 1500, totalTicks = samples.length * step;
+        const ftyp = box('ftyp', str('isom'), u32(512), str('isom'), str('iso2'), str('avc1'), str('mp41'));
+        const buildMoov = (mdatPayloadOffset) => {
+          const avc1 = box('avc1', new Uint8Array(6), u16(1), new Uint8Array(16), u16(w), u16(h), u32(72 << 16), u32(72 << 16), u32(0), u16(1), new Uint8Array(32), u16(24), u16(0xffff), box('avcC', description));
+          const stsd = fbox('stsd', 0, 0, u32(1), avc1);
+          const stts = fbox('stts', 0, 0, u32(1), u32(samples.length), u32(step));
+          const keys = samples.map((s, i) => (s.isKey ? i + 1 : 0)).filter(Boolean);
+          const stss = fbox('stss', 0, 0, u32(keys.length), ...keys.map(u32));
+          const stsc = fbox('stsc', 0, 0, u32(1), u32(1), u32(samples.length), u32(1));
+          const stsz = fbox('stsz', 0, 0, u32(0), u32(samples.length), ...samples.map((s) => u32(s.data.byteLength)));
+          const stco = fbox('stco', 0, 0, u32(1), u32(mdatPayloadOffset));
+          const stbl = box('stbl', stsd, stts, stss, stsc, stsz, stco);
+          const minf = box('minf', fbox('vmhd', 0, 1, new Uint8Array(8)), box('dinf', fbox('dref', 0, 0, u32(1), fbox('url ', 0, 1))), stbl);
+          const mdia = box('mdia', fbox('mdhd', 0, 0, u32(0), u32(0), u32(TS), u32(totalTicks), u16(0x55c4), u16(0)), fbox('hdlr', 0, 0, u32(0), str('vide'), new Uint8Array(12), str('Kinoform\0')), minf);
+          const tkhd = fbox('tkhd', 0, 3, u32(0), u32(0), u32(1), u32(0), u32(totalTicks), new Uint8Array(8), u16(0), u16(0), u16(0), u16(0), mat(), u32(w << 16), u32(h << 16));
+          const mvhd = fbox('mvhd', 0, 0, u32(0), u32(0), u32(TS), u32(totalTicks), u32(0x10000), u16(0x0100), new Uint8Array(10), mat(), new Uint8Array(24), u32(2));
+          return box('moov', mvhd, box('trak', tkhd, mdia));
+        };
+        const dry = buildMoov(0);
+        const moov = buildMoov(ftyp.byteLength + dry.byteLength + 8);
+        const mdat = box('mdat', ...samples.map((s) => s.data));
+        return cat([ftyp, moov, mdat]);
+      }
+
+      document.getElementById('btnRecord').addEventListener('click', async () => {
+        if (typeof VideoEncoder === 'undefined') { logEl.textContent = 'WebCodecs VideoEncoder unavailable in this browser.'; return; }
+        const cfg = { codec: 'avc1.42001f', width: 640, height: 360, bitrate: 3_000_000, framerate: 60, avc: { format: 'avc' } };
+        const sup = await VideoEncoder.isConfigSupported(cfg);
+        if (!sup.supported) { logEl.textContent = 'H.264 avc1.42001f VideoEncoder is unsupported here.'; return; }
+
+        document.getElementById('mCodec').textContent = cfg.codec;
+        const samples = [];
+        let description = null;
+        const enc = new VideoEncoder({
+          output(chunk, meta) {
+            if (!description && meta?.decoderConfig?.description) {
+              const d = meta.decoderConfig.description;
+              description = d instanceof ArrayBuffer ? new Uint8Array(d.slice(0)) : new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+            }
+            const data = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(data);
+            samples.push({ data, isKey: chunk.type === 'key' });
+            document.getElementById('mFrames').textContent = `${samples.length} / 180`;
+          },
+          error(err) { logEl.textContent = `Encoder error: ${err.message}`; },
+        });
+        enc.configure(cfg);
+
+        for (let i = 0; i < 180; i++) {
+          while (enc.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 4));
+          drawFrame(i);
+          const vf = new VideoFrame(canvas, { timestamp: Math.round(i * (1_000_000 / 60)), duration: 16667 });
+          try { enc.encode(vf, { keyFrame: i % 60 === 0 }); } finally { vf.close(); }
+        }
+        await enc.flush();
+        enc.close();
+
+        if (!description) { logEl.textContent = 'Encoder did not provide avcC description.'; return; }
+        const mp4 = muxMp4(640, 360, description, samples);
+        const blob = new Blob([mp4], { type: 'video/mp4' });
+        dlLink.href = URL.createObjectURL(blob);
+        dlLink.download = 'kinoform-micro-capture.mp4';
+        dlLink.style.display = 'inline';
+        document.getElementById('mBytes').textContent = `${(mp4.byteLength / 1024).toFixed(1)} KB`;
+        logEl.textContent = `Muxed ${samples.length} frames into ${(mp4.byteLength / 1024).toFixed(1)} KB +faststart MP4 (ftyp -> moov -> mdat). Click "Download capture.mp4" or drop it into Micro-Program 01!`;
+      });
+    </script>
+  </body>
+</html>

@@ -80,6 +80,24 @@ interface CustomWgslEntry {
   diagnostics: CustomWgslDiagnostic[];
 }
 
+interface ParticleSimState {
+  buf: GPUBuffer;
+  trails: [GPUTexture, GPUTexture];
+  trailIdx: number;
+}
+
+interface FluidSimState {
+  vel: [GPUTexture, GPUTexture];
+  pres: [GPUTexture, GPUTexture];
+  div: GPUTexture;
+  dye: [GPUTexture, GPUTexture];
+  rd: [GPUTexture, GPUTexture];
+  velIdx: number;
+  presIdx: number;
+  dyeIdx: number;
+  rdIdx: number;
+}
+
 function ceilDiv(a: number, b: number): number {
   return Math.ceil(a / b);
 }
@@ -115,20 +133,18 @@ export class RenderGraphExecutor {
   private readonly remapPipeline: GPUComputePipeline;
   private readonly presentPipeline: GPURenderPipeline;
 
-  // Particle simulation pipelines & state
+  // Particle simulation pipelines & per-node GPU state
   private readonly particleFadePipeline: GPUComputePipeline;
   private readonly particleStepPipeline: GPUComputePipeline;
   private readonly particleRenderPipeline: GPURenderPipeline;
-  private particleBuf: GPUBuffer | null = null;
-  private particleTrailTex: [GPUTexture, GPUTexture] | null = null;
-  private particleTrailIdx = 0;
+  private readonly particleStates = new Map<string, ParticleSimState>();
 
   // Explicit bind group layouts (prevents layout:'auto' from stripping unused bindings in fluid & custom WGSL)
   private readonly fluidBindGroupLayout: GPUBindGroupLayout;
   private readonly customBindGroupLayout: GPUBindGroupLayout;
   private readonly customPipelineLayout: GPUPipelineLayout;
 
-  // Fluid & Reaction-Diffusion pipelines & state
+  // Fluid & Reaction-Diffusion pipelines & per-node GPU state
   private readonly fluidAdvectVelPipeline: GPUComputePipeline;
   private readonly fluidDivPipeline: GPUComputePipeline;
   private readonly fluidJacobiPipeline: GPUComputePipeline;
@@ -137,15 +153,7 @@ export class RenderGraphExecutor {
   private readonly fluidUpsampleDyePipeline: GPUComputePipeline;
   private readonly fluidRdStepPipeline: GPUComputePipeline;
   private readonly fluidRdRenderPipeline: GPUComputePipeline;
-  private fluidVel: [GPUTexture, GPUTexture] | null = null;
-  private fluidPres: [GPUTexture, GPUTexture] | null = null;
-  private fluidDiv: GPUTexture | null = null;
-  private fluidDye: [GPUTexture, GPUTexture] | null = null;
-  private fluidRd: [GPUTexture, GPUTexture] | null = null;
-  private fluidVelIdx = 0;
-  private fluidPresIdx = 0;
-  private fluidDyeIdx = 0;
-  private fluidRdIdx = 0;
+  private readonly fluidStates = new Map<string, FluidSimState>();
 
   // Fresnel wave-optics pipelines & complex intermediate buffers
   private readonly fresnelHPipeline: GPUComputePipeline;
@@ -361,8 +369,9 @@ export class RenderGraphExecutor {
     }
   }
 
-  private ensureParticleResources(): void {
-    if (!this.particleBuf) {
+  private getOrCreateParticleState(nodeId: string): ParticleSimState {
+    let st = this.particleStates.get(nodeId);
+    if (!st) {
       const init = new Float32Array(PARTICLE_COUNT * 8);
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         const b = i * 8;
@@ -375,28 +384,41 @@ export class RenderGraphExecutor {
         init[b + 6] = 0.5;
         init[b + 7] = 1.0;
       }
-      this.particleBuf = this.device.createBuffer({
+      const buf = this.device.createBuffer({
         size: init.byteLength,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
-      this.device.queue.writeBuffer(this.particleBuf, 0, init);
+      this.device.queue.writeBuffer(buf, 0, init);
+      st = {
+        buf,
+        trails: [
+          this.createPoolTexture(TEX_W, TEX_H, true),
+          this.createPoolTexture(TEX_W, TEX_H, true),
+        ],
+        trailIdx: 0,
+      };
+      this.particleStates.set(nodeId, st);
     }
-    if (!this.particleTrailTex) {
-      this.particleTrailTex = [
-        this.createPoolTexture(TEX_W, TEX_H, true),
-        this.createPoolTexture(TEX_W, TEX_H, true),
-      ];
-    }
+    return st;
   }
 
-  private ensureFluidResources(): void {
-    if (!this.fluidVel) {
-      this.fluidVel = [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)];
-      this.fluidPres = [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)];
-      this.fluidDiv = this.createPoolTexture(FLUID_W, FLUID_H);
-      this.fluidDye = [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)];
-      this.fluidRd = [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)];
+  private getOrCreateFluidState(nodeId: string): FluidSimState {
+    let st = this.fluidStates.get(nodeId);
+    if (!st) {
+      st = {
+        vel: [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)],
+        pres: [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)],
+        div: this.createPoolTexture(FLUID_W, FLUID_H),
+        dye: [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)],
+        rd: [this.createPoolTexture(FLUID_W, FLUID_H), this.createPoolTexture(FLUID_W, FLUID_H)],
+        velIdx: 0,
+        presIdx: 0,
+        dyeIdx: 0,
+        rdIdx: 0,
+      };
+      this.fluidStates.set(nodeId, st);
     }
+    return st;
   }
 
   private ensureFresnelResources(): void {
@@ -521,13 +543,15 @@ export class RenderGraphExecutor {
     let bytes =
       this.activeTexSlots * TEX_W * TEX_H * 8 + this.activeFieldSlots * FIELD_W * FIELD_H * 8;
     let count = this.activeTexSlots + this.activeFieldSlots;
-    if (this.particleBuf && this.particleTrailTex) {
-      bytes += PARTICLE_COUNT * 32 + 2 * TEX_W * TEX_H * 8;
-      count += 2;
+    const pCount = this.particleStates.size;
+    if (pCount > 0) {
+      bytes += pCount * (PARTICLE_COUNT * 32 + 2 * TEX_W * TEX_H * 8);
+      count += pCount * 2;
     }
-    if (this.fluidVel) {
-      bytes += 9 * FLUID_W * FLUID_H * 8;
-      count += 9;
+    const fCount = this.fluidStates.size;
+    if (fCount > 0) {
+      bytes += fCount * 9 * FLUID_W * FLUID_H * 8;
+      count += fCount * 9;
     }
     if (this.fresnelReTex) {
       bytes += 2 * FRESNEL_W * FRESNEL_H * 8;
@@ -558,12 +582,35 @@ export class RenderGraphExecutor {
     this.ensureTexPool(schedule.poolSlotCount);
     this.ensureFieldPool(schedule.fieldPoolSlotCount);
 
-    // Prune deleted CustomWGSL entries
+    // Prune deleted CustomWGSL, ParticleSim, and FluidSim entries
     const activeCustomIds = new Set(
       schedule.passes.filter((p) => p.kind === 'customWgsl').map((p) => p.nodeId),
     );
     for (const id of this.customCache.keys()) {
       if (!activeCustomIds.has(id)) this.customCache.delete(id);
+    }
+    const activeParticleIds = new Set(
+      schedule.passes.filter((p) => p.kind === 'particleSim').map((p) => p.nodeId),
+    );
+    for (const [id, st] of this.particleStates.entries()) {
+      if (!activeParticleIds.has(id)) {
+        st.buf.destroy();
+        st.trails.forEach((t) => t.destroy());
+        this.particleStates.delete(id);
+      }
+    }
+    const activeFluidIds = new Set(
+      schedule.passes.filter((p) => p.kind === 'fluidSim').map((p) => p.nodeId),
+    );
+    for (const [id, st] of this.fluidStates.entries()) {
+      if (!activeFluidIds.has(id)) {
+        st.vel.forEach((t) => t.destroy());
+        st.pres.forEach((t) => t.destroy());
+        st.div.destroy();
+        st.dye.forEach((t) => t.destroy());
+        st.rd.forEach((t) => t.destroy());
+        this.fluidStates.delete(id);
+      }
     }
 
     let uniformCursor = 0;
@@ -826,12 +873,12 @@ export class RenderGraphExecutor {
     uBuf: GPUBuffer,
     timerSession: TimerFrameSession,
   ): void {
-    this.ensureParticleResources();
-    const trails = this.particleTrailTex!;
-    const prevTrail = trails[this.particleTrailIdx];
-    const nextIdx = 1 - this.particleTrailIdx;
+    const st = this.getOrCreateParticleState(pass.nodeId);
+    const trails = st.trails;
+    const prevTrail = trails[st.trailIdx];
+    const nextIdx = 1 - st.trailIdx;
     const nextTrail = trails[nextIdx];
-    this.particleTrailIdx = nextIdx;
+    st.trailIdx = nextIdx;
 
     const frameTex = this.resolveTexture(pass.inputs.frame, core.frameTex, core);
     const flowTex = this.resolveTexture(pass.inputs.flow, core.flowTex, core);
@@ -890,7 +937,7 @@ export class RenderGraphExecutor {
         { binding: 3, resource: depthTex.createView() },
         { binding: 4, resource: maskTex.createView() },
         { binding: 5, resource: { buffer: core.posePointsBuf } },
-        { binding: 6, resource: { buffer: this.particleBuf! } },
+        { binding: 6, resource: { buffer: st.buf } },
         { binding: 7, resource: { buffer: uBuf, size: 48 } },
       ],
     });
@@ -906,7 +953,7 @@ export class RenderGraphExecutor {
       entries: [
         { binding: 0, resource: this.sampler },
         { binding: 1, resource: frameTex.createView() },
-        { binding: 2, resource: { buffer: this.particleBuf! } },
+        { binding: 2, resource: { buffer: st.buf } },
         { binding: 3, resource: { buffer: uBuf, size: 48 } },
       ],
     });
@@ -943,7 +990,7 @@ export class RenderGraphExecutor {
     uBuf: GPUBuffer,
     timerSession: TimerFrameSession,
   ): void {
-    this.ensureFluidResources();
+    const st = this.getOrCreateFluidState(pass.nodeId);
     const frameTex = this.resolveTexture(pass.inputs.frame, core.frameTex, core);
     const flowTex = this.resolveTexture(pass.inputs.flow, core.flowTex, core);
     const maskTex = this.resolveTexture(pass.inputs.mask, core.maskTex, core);
@@ -999,12 +1046,12 @@ export class RenderGraphExecutor {
 
     if (isRd) {
       // 4 Gray-Scott substeps per frame for rapid organic evolution
-      const rd = this.fluidRd!;
+      const rd = st.rd;
       for (let s = 0; s < 4; s++) {
-        const src = rd[this.fluidRdIdx];
-        const dstIdx = 1 - this.fluidRdIdx;
+        const src = rd[st.rdIdx];
+        const dstIdx = 1 - st.rdIdx;
         const dst = rd[dstIdx];
-        this.fluidRdIdx = dstIdx;
+        st.rdIdx = dstIdx;
         dispatchFluid(
           this.fluidRdStepPipeline,
           src,
@@ -1018,7 +1065,7 @@ export class RenderGraphExecutor {
       }
       dispatchFluid(
         this.fluidRdRenderPipeline,
-        rd[this.fluidRdIdx],
+        rd[st.rdIdx],
         frameTex,
         flowTex,
         outTex,
@@ -1030,16 +1077,13 @@ export class RenderGraphExecutor {
     }
 
     // Navier-Stokes Chorin Projection
-    const vel = this.fluidVel!;
-    const pres = this.fluidPres!;
-    const div = this.fluidDiv!;
-    const dye = this.fluidDye!;
+    const { vel, pres, div, dye } = st;
 
     // 1. Velocity advection + OpticalFlow force injection
-    const velNext = 1 - this.fluidVelIdx;
+    const velNext = 1 - st.velIdx;
     dispatchFluid(
       this.fluidAdvectVelPipeline,
-      vel[this.fluidVelIdx],
+      vel[st.velIdx],
       flowTex,
       maskTex,
       vel[velNext],
@@ -1047,56 +1091,56 @@ export class RenderGraphExecutor {
       FLUID_H,
       span.beginWrites,
     );
-    this.fluidVelIdx = velNext;
+    st.velIdx = velNext;
 
     // 2. Divergence
-    dispatchFluid(this.fluidDivPipeline, vel[this.fluidVelIdx], flowTex, maskTex, div, FLUID_W, FLUID_H);
+    dispatchFluid(this.fluidDivPipeline, vel[st.velIdx], flowTex, maskTex, div, FLUID_W, FLUID_H);
 
     // 3. 8 Jacobi pressure iterations
     for (let it = 0; it < 8; it++) {
-      const pNext = 1 - this.fluidPresIdx;
+      const pNext = 1 - st.presIdx;
       dispatchFluid(
         this.fluidJacobiPipeline,
-        pres[this.fluidPresIdx],
+        pres[st.presIdx],
         div,
         maskTex,
         pres[pNext],
         FLUID_W,
         FLUID_H,
       );
-      this.fluidPresIdx = pNext;
+      st.presIdx = pNext;
     }
 
     // 4. Pressure gradient projection -> divergence-free velocity
-    const velProj = 1 - this.fluidVelIdx;
+    const velProj = 1 - st.velIdx;
     dispatchFluid(
       this.fluidProjectPipeline,
-      vel[this.fluidVelIdx],
-      pres[this.fluidPresIdx],
+      vel[st.velIdx],
+      pres[st.presIdx],
       maskTex,
       vel[velProj],
       FLUID_W,
       FLUID_H,
     );
-    this.fluidVelIdx = velProj;
+    st.velIdx = velProj;
 
     // 5. Advect RGB dye at fluid resolution, then clean linear upsample into full 960x540 outTex
-    const dyeNext = 1 - this.fluidDyeIdx;
+    const dyeNext = 1 - st.dyeIdx;
     dispatchFluid(
       this.fluidAdvectDyePipeline,
-      dye[this.fluidDyeIdx],
-      vel[this.fluidVelIdx],
+      dye[st.dyeIdx],
+      vel[st.velIdx],
       frameTex,
       dye[dyeNext],
       FLUID_W,
       FLUID_H,
     );
-    this.fluidDyeIdx = dyeNext;
+    st.dyeIdx = dyeNext;
 
     dispatchFluid(
       this.fluidUpsampleDyePipeline,
-      dye[this.fluidDyeIdx],
-      vel[this.fluidVelIdx],
+      dye[st.dyeIdx],
+      vel[st.velIdx],
       frameTex,
       outTex,
       TEX_W,
@@ -1331,13 +1375,19 @@ export class RenderGraphExecutor {
     for (const b of this.passUniformBufs) b.destroy();
     this.presentUniformBuf.destroy();
     this.roiPresentUniformBuf.destroy();
-    this.particleBuf?.destroy();
-    this.particleTrailTex?.forEach((t) => t.destroy());
-    this.fluidVel?.forEach((t) => t.destroy());
-    this.fluidPres?.forEach((t) => t.destroy());
-    this.fluidDiv?.destroy();
-    this.fluidDye?.forEach((t) => t.destroy());
-    this.fluidRd?.forEach((t) => t.destroy());
+    for (const st of this.particleStates.values()) {
+      st.buf.destroy();
+      st.trails.forEach((t) => t.destroy());
+    }
+    this.particleStates.clear();
+    for (const st of this.fluidStates.values()) {
+      st.vel.forEach((t) => t.destroy());
+      st.pres.forEach((t) => t.destroy());
+      st.div.destroy();
+      st.dye.forEach((t) => t.destroy());
+      st.rd.forEach((t) => t.destroy());
+    }
+    this.fluidStates.clear();
     this.fresnelReTex?.destroy();
     this.fresnelImTex?.destroy();
     this.customCache.clear();

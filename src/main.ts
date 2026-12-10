@@ -20,6 +20,7 @@ import {
   moveNode,
   removeNode,
   serializeGraph,
+  toggleNodeBypass,
   updateNodeParams,
   type NodeKind,
   type PatchGraph,
@@ -239,15 +240,41 @@ async function boot(): Promise<void> {
     labPillsNav.appendChild(btn);
   }
 
-  const hashGraph = decodeGraphFromHash(window.location.hash);
-  let graph: PatchGraph = hashGraph ?? PATCH_PRESETS[0].create();
-  let workspace: WorkspaceMode = hashGraph ? 'patcher' : 'story';
-  let activeLab: LabStep | null = hashGraph ? null : KINOFORM_LABS[1];
-  let missionDismissed = false;
+  const rawHash = window.location.hash.trim();
+  const hashGraph = decodeGraphFromHash(rawHash);
+  const presetMatch = rawHash.match(/^#preset=([a-z0-9-]+)$/i);
+  const hashPreset = presetMatch ? getPresetById(presetMatch[1]) : undefined;
+  let graph: PatchGraph = hashGraph ?? hashPreset?.create() ?? PATCH_PRESETS[0].create();
+  let workspace: WorkspaceMode = hashGraph || hashPreset
+    ? 'patcher'
+    : rawHash === '#reference' || rawHash === '#pipeline'
+      ? 'pipeline'
+      : rawHash === '#workbench' || rawHash === '#patcher'
+        ? 'patcher'
+        : rawHash === '#stage'
+          ? 'stage'
+          : 'story';
+  let activeLab: LabStep | null = hashGraph || hashPreset ? null : KINOFORM_LABS[1];
+  let missionDismissed = Boolean(hashPreset);
+  const deepLinkChapterId =
+    workspace === 'story' && /^#story-[a-z0-9-]+$/i.test(rawHash) ? rawHash.slice(1) : null;
 
   if (hashGraph) {
     showToast(`Loaded shared patch "${hashGraph.name}"`);
+  } else if (hashPreset) {
+    selectPreset.value = hashPreset.id;
+    showToast(`Loaded preset "${hashPreset.label}"`);
   }
+
+  // Immutable 40-step Undo/Redo history stack for Workbench edits
+  const MAX_HISTORY = 40;
+  const undoStack: PatchGraph[] = [];
+  const redoStack: PatchGraph[] = [];
+  const pushUndo = (prevGraph: PatchGraph): void => {
+    undoStack.push(prevGraph);
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    redoStack.length = 0;
+  };
 
   let selectedNodeId: string | null = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
   let selectedEdgeId: string | null = null;
@@ -300,6 +327,7 @@ async function boot(): Promise<void> {
   const modelState: InspectorModelState = {
     sourceKind: 'synth',
     paused: false,
+    webcodecsStep: source.getWebCodecsInfo(),
     depthStatus: 'Idle — synthetic depth + 3-level WGSL flow active',
     depthReady: false,
     depthLoading: false,
@@ -866,15 +894,24 @@ async function boot(): Promise<void> {
       graph = moveNode(graph, nodeId, x, y);
     },
     onConnect: (fromNode, fromPort, toNode, toPort) => {
-      graph = connectPorts(graph, fromNode, fromPort, toNode, toPort);
+      const next = connectPorts(graph, fromNode, fromPort, toNode, toPort);
+      if (next !== graph) {
+        pushUndo(graph);
+        graph = next;
+      }
       syncUi();
     },
     onDisconnect: (edgeId) => {
-      graph = disconnectEdge(graph, edgeId);
+      const next = disconnectEdge(graph, edgeId);
+      if (next !== graph) {
+        pushUndo(graph);
+        graph = next;
+      }
       if (selectedEdgeId === edgeId) selectedEdgeId = null;
       syncUi();
     },
     onAddNode: (kind: NodeKind, x: number, y: number) => {
+      pushUndo(graph);
       const added = addNode(graph, kind, x, y);
       graph = added.graph;
       selectedNodeId = added.node.id;
@@ -882,7 +919,11 @@ async function boot(): Promise<void> {
       syncUi();
     },
     onRemoveNode: (nodeId) => {
-      graph = removeNode(graph, nodeId);
+      const next = removeNode(graph, nodeId);
+      if (next !== graph) {
+        pushUndo(graph);
+        graph = next;
+      }
       if (selectedNodeId === nodeId) selectedNodeId = null;
       if (peekNodeId === nodeId) peekNodeId = null;
       syncUi();
@@ -947,8 +988,31 @@ async function boot(): Promise<void> {
       peekNodeId = peekNodeId === nodeId ? null : nodeId;
       syncUi();
     },
+    onToggleBypass: (nodeId) => {
+      const next = toggleNodeBypass(graph, nodeId);
+      if (next !== graph) {
+        pushUndo(graph);
+        graph = next;
+        syncUi();
+      }
+    },
+    onStepFrame: (delta) => {
+      void source.stepFrame(delta).then((info) => {
+        if (!info) {
+          showToast('Load an .mp4 file to step frame-by-frame with WebCodecs');
+          return;
+        }
+        modelState.paused = true;
+        modelState.webcodecsStep = info;
+        inspector.updateStatus(modelState);
+      });
+    },
     onDisconnectEdge: (edgeId) => {
-      graph = disconnectEdge(graph, edgeId);
+      const next = disconnectEdge(graph, edgeId);
+      if (next !== graph) {
+        pushUndo(graph);
+        graph = next;
+      }
       if (selectedEdgeId === edgeId) selectedEdgeId = null;
       syncUi();
     },
@@ -1212,12 +1276,65 @@ async function boot(): Promise<void> {
     ) {
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z') && workspace === 'patcher') {
+      e.preventDefault();
+      if (e.shiftKey) {
+        const next = redoStack.pop();
+        if (next) {
+          undoStack.push(graph);
+          graph = next;
+          syncUi();
+          showToast('Redo');
+        }
+      } else {
+        const prev = undoStack.pop();
+        if (prev) {
+          redoStack.push(graph);
+          graph = prev;
+          syncUi();
+          showToast('Undo');
+        }
+      }
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'y' || e.key === 'Y') && workspace === 'patcher') {
+      e.preventDefault();
+      const next = redoStack.pop();
+      if (next) {
+        undoStack.push(graph);
+        graph = next;
+        syncUi();
+        showToast('Redo');
+      }
+      return;
+    }
     if (e.key === 'Tab' && (workspace === 'patcher' || workspace === 'stage')) {
       e.preventDefault();
       workspace = workspace === 'stage' ? 'patcher' : 'stage';
       syncUi(workspace === 'patcher');
     } else if ((e.key === 'h' || e.key === 'H') && workspace === 'patcher') {
       sidebar.classList.toggle('collapsed');
+    } else if ((e.key === 'b' || e.key === 'B') && workspace === 'patcher' && selectedNodeId) {
+      const next = toggleNodeBypass(graph, selectedNodeId);
+      if (next !== graph) {
+        pushUndo(graph);
+        graph = next;
+        syncUi();
+        const n = graph.nodes.find((x) => x.id === selectedNodeId);
+        showToast(n?.bypassed ? 'Node bypassed (0 GPU passes)' : 'Node active');
+      }
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (workspace === 'patcher' || workspace === 'stage')) {
+      if (source.kind === 'file' && source.webcodecsStepper.isLoaded) {
+        e.preventDefault();
+        const delta = e.key === 'ArrowRight' ? 1 : -1;
+        void source.stepFrame(delta).then((info) => {
+          if (info) {
+            modelState.paused = true;
+            modelState.webcodecsStep = info;
+            inspector.updateStatus(modelState);
+          }
+        });
+      }
     } else if (
       e.key === ' ' &&
       (workspace === 'patcher' || workspace === 'stage') &&
@@ -1259,6 +1376,10 @@ async function boot(): Promise<void> {
   const buildNodeBadges = (snap: TelemetrySnapshot): Record<string, NodeRuntimeBadge> => {
     const badges: Record<string, NodeRuntimeBadge> = {};
     for (const node of graph.nodes) {
+      if (node.bypassed) {
+        badges[node.id] = { text: 'BYPASS', state: 'idle' };
+        continue;
+      }
       switch (node.kind) {
         case 'videoSource':
           badges[node.id] = {
@@ -1475,6 +1596,7 @@ async function boot(): Promise<void> {
     lastHudUpdate = now;
 
     modelState.detectedBoxes = snap.detectedBoxes;
+    modelState.webcodecsStep = source.getWebCodecsInfo();
     modelState.signalValues = snap.signalValues;
     modelState.customWgslErrors = snap.customWgslErrors;
     modelState.nodeGpuMs = snap.nodeGpuMs;
@@ -1590,6 +1712,12 @@ async function boot(): Promise<void> {
   });
 
   syncUi(true);
+  if (deepLinkChapterId) {
+    requestAnimationFrame(() => {
+      const targetEl = document.getElementById(deepLinkChapterId);
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
   if (!pipeline) {
     btnBench.disabled = true;
     btnQuickWebcam.disabled = true;

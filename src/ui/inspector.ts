@@ -2,6 +2,7 @@ import { NODE_CATALOG, PORT_COLORS, type NodeKind, type PatchNode } from '../gra
 import { NODE_TECH_DOCS, type WireXRayInfo } from '../labs/curriculum';
 import { YOLOV8N_URL, YOLO11N_URL, type DetectedBox } from '../ml/detectWorkerClient';
 import { DEFAULT_CUSTOM_WGSL } from '../shaders/customWgslTemplate';
+import type { WebCodecsStepInfo } from '../media/webcodecsPlayer';
 import type {
   CustomWgslDiagnostic,
   IoMode,
@@ -13,6 +14,7 @@ import type {
 export interface InspectorModelState {
   sourceKind: SourceKind;
   paused: boolean;
+  webcodecsStep: WebCodecsStepInfo;
   depthStatus: string;
   depthReady: boolean;
   depthLoading: boolean;
@@ -46,6 +48,8 @@ export interface InspectorCallbacks {
   onLoadPose: () => void;
   onLoadDetectUrl: (url: string) => void;
   onTogglePeek: (nodeId: string) => void;
+  onToggleBypass: (nodeId: string) => void;
+  onStepFrame: (delta: number) => void;
   onDisconnectEdge: (edgeId: string) => void;
   onToggleAudioMic: () => void;
   onStartMp4: (codec: string, bitrateMbps: number, fps: number) => void;
@@ -253,6 +257,24 @@ export class NodeInspector {
       pauseBtn.textContent = state.paused ? 'Resume' : 'Pause';
     }
 
+    const wcEl = this.container.querySelector<HTMLElement>('[data-webcodecs-step]');
+    if (wcEl) {
+      const wc = state.webcodecsStep;
+      if (wc.totalFrames > 0) {
+        const tag = wc.active ? (wc.isKey ? 'IDR' : 'DELTA') : 'INDEXED';
+        wcEl.textContent = `WebCodecs · #${wc.frameIndex + 1}/${wc.totalFrames} · ${tag} · ${(wc.ptsUs / 1000).toFixed(1)} ms · ${wc.codec}${wc.faststart ? ' · +faststart' : ''}`;
+      } else {
+        wcEl.textContent =
+          state.sourceKind === 'file'
+            ? 'Drop an H.264/VP9/AV1 .mp4 for frame-accurate ← / → stepping'
+            : 'Load an .mp4 file to enable WebCodecs ← / → stepping';
+      }
+    }
+    const stepBtns = this.container.querySelectorAll<HTMLButtonElement>('[data-step-delta]');
+    for (const b of stepBtns) {
+      b.disabled = state.webcodecsStep.totalFrames === 0;
+    }
+
     const audioBtn = this.container.querySelector<HTMLButtonElement>('[data-action="toggle-audio-mic"]');
     if (audioBtn) {
       audioBtn.textContent = state.audioActive ? 'Stop Mic FFT' : 'Enable Mic FFT';
@@ -417,6 +439,11 @@ export class NodeInspector {
       </div>
     `;
 
+    const canBypass =
+      node.kind !== 'videoSource' && node.kind !== 'outputStage' && node.kind !== 'mp4Export';
+    const bypassBtnHtml = canBypass
+      ? `<button type="button" class="peek-toggle-btn ${node.bypassed ? 'active' : ''}" data-action="bypass" title="Bypass node (B)">${node.bypassed ? 'Bypassed' : 'Bypass'}</button>`
+      : '';
     const peekBtnHtml = spec.peekView
       ? `<button type="button" class="peek-toggle-btn ${isPeeking ? 'active' : ''}" data-action="peek">${isPeeking ? 'Peeking' : 'Peek'}</button>`
       : '';
@@ -437,7 +464,7 @@ export class NodeInspector {
             <div class="insp-eyebrow">${LANE_LABELS[spec.lane]} · ${escapeHtml(doc.memoryDomain)}</div>
             <h3 class="insp-title">${escapeHtml(spec.title)}</h3>
           </div>
-          ${peekBtnHtml}
+          <div class="insp-head-actions">${bypassBtnHtml}${peekBtnHtml}</div>
         </div>
         ${tabsHtml}
         <div class="insp-body">${bodyHtml}</div>
@@ -460,6 +487,9 @@ export class NodeInspector {
 
     this.container.querySelector('[data-action="peek"]')?.addEventListener('click', () => {
       this.callbacks.onTogglePeek(node.id);
+    });
+    this.container.querySelector('[data-action="bypass"]')?.addEventListener('click', () => {
+      this.callbacks.onToggleBypass(node.id);
     });
 
     if (this.activeTab === 'controls') {
@@ -507,6 +537,15 @@ export class NodeInspector {
             <button type="button" data-action="pick-video" class="${state.sourceKind === 'file' ? 'active' : ''}">Video File</button>
           </div>
           <button type="button" data-action="toggle-pause">${state.paused ? 'Resume' : 'Pause'}</button>
+          <div class="btn-row">
+            <button type="button" data-step-delta="-1" ${state.webcodecsStep.totalFrames === 0 ? 'disabled' : ''}>← Step -1</button>
+            <button type="button" data-step-delta="1" ${state.webcodecsStep.totalFrames === 0 ? 'disabled' : ''}>Step +1 →</button>
+          </div>
+          <div class="status-line mono-accent" data-webcodecs-step>${escapeHtml(
+            state.webcodecsStep.totalFrames > 0
+              ? `WebCodecs · #${state.webcodecsStep.frameIndex + 1}/${state.webcodecsStep.totalFrames} · ${state.webcodecsStep.active ? (state.webcodecsStep.isKey ? 'IDR' : 'DELTA') : 'INDEXED'} · ${(state.webcodecsStep.ptsUs / 1000).toFixed(1)} ms · ${state.webcodecsStep.codec}`
+              : 'Drop an .mp4 file for frame-accurate WebCodecs ← / → stepping',
+          )}</div>
           <p class="hint">Drop any MP4/WebM directly onto the stage canvas.</p>
         `;
 
@@ -1130,6 +1169,11 @@ export class NodeInspector {
     this.container.querySelector('[data-action="toggle-pause"]')?.addEventListener('click', () => {
       this.callbacks.onTogglePause();
     });
+    for (const btn of this.container.querySelectorAll<HTMLButtonElement>('[data-step-delta]')) {
+      btn.addEventListener('click', () => {
+        this.callbacks.onStepFrame(Number(btn.dataset.stepDelta ?? 1));
+      });
+    }
     this.container.querySelector('[data-action="load-depth"]')?.addEventListener('click', () => {
       const sel = this.container.querySelector<HTMLSelectElement>('select[data-param="modelUrl"]');
       this.callbacks.onLoadDepthUrl(sel?.value ?? DEPTH_PRESETS[0].url);
@@ -1215,6 +1259,11 @@ export class NodeInspector {
     if (peekBtn) {
       peekBtn.classList.toggle('active', isPeeking);
       peekBtn.textContent = isPeeking ? 'Peeking' : 'Peek';
+    }
+    const bypassBtn = this.container.querySelector<HTMLButtonElement>('[data-action="bypass"]');
+    if (bypassBtn) {
+      bypassBtn.classList.toggle('active', Boolean(node.bypassed));
+      bypassBtn.textContent = node.bypassed ? 'Bypassed' : 'Bypass';
     }
     this.updateStatus(state);
     if (node.kind === 'outputStage') {

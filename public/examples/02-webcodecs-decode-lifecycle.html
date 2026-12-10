@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>02 · WebCodecs VideoDecoder Lifecycle — Kinoform Micro-Program</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="./index.html">← All Micro-Programs</a>
+        <a href="../#reference">Open 12-Stage Reference →</a>
+      </nav>
+
+      <div class="ex-eyebrow">MICRO-PROGRAM 02 · WEBCODECS LIFECYCLE</div>
+      <h1>VideoDecoder, Backpressure &amp; VideoFrame.close()</h1>
+      <p class="ex-lead">
+        Synthesizes 30 compressed H.264/VP9 <code>EncodedVideoChunk</code> access units in-browser, probes hardware support via <code>VideoDecoder.isConfigSupported()</code>, and decodes them with explicit <code>frame.close()</code> accounting so you can inspect coded vs. display dimensions and microsecond PTS.
+      </p>
+
+      <div class="ex-card">
+        <div class="ex-toolbar">
+          <button id="btnRun" class="primary" type="button">Run 30-Frame Encode → Decode Cycle</button>
+          <button id="btnStep" type="button" disabled>Decode Next Frame (+1)</button>
+        </div>
+
+        <div class="ex-metrics">
+          <div class="ex-metric"><span class="k">Codec</span><span class="v accent" id="mCodec">--</span></div>
+          <div class="ex-metric"><span class="k">Decoded / Closed</span><span class="v ok" id="mFrames">0 / 0</span></div>
+          <div class="ex-metric"><span class="k">Max Decode Queue</span><span class="v" id="mQueue">0</span></div>
+          <div class="ex-metric"><span class="k">Coded vs Display</span><span class="v" id="mDims">--</span></div>
+        </div>
+
+        <canvas id="preview" class="ex-stage" width="640" height="360"></canvas>
+        <pre id="log" class="ex-log" style="margin-top:12px;">Click "Run 30-Frame Encode → Decode Cycle" to exercise WebCodecs.</pre>
+      </div>
+    </main>
+
+    <script type="module">
+      const canvas = document.getElementById('preview');
+      const ctx = canvas.getContext('2d');
+      const logEl = document.getElementById('log');
+      const lines = [];
+      const log = (s) => { lines.push(s); logEl.textContent = lines.slice(-18).join('\n'); };
+
+      let encodedChunks = [];
+      let decoderConfig = null;
+      let stepIdx = 0;
+      let totalDecoded = 0;
+      let totalClosed = 0;
+      let maxQueue = 0;
+
+      async function pickCodec() {
+        for (const codec of ['avc1.42001f', 'vp09.00.31.08', 'vp8']) {
+          const cfg = { codec, width: 640, height: 360, bitrate: 1_500_000, framerate: 30 };
+          const sup = await VideoEncoder.isConfigSupported(cfg).catch(() => ({ supported: false }));
+          if (sup.supported) return cfg;
+        }
+        throw new Error('No supported VideoEncoder codec in this browser.');
+      }
+
+      async function runCycle() {
+        lines.length = 0;
+        if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') {
+          log('WebCodecs API (VideoEncoder/VideoDecoder) is unavailable in this browser.');
+          return;
+        }
+
+        const encCfg = await pickCodec();
+        document.getElementById('mCodec').textContent = encCfg.codec;
+        log(`1. VideoEncoder.isConfigSupported("${encCfg.codec}") -> TRUE`);
+
+        encodedChunks = [];
+        decoderConfig = null;
+        const srcCanvas = new OffscreenCanvas(640, 360);
+        const sctx = srcCanvas.getContext('2d');
+
+        const encoder = new VideoEncoder({
+          output(chunk, meta) {
+            if (!decoderConfig && meta?.decoderConfig) decoderConfig = meta.decoderConfig;
+            const buf = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(buf);
+            encodedChunks.push({ type: chunk.type, timestamp: chunk.timestamp, duration: chunk.duration ?? 33333, data: buf });
+          },
+          error(err) { log(`Encoder error: ${err.message}`); },
+        });
+        encoder.configure(encCfg);
+
+        for (let i = 0; i < 30; i++) {
+          sctx.fillStyle = '#171614';
+          sctx.fillRect(0, 0, 640, 360);
+          sctx.strokeStyle = '#1f5673';
+          sctx.lineWidth = 3;
+          sctx.beginPath();
+          sctx.arc(100 + i * 15, 180 + Math.sin(i * 0.35) * 60, 44, 0, Math.PI * 2);
+          sctx.stroke();
+          sctx.fillStyle = '#f4f0e8';
+          sctx.font = '600 26px monospace';
+          sctx.fillText(`FRAME #${String(i).padStart(2, '0')} · ${i === 0 || i % 15 === 0 ? 'IDR' : 'DELTA'}`, 36, 56);
+
+          const vf = new VideoFrame(srcCanvas, { timestamp: i * 33_333, duration: 33_333 });
+          try {
+            encoder.encode(vf, { keyFrame: i % 15 === 0 });
+          } finally {
+            vf.close(); // Deterministic surface release!
+          }
+        }
+        await encoder.flush();
+        encoder.close();
+        log(`2. Encoded ${encodedChunks.length} chunks (${encodedChunks.filter((c) => c.type === 'key').length} IDR keyframes).`);
+
+        const decCfg = decoderConfig ?? { codec: encCfg.codec, codedWidth: 640, codedHeight: 360 };
+        const decSupport = await VideoDecoder.isConfigSupported(decCfg);
+        log(`3. VideoDecoder.isConfigSupported("${decCfg.codec}") -> ${decSupport.supported}`);
+        stepIdx = 0;
+        document.getElementById('btnStep').disabled = false;
+        await decodeUpTo(0);
+      }
+
+      async function decodeUpTo(targetIdx) {
+        if (!decoderConfig || encodedChunks.length === 0) return;
+        // Rewind to nearest prior IDR keyframe (Chapter 01 seek rule!)
+        let idr = targetIdx;
+        while (idr > 0 && encodedChunks[idr].type !== 'key') idr--;
+
+        const targetPts = encodedChunks[targetIdx].timestamp;
+        const decoder = new VideoDecoder({
+          output(frame) {
+            totalDecoded++;
+            try {
+              document.getElementById('mDims').textContent =
+                `${frame.codedWidth}×${frame.codedHeight} / ${frame.displayWidth}×${frame.displayHeight}`;
+              if (frame.timestamp === targetPts) {
+                ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                log(`   Rendered frame #${targetIdx} (IDR rewind from #${idr}) · PTS=${frame.timestamp} us · format=${frame.format}`);
+              }
+            } finally {
+              frame.close(); // Always close in finally!
+              totalClosed++;
+              document.getElementById('mFrames').textContent = `${totalDecoded} / ${totalClosed}`;
+            }
+          },
+          error(err) { log(`Decoder error: ${err.message}`); },
+        });
+        decoder.configure(decoderConfig);
+        for (let i = idr; i <= targetIdx; i++) {
+          const c = encodedChunks[i];
+          decoder.decode(new EncodedVideoChunk(c));
+          maxQueue = Math.max(maxQueue, decoder.decodeQueueSize);
+          document.getElementById('mQueue').textContent = String(maxQueue);
+        }
+        await decoder.flush();
+        decoder.close();
+      }
+
+      document.getElementById('btnRun').addEventListener('click', () => void runCycle());
+      document.getElementById('btnStep').addEventListener('click', () => {
+        stepIdx = (stepIdx + 1) % Math.max(1, encodedChunks.length);
+        void decodeUpTo(stepIdx);
+      });
+    </script>
+  </body>
+</html>

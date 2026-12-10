@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kinoform Micro-Programs — Minimal Runnable Browser Video & WebGPU APIs</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="../">← Back to Kinoform Monograph &amp; Workbench</a>
+        <span>7 ZERO-BUILD MICRO-PROGRAMS</span>
+      </nav>
+
+      <div class="ex-eyebrow">API FIELD SPECIMENS · SINGLE-FILE VANILLA JS</div>
+      <h1>Kinoform Micro-Programs</h1>
+      <p class="ex-lead">
+        Each page below isolates one load-bearing browser video or WebGPU primitive from Kinoform in ~100–160 lines of zero-build HTML/JS. View source directly in your browser or copy-paste into your own prototype.
+      </p>
+
+      <div class="ex-grid">
+        <a class="ex-tile" href="./01-mp4-box-inspector.html">
+          <span class="num">01 · CONTAINER DEMUX</span>
+          <span class="title">ISO BMFF Box Tree &amp; +faststart Inspector</span>
+          <span class="desc">Drop any .mp4 (or synthesize one in-browser) to walk ftyp, moov, trak, stbl, avcC, stss, and mdat offsets using raw DataView.</span>
+          <span class="apis">DataView · ISO/IEC 14496-12 · +faststart</span>
+        </a>
+
+        <a class="ex-tile" href="./02-webcodecs-decode-lifecycle.html">
+          <span class="num">02 · HARDWARE CODEC</span>
+          <span class="title">VideoDecoder &amp; VideoFrame.close() Lifecycle</span>
+          <span class="desc">Round-trip encode + decode with isConfigSupported(), decodeQueueSize backpressure, microsecond PTS, and deterministic frame closing.</span>
+          <span class="apis">VideoDecoder · EncodedVideoChunk · VideoFrame</span>
+        </a>
+
+        <a class="ex-tile" href="./03-gpu-external-texture.html">
+          <span class="num">03 · ZERO-COPY GPU</span>
+          <span class="title">GPUExternalTexture Single-Turn Blit</span>
+          <span class="desc">Import a live video stream directly into WGSL with textureSampleBaseClampToEdge(), plus a toggle showing why caching breaks across rAF.</span>
+          <span class="apis">importExternalTexture · texture_external · WGSL</span>
+        </a>
+
+        <a class="ex-tile" href="./04-readback-tax-bench.html">
+          <span class="num">04 · MEMORY BUS</span>
+          <span class="title">Readback Tax A/B: Zero-Copy vs. getImageData()</span>
+          <span class="desc">Measure live p50 / p99 frame time and MB/s heap traffic comparing GPU-resident sampling against synchronous Canvas2D readback.</span>
+          <span class="apis">WebGPU vs. Canvas2D getImageData · p99 Jitter</span>
+        </a>
+
+        <a class="ex-tile" href="./05-gpu-queryset-ring.html">
+          <span class="num">05 · HARDWARE TIMING</span>
+          <span class="title">Non-Blocking 3-Slot GPUQuerySet Ring</span>
+          <span class="desc">Copy-pasteable timestamp-query ring buffer with 256-byte resolveQuerySet alignment timing a live WGSL compute shader with zero stalls.</span>
+          <span class="apis">GPUQuerySet · resolveQuerySet · MAP_READ Ring</span>
+        </a>
+
+        <a class="ex-tile" href="./06-worker-transferable.html">
+          <span class="num">06 · WORKER BOUNDARY</span>
+          <span class="title">Structured Clone vs. Zero-Copy Transferable</span>
+          <span class="desc">Compare postMessage copy latency against Transferable ArrayBuffer detachment and VideoFrame ownership transfer into a Worker.</span>
+          <span class="apis">Worker · Transferable · VideoFrame.clone()</span>
+        </a>
+
+        <a class="ex-tile" href="./07-webcodecs-encode-mp4.html">
+          <span class="num">07 · HARDWARE EXPORT</span>
+          <span class="title">Canvas → VideoEncoder → +faststart .mp4</span>
+          <span class="desc">Record an animated canvas via hardware VideoEncoder under queue backpressure and mux a seekable ISO BMFF .mp4 file with zero dependencies.</span>
+          <span class="apis">VideoEncoder · avcC · Two-Pass ISO BMFF Muxer</span>
+        </a>
+      </div>
+    </main>
+  </body>
+</html>

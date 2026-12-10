@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#f4f0e8"/>
+  <rect x="36" y="36" width="1128" height="558" fill="none" stroke="#d5cec0" stroke-width="2"/>
+  <g transform="translate(920 315)" fill="none">
+    <circle r="190" stroke="#e4ddd0" stroke-width="1.5"/>
+    <circle r="145" stroke="#d5cec0" stroke-width="1.5" stroke-dasharray="6 6"/>
+    <circle r="102" stroke="#1f5673" stroke-width="3" stroke-dasharray="120 55"/>
+    <circle r="62" stroke="#96601a" stroke-width="3" stroke-dasharray="85 40"/>
+    <circle r="18" fill="#1f5673"/>
+    <line x1="-220" y1="0" x2="220" y2="0" stroke="#d5cec0" stroke-width="1"/>
+    <line x1="0" y1="-220" x2="0" y2="220" stroke="#d5cec0" stroke-width="1"/>
+  </g>
+  <text x="88" y="132" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" letter-spacing="4" fill="#96601a" font-weight="600">OPTICAL MONOGRAPH · LIVE WEBGPU WORKBENCH</text>
+  <text x="88" y="226" font-family="Georgia, 'Times New Roman', serif" font-size="78" fill="#171614" font-weight="500">Kinoform</text>
+  <text x="88" y="294" font-family="Georgia, 'Times New Roman', serif" font-size="30" fill="#3a3731">How Video &amp; Local Neural Vision</text>
+  <text x="88" y="336" font-family="Georgia, 'Times New Roman', serif" font-size="30" fill="#3a3731">Actually Work Inside a Web Browser</text>
+  <line x1="88" y1="382" x2="620" y2="382" stroke="#d5cec0" stroke-width="2"/>
+  <text x="88" y="430" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#1f5673">10-Chapter Monograph · 12-Stage Pipeline Reference · Typed GPU Node Graph</text>
+  <text x="88" y="468" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#5b564d">WebCodecs · GPUExternalTexture · WGSL Compute · ONNX WebGPU · Fresnel Optics</text>
+  <text x="88" y="544" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" fill="#7d7669">Lesem, Hirsch &amp; Jordan (IBM, 1969) · Zero-Install Static WebGPU</text>
+</svg>

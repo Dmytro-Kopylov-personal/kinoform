@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>04 · Readback Tax A/B Benchmark — Kinoform Micro-Program</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="./index.html">← All Micro-Programs</a>
+        <a href="../#story-ch4-gpu">Read Chapter 04 in Monograph →</a>
+      </nav>
+
+      <div class="ex-eyebrow">MICRO-PROGRAM 04 · MEMORY BUS STALLS</div>
+      <h1>Readback Tax: Zero-Copy GPU vs. Canvas2D getImageData()</h1>
+      <p class="ex-lead">
+        Compares a GPU-resident frame loop against forcing synchronous <code>getImageData(0, 0, 1920, 1080)</code> + <code>putImageData()</code> every frame (`8.29 MB/frame`). Watch <code>p99</code> frame time and CPU bus traffic jump immediately when you enable readback.
+      </p>
+
+      <div class="ex-card">
+        <div class="ex-toolbar">
+          <button id="btnZero" class="active" type="button">Mode A: GPU-Only (0 MB/s readback)</button>
+          <button id="btnReadback" type="button">Mode B: Synchronous 1080p getImageData() Trap</button>
+        </div>
+
+        <div class="ex-metrics">
+          <div class="ex-metric"><span class="k">Display FPS</span><span class="v ok" id="mFps">--</span></div>
+          <div class="ex-metric"><span class="k">Frame p50 / p99</span><span class="v" id="mP99">--</span></div>
+          <div class="ex-metric"><span class="k">CPU Heap Bus</span><span class="v ok" id="mBus">0 MB/s</span></div>
+          <div class="ex-metric"><span class="k">Dropped (>20ms)</span><span class="v" id="mDrops">0</span></div>
+        </div>
+
+        <canvas id="spark" class="ex-stage" width="840" height="140"></canvas>
+        <p class="ex-note">
+          Green bars &lt; 16.7 ms; crimson spikes show synchronous GPU→CPU pipeline flushes stalling <code>requestAnimationFrame</code>.
+        </p>
+      </div>
+    </main>
+
+    <script type="module">
+      const spark = document.getElementById('spark');
+      const sctx = spark.getContext('2d');
+      const work = document.createElement('canvas');
+      work.width = 1920; work.height = 1080;
+      const wctx = work.getContext('2d');
+
+      let readback = false;
+      let lastTs = performance.now();
+      let drops = 0;
+      const ring = [];
+
+      const setMode = (rb) => {
+        readback = rb;
+        ring.length = 0;
+        drops = 0;
+        document.getElementById('btnZero').classList.toggle('active', !rb);
+        document.getElementById('btnReadback').classList.toggle('active', rb);
+      };
+      document.getElementById('btnZero').addEventListener('click', () => setMode(false));
+      document.getElementById('btnReadback').addEventListener('click', () => setMode(true));
+
+      function tick(now) {
+        const dt = now - lastTs;
+        lastTs = now;
+
+        // Draw animated 1080p frame on GPU-backed canvas
+        wctx.fillStyle = '#171614';
+        wctx.fillRect(0, 0, 1920, 1080);
+        wctx.fillStyle = '#1f5673';
+        wctx.fillRect((now * 0.4) % 1600, 320, 320, 420);
+
+        if (readback) {
+          // ANTI-PATTERN: synchronous GPU->CPU stall + 8.29 MB RGBA8 copy per frame
+          const img = wctx.getImageData(0, 0, 1920, 1080);
+          img.data[0] = (img.data[0] + 1) & 255;
+          wctx.putImageData(img, 0, 0);
+        }
+
+        ring.push(dt);
+        if (ring.length > 210) ring.shift();
+        if (dt > 20) drops++;
+
+        const sorted = [...ring].sort((a, b) => a - b);
+        const p50 = sorted[Math.floor(sorted.length * 0.5)] || 16.7;
+        const p99 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))] || 16.7;
+        const fps = 1000 / Math.max(p50, 0.1);
+        const mbPerSec = readback ? (1920 * 1080 * 4 * 2 * fps) / (1024 * 1024) : 0;
+
+        document.getElementById('mFps').textContent = fps.toFixed(1);
+        document.getElementById('mP99').textContent = `${p50.toFixed(1)} / ${p99.toFixed(1)} ms`;
+        const busEl = document.getElementById('mBus');
+        busEl.textContent = `${mbPerSec.toFixed(0)} MB/s`;
+        busEl.className = `v ${readback ? 'warn' : 'ok'}`;
+        document.getElementById('mDrops').textContent = String(drops);
+
+        // Draw sparkline
+        sctx.clearRect(0, 0, spark.width, spark.height);
+        const y60 = spark.height - (16.67 / 45) * spark.height;
+        sctx.strokeStyle = 'rgba(36, 104, 80, 0.55)';
+        sctx.beginPath(); sctx.moveTo(0, y60); sctx.lineTo(spark.width, y60); sctx.stroke();
+        for (let i = 0; i < ring.length; i++) {
+          const h = Math.min(spark.height, (ring[i] / 45) * spark.height);
+          sctx.fillStyle = ring[i] > 20 ? '#b6382b' : '#246850';
+          sctx.fillRect(i * 4, spark.height - h, 3, h);
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    </script>
+  </body>
+</html>

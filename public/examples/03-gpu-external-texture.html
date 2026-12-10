@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>03 · GPUExternalTexture Single-Turn Blit — Kinoform Micro-Program</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="./index.html">← All Micro-Programs</a>
+        <a href="../#story-ch4-gpu">Read Chapter 04 in Monograph →</a>
+      </nav>
+
+      <div class="ex-eyebrow">MICRO-PROGRAM 03 · ZERO-COPY WEBGPU INGEST</div>
+      <h1>GPUExternalTexture &amp; Single-Turn Lifetime</h1>
+      <p class="ex-lead">
+        Binds a live <code>HTMLVideoElement</code> directly to WebGPU via <code>device.importExternalTexture()</code> and samples YUV→RGB in hardware using WGSL <code>textureSampleBaseClampToEdge()</code>. Toggle "Break Lifetime" to see why caching a <code>GPUExternalTexture</code> across animation frames triggers a WebGPU validation error.
+      </p>
+
+      <div class="ex-card">
+        <div class="ex-toolbar">
+          <button id="btnStart" class="primary" type="button">Start Live Stream (Canvas Video)</button>
+          <button id="btnWebcam" type="button">Use Webcam</button>
+          <button id="btnBreak" type="button">Test Cached-Handle Expiry</button>
+        </div>
+
+        <div class="ex-metrics">
+          <div class="ex-metric"><span class="k">Status</span><span class="v accent" id="mStatus">Idle</span></div>
+          <div class="ex-metric"><span class="k">CPU Pixel Copies</span><span class="v ok">0 MB/s</span></div>
+          <div class="ex-metric"><span class="k">Frames Presented</span><span class="v" id="mCount">0</span></div>
+        </div>
+
+        <canvas id="gpuCanvas" class="ex-stage" width="640" height="360"></canvas>
+        <pre id="log" class="ex-log" style="margin-top:12px;">Click "Start Live Stream" or "Use Webcam" to run the zero-copy WGSL external texture shader.</pre>
+      </div>
+    </main>
+
+    <script type="module">
+      const logEl = document.getElementById('log');
+      const setStatus = (t, cls = 'accent') => {
+        const el = document.getElementById('mStatus');
+        el.textContent = t;
+        el.className = `v ${cls}`;
+      };
+
+      const WGSL = `
+        @group(0) @binding(0) var uSamp: sampler;
+        @group(0) @binding(1) var uVid: texture_external;
+        struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+          var p = array<vec2<f32>, 3>(vec2(-1.0, -3.0), vec2(-1.0, 1.0), vec2(3.0, 1.0));
+          var o: VsOut;
+          o.pos = vec4(p[i], 0.0, 1.0);
+          o.uv = vec2(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5);
+          return o;
+        }
+        @fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {
+          // Hardware BT.709 YUV->RGB happens transparently inside textureSampleBaseClampToEdge!
+          let c = textureSampleBaseClampToEdge(uVid, uSamp, in.uv).rgb;
+          let split = step(0.5, in.uv.x);
+          let inv = vec3(1.0) - c;
+          return vec4(mix(c, inv, split * 0.85), 1.0);
+        }
+      `;
+
+      let device, ctx, pipeline, sampler, video, rafId = 0, cachedBg = null, frames = 0;
+
+      async function initGpu() {
+        if (device) return;
+        if (!navigator.gpu) throw new Error('WebGPU is not supported in this browser.');
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter available.');
+        device = await adapter.requestDevice();
+        const canvas = document.getElementById('gpuCanvas');
+        ctx = canvas.getContext('webgpu');
+        const fmt = navigator.gpu.getPreferredCanvasFormat();
+        ctx.configure({ device, format: fmt, alphaMode: 'opaque' });
+        const mod = device.createShaderModule({ code: WGSL });
+        pipeline = device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module: mod, entryPoint: 'vs' },
+          fragment: { module: mod, entryPoint: 'fs', targets: [{ format: fmt }] },
+        });
+        sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+      }
+
+      function renderLoop() {
+        if (!video || video.readyState < 2) { rafId = requestAnimationFrame(renderLoop); return; }
+        const ext = device.importExternalTexture({ source: video });
+        const bg = device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [{ binding: 0, resource: sampler }, { binding: 1, resource: ext }],
+        });
+        cachedBg = bg; // Saved strictly to demonstrate expiry if user clicks "Test Cached-Handle Expiry"
+
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }],
+        });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bg);
+        pass.draw(3);
+        pass.end();
+        device.queue.submit([enc.finish()]);
+
+        frames++;
+        document.getElementById('mCount').textContent = String(frames);
+        rafId = requestAnimationFrame(renderLoop);
+      }
+
+      async function startSyntheticStream() {
+        await initGpu();
+        const src = document.createElement('canvas');
+        src.width = 640; src.height = 360;
+        const sctx = src.getContext('2d');
+        let t = 0;
+        const drawSrc = () => {
+          t += 0.03;
+          sctx.fillStyle = '#141311';
+          sctx.fillRect(0, 0, 640, 360);
+          for (let i = 0; i < 6; i++) {
+            sctx.strokeStyle = i % 2 === 0 ? '#1f5673' : '#d49a4c';
+            sctx.lineWidth = 4;
+            sctx.beginPath();
+            sctx.arc(320 + Math.cos(t + i) * 140, 180 + Math.sin(t * 1.3 + i) * 85, 28 + i * 8, 0, Math.PI * 2);
+            sctx.stroke();
+          }
+          requestAnimationFrame(drawSrc);
+        };
+        drawSrc();
+        video = document.createElement('video');
+        video.muted = true; video.playsInline = true;
+        video.srcObject = src.captureStream(60);
+        await video.play();
+        setStatus('Live Zero-Copy', 'ok');
+        logEl.textContent = 'Left half = raw hardware YUV->RGB importExternalTexture(). Right half = WGSL optical invert.';
+        cancelAnimationFrame(rafId);
+        renderLoop();
+      }
+
+      document.getElementById('btnStart').addEventListener('click', () => startSyntheticStream().catch((e) => setStatus(e.message, 'warn')));
+      document.getElementById('btnWebcam').addEventListener('click', async () => {
+        try {
+          await initGpu();
+          const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          video = document.createElement('video');
+          video.muted = true; video.playsInline = true;
+          video.srcObject = stream;
+          await video.play();
+          setStatus('Webcam Zero-Copy', 'ok');
+          cancelAnimationFrame(rafId);
+          renderLoop();
+        } catch (e) { setStatus(e.message, 'warn'); }
+      });
+      document.getElementById('btnBreak').addEventListener('click', async () => {
+        if (!device || !cachedBg) { logEl.textContent = 'Start the stream first.'; return; }
+        // Intentionally reuse cachedBg from a PREVIOUS JS turn inside a validation error scope:
+        device.pushErrorScope('validation');
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }],
+        });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, cachedBg);
+        pass.draw(3);
+        pass.end();
+        device.queue.submit([enc.finish()]);
+        const err = await device.popErrorScope();
+        logEl.textContent = err
+          ? `Expected WebGPU validation error caught:\n${err.message}\n\nFix: importExternalTexture() and createBindGroup() fresh inside the same JS turn before queue.submit()!`
+          : 'No error reported (try again after stream starts).';
+      });
+    </script>
+  </body>
+</html>

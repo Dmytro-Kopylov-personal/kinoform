@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>01 · ISO BMFF MP4 Box Inspector — Kinoform Micro-Program</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="./index.html">← All Micro-Programs</a>
+        <a href="../#story-ch1">Read Chapter 01 in Monograph →</a>
+      </nav>
+
+      <div class="ex-eyebrow">MICRO-PROGRAM 01 · ISO/IEC 14496-12</div>
+      <h1>Pure-JS ISO BMFF MP4 Box Inspector</h1>
+      <p class="ex-lead">
+        An MP4 file is a tree of big-endian length-prefixed boxes. Drop any local <code>.mp4</code> below—or synthesize a minimal <code>+faststart</code> MP4 in memory—to inspect every box offset, byte size, <code>avcC</code> codec string, and whether <code>moov</code> precedes <code>mdat</code>.
+      </p>
+
+      <div class="ex-card">
+        <div class="ex-toolbar">
+          <input id="fileInput" type="file" accept="video/mp4,.mp4,.m4v,.mov" />
+          <button id="btnSynth" class="primary" type="button">Generate Sample +faststart MP4</button>
+          <button id="btnBad" type="button">Generate Non-Faststart (moov at EOF)</button>
+        </div>
+
+        <div class="ex-metrics">
+          <div class="ex-metric"><span class="k">File Size</span><span class="v" id="mSize">--</span></div>
+          <div class="ex-metric"><span class="k">Layout</span><span class="v" id="mLayout">--</span></div>
+          <div class="ex-metric"><span class="k">moov Offset</span><span class="v accent" id="mMoov">--</span></div>
+          <div class="ex-metric"><span class="k">mdat Offset</span><span class="v" id="mMdat">--</span></div>
+        </div>
+
+        <pre id="out" class="ex-log">Drop an .mp4 file or click "Generate Sample +faststart MP4" to inspect its box tree...</pre>
+        <p class="ex-note">
+          Container boxes (<code>moov</code>, <code>trak</code>, <code>mdia</code>, <code>minf</code>, <code>dinf</code>, <code>stbl</code>) are walked recursively using only <code>DataView.getUint32(offset, false)</code>.
+        </p>
+      </div>
+    </main>
+
+    <script type="module">
+      const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'dinf', 'stbl', 'edts', 'moof', 'traf']);
+
+      function fourcc(bytes, off) {
+        return String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
+      }
+
+      function walkBoxes(bytes, start, end, depth, lines, topOffsets) {
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        let pos = start;
+        while (pos + 8 <= end) {
+          let size = dv.getUint32(pos, false);
+          const type = fourcc(bytes, pos + 4);
+          let hdr = 8;
+          if (size === 1 && pos + 16 <= end) {
+            size = dv.getUint32(pos + 8, false) * 4294967296 + dv.getUint32(pos + 12, false);
+            hdr = 16;
+          } else if (size === 0) {
+            size = end - pos;
+          }
+          if (size < hdr || pos + size > end) break;
+          if (depth === 0 && !(type in topOffsets)) topOffsets[type] = pos;
+
+          let extra = '';
+          if (type === 'ftyp' && size >= 12) extra = `  major="${fourcc(bytes, pos + 8)}"`;
+          if (type === 'hdlr' && size >= 20) extra = `  handler="${fourcc(bytes, pos + 16)}"`;
+          if (type === 'stss' && size >= 16) extra = `  idr_keyframes=${dv.getUint32(pos + 12, false)}`;
+          if (type === 'stsz' && size >= 20) extra = `  samples=${dv.getUint32(pos + 16, false)}`;
+          if (type === 'stco' && size >= 20) extra = `  chunks=${dv.getUint32(pos + 12, false)}, first_offset=0x${dv.getUint32(pos + 16, false).toString(16)}`;
+          if (type === 'avcC' && size >= 12) {
+            const hex = (n) => n.toString(16).padStart(2, '0');
+            extra = `  codec="avc1.${hex(bytes[pos + 9])}${hex(bytes[pos + 10])}${hex(bytes[pos + 11])}"`;
+          }
+
+          const indent = '  '.repeat(depth);
+          lines.push(`${indent}${type.padEnd(4)}  @ 0x${pos.toString(16).padStart(6, '0')}  (${size.toLocaleString()} B)${extra}`);
+
+          if (CONTAINERS.has(type)) {
+            walkBoxes(bytes, pos + hdr, pos + size, depth + 1, lines, topOffsets);
+          } else if (type === 'stsd' && pos + 16 < pos + size) {
+            // Walk sample entry inside stsd (8B header + 4B fullbox + 4B entryCount)
+            const entryStart = pos + 16;
+            const entryEnd = pos + size;
+            walkBoxes(bytes, entryStart, entryEnd, depth + 1, lines, topOffsets);
+          } else if ((type === 'avc1' || type === 'hvc1' || type === 'vp09' || type === 'av01') && pos + 86 < pos + size) {
+            // VisualSampleEntry fixed header is 78 bytes after the 8-byte box header
+            walkBoxes(bytes, pos + 86, pos + size, depth + 1, lines, topOffsets);
+          }
+          pos += size;
+        }
+      }
+
+      function inspect(buffer, label) {
+        const bytes = new Uint8Array(buffer);
+        const lines = [`# ${label}`, ''];
+        const topOffsets = {};
+        walkBoxes(bytes, 0, bytes.byteLength, 0, lines, topOffsets);
+
+        document.getElementById('mSize').textContent = `${bytes.byteLength.toLocaleString()} B`;
+        document.getElementById('mMoov').textContent = topOffsets.moov !== undefined ? `0x${topOffsets.moov.toString(16)}` : 'Missing';
+        document.getElementById('mMdat').textContent = topOffsets.mdat !== undefined ? `0x${topOffsets.mdat.toString(16)}` : 'Missing';
+
+        const layoutEl = document.getElementById('mLayout');
+        if (topOffsets.moov !== undefined && topOffsets.mdat !== undefined) {
+          const fast = topOffsets.moov < topOffsets.mdat;
+          layoutEl.textContent = fast ? '+faststart (moov first)' : 'EOF moov (extra seek)';
+          layoutEl.className = `v ${fast ? 'ok' : 'warn'}`;
+        } else {
+          layoutEl.textContent = 'Incomplete';
+          layoutEl.className = 'v warn';
+        }
+        document.getElementById('out').textContent = lines.join('\n');
+      }
+
+      function makeBox(type, payload) {
+        const out = new Uint8Array(8 + payload.byteLength);
+        new DataView(out.buffer).setUint32(0, out.byteLength, false);
+        for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+        out.set(payload, 8);
+        return out;
+      }
+
+      function concat(parts) {
+        const total = parts.reduce((s, p) => s + p.byteLength, 0);
+        const out = new Uint8Array(total);
+        let off = 0;
+        for (const p of parts) { out.set(p, off); off += p.byteLength; }
+        return out;
+      }
+
+      function synthesizeMp4(faststart) {
+        const ftyp = makeBox('ftyp', new Uint8Array([0x69,0x73,0x6f,0x6d,0,0,2,0,0x69,0x73,0x6f,0x6d,0x61,0x76,0x63,0x31]));
+        const avcC = makeBox('avcC', new Uint8Array([1, 0x64, 0x00, 0x28, 0xff, 0xe1, 0, 0]));
+        const visualHdr = new Uint8Array(78);
+        const avc1 = makeBox('avc1', concat([visualHdr, avcC]));
+        const stsd = makeBox('stsd', concat([new Uint8Array([0,0,0,0, 0,0,0,1]), avc1]));
+        const stss = makeBox('stss', new Uint8Array([0,0,0,0, 0,0,0,2, 0,0,0,1, 0,0,0,31]));
+        const stsz = makeBox('stsz', new Uint8Array([0,0,0,0, 0,0,0,16, 0,0,0,60]));
+        const mdatPayload = new Uint8Array(960);
+        const mdat = makeBox('mdat', mdatPayload);
+        const buildMoov = (chunkOffset) => {
+          const stcoBody = new Uint8Array(12);
+          const dv = new DataView(stcoBody.buffer);
+          dv.setUint32(4, 1, false);
+          dv.setUint32(8, chunkOffset, false);
+          const stco = makeBox('stco', stcoBody);
+          const stbl = makeBox('stbl', concat([stsd, stss, stsz, stco]));
+          const minf = makeBox('minf', stbl);
+          const hdlr = makeBox('hdlr', new Uint8Array([0,0,0,0, 0,0,0,0, 0x76,0x69,0x64,0x65, 0,0,0,0]));
+          const mdia = makeBox('mdia', concat([hdlr, minf]));
+          const trak = makeBox('trak', mdia);
+          return makeBox('moov', trak);
+        };
+        if (faststart) {
+          const dry = buildMoov(0);
+          const moov = buildMoov(ftyp.byteLength + dry.byteLength + 8);
+          return concat([ftyp, moov, mdat]).buffer;
+        }
+        const moov = buildMoov(ftyp.byteLength + 8);
+        return concat([ftyp, mdat, moov]).buffer;
+      }
+
+      document.getElementById('fileInput').addEventListener('change', async (e) => {
+        const f = e.target.files?.[0];
+        if (f) inspect(await f.arrayBuffer(), f.name);
+      });
+      document.getElementById('btnSynth').addEventListener('click', () => inspect(synthesizeMp4(true), 'synthetic-faststart.mp4'));
+      document.getElementById('btnBad').addEventListener('click', () => inspect(synthesizeMp4(false), 'synthetic-eof-moov.mp4'));
+      inspect(synthesizeMp4(true), 'synthetic-faststart.mp4');
+    </script>
+  </body>
+</html>

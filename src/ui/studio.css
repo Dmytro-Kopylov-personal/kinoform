@@ -2725,6 +2725,17 @@ input[type='range'] {
   cursor: pointer;
 }
 
+.insp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.patch-node.bypassed {
+  opacity: 0.56;
+  border-style: dashed;
+}
+
 .lab0-colophon {
   padding: 9px 22px;
   border-top: 1px solid var(--rule);

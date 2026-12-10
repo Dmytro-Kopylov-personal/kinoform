@@ -634,11 +634,12 @@ export class KinoformPipeline {
     const timerSlot = this.timer.beginSlot();
     let firstPassTimestampUsed = false;
 
-    // 1. Ingest video or procedural synth frame (hold frozen frameTex while paused)
+    // 1. Ingest video, WebCodecs stepped VideoFrame, or procedural synth frame
+    const wcFrame = this.source.activeWebCodecsFrame;
     const useVideo = this.source.hasReadyVideoFrame();
-    if (!isPausedHold) {
-      if (useVideo) {
-        const extTex = device.importExternalTexture({ source: this.source.video });
+    if (!isPausedHold || wcFrame) {
+      if (wcFrame || useVideo) {
+        const extTex = device.importExternalTexture({ source: wcFrame ?? this.source.video });
         const blitBg = device.createBindGroup({
           layout: this.blitExternalPipeline.getBindGroupLayout(0),
           entries: [
@@ -1470,7 +1471,8 @@ export class KinoformPipeline {
     }
 
     // 12. Dispatch async slow-lane workers AFTER fast-lane submission
-    const bitmapSource: CanvasImageSource = useVideo ? this.source.video : this.synthSnapCanvas;
+    const bitmapSource: CanvasImageSource =
+      wcFrame ?? (useVideo ? this.source.video : this.synthSnapCanvas);
     const depthBitmapSource: CanvasImageSource =
       f.depthFromRoi && f.useRoi && this.roiSnapCtx ? this.roiSnapCanvas : bitmapSource;
     const poseBitmapSource: CanvasImageSource =

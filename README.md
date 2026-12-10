@@ -2,7 +2,7 @@
 
 An interactive guide and WebGPU workbench for browser video pipelines and local neural vision models.
 
-**Live site:** [dmytro-kopylov-personal.github.io/kinoform](https://dmytro-kopylov-personal.github.io/kinoform/)
+**Live site:** [dmytro-kopylov-personal.github.io/kinoform](https://dmytro-kopylov-personal.github.io/kinoform/) · **Standalone API Micro-Programs:** [/examples/](https://dmytro-kopylov-personal.github.io/kinoform/examples/)
 
 It covers container parsing, hardware decode, zero-copy GPU textures, asynchronous ONNX WebGPU workers, optical-flow temporal warping, and multi-model VRAM cascades—both as a 10-chapter interactive monograph and as a live node graph you can rewire and benchmark directly in the browser.
 
@@ -138,10 +138,20 @@ Active in `WORKBENCH` and `STAGE` modes:
 | `Tab` | Toggle `WORKBENCH` ↔ `STAGE` |
 | `H` | Collapse / expand right inspector sidebar *(Workbench)* |
 | `C` | Toggle live 6-tile GPU Contact Sheet (`Frame \| Flow \| Depth \| Mask \| Layers`) |
+| `B` | Bypass / re-enable selected shader or simulation node (`0` GPU passes when bypassed) |
+| `Cmd/Ctrl + Z` / `Shift + Z` | Undo / redo Workbench graph edits (40-step history) |
+| `←` / `→` | Step frame-by-frame through a dropped `.mp4` via WebCodecs `VideoDecoder` (exact IDR rewind + PTS) |
 | `1`–`0` | Switch classic stage render mode (`1` Refract, `2` Contours, `3` Kaleido, `4` Depth, `5` Flow, `6` Source, `7` Split, `8` Trails, `9` Pose, `0` Mask) |
 | `Space` | Pause / resume video source |
 | `Del` / `Backspace` | Disconnect selected wire (or double-click a wire) |
 | `Esc` | Exit solo node peek / clear wire selection |
+
+### URL Deep Links
+Jump directly to any workspace, chapter, or preset:
+- `#story-ch1` … `#story-ch10-cabinet` — Specific Monograph chapter
+- `#reference` — 12-Stage Browser Video Pipeline Reference
+- `#preset=layered-optics`, `#preset=fresnel-kinoform`, `#preset=particle-wake`, `#preset=navier-stokes-fluid`, `#preset=custom-wgsl-lab`, `#preset=roi-depth-mp4` — Direct Workbench preset
+- `#patch=<base64url>` — Full serialized custom graph (including Custom WGSL code)
 
 ---
 
@@ -158,8 +168,13 @@ src/
 ├── ml/                Main-thread DepthEngine + 4 dedicated ONNX WebGPU workers & clients
 ├── graph/             8-port/18-node schema, Kahn topological compiler, slot aliasing, 11 presets
 ├── labs/              Guided Labs 00–07 definitions, node docs, and Wire X-Ray metadata
-├── media/             VideoSourceManager + WebCodecs VideoEncoder & +faststart ISO BMFF MP4 muxer
+├── media/             VideoSourceManager, WebCodecs MP4 demuxer/stepper, VideoEncoder & +faststart MP4 muxer
 └── ui/                PatchCanvas node editor, NodeInspector (with live WGSL editor), workbench styles
+public/
+├── og-card.svg        Social preview card
+└── examples/          7 zero-build standalone HTML/JS micro-programs (ISO BMFF, WebCodecs, WebGPU, Workers)
+scripts/
+└── smoke-test.mjs     Headless Chromium Playwright smoke test (run in .github/workflows/ci.yml)
 docs/
 ├── architecture/      Deep-dive specs for dual-lane engine, render graph, shaders, signal bus & MP4 muxer
 └── spike-0-benchmarks.md   GPUQuerySet instrumentation audit & recorded runs

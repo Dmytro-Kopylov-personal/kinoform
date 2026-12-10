@@ -252,9 +252,43 @@ export function compilePatchGraph(
     }
   }
 
-  // Kahn's algorithm topological sort across all active composable shader/simulation passes
+  // Kahn's algorithm topological sort across all active, non-bypassed composable shader/simulation passes
+  const primaryPassInputPort = (kind: NodeKind): string | null => {
+    switch (kind) {
+      case 'shaderEffect':
+      case 'fieldRemap':
+        return 'in';
+      case 'blendCompositor':
+        return 'a';
+      case 'customWgsl':
+        return 'tex0';
+      case 'particleSim':
+      case 'fluidSim':
+      case 'fresnelOptics':
+        return 'frame';
+      default:
+        return null;
+    }
+  };
+
+  // Helper: trace backwards through any bypassed composable nodes to the effective upstream edge
+  const traceThroughBypass = (edge: PatchEdge | null): PatchEdge | null => {
+    let curr = edge;
+    const visited = new Set<string>();
+    while (curr) {
+      const src = nodeMap.get(curr.fromNode);
+      if (!src || !src.bypassed || !isComposableKind(src.kind)) break;
+      if (visited.has(src.id)) return null;
+      visited.add(src.id);
+      const primaryPort = primaryPassInputPort(src.kind);
+      if (!primaryPort) return null;
+      curr = getIncomingEdge(src.id, primaryPort);
+    }
+    return curr;
+  };
+
   const composableNodes = graph.nodes.filter(
-    (n) => activeNodeIds.has(n.id) && isComposableKind(n.kind),
+    (n) => activeNodeIds.has(n.id) && isComposableKind(n.kind) && !n.bypassed,
   );
   const composableIdSet = new Set(composableNodes.map((n) => n.id));
   const inDegree = new Map<string, number>();
@@ -265,11 +299,15 @@ export function compilePatchGraph(
     adj.set(n.id, []);
   }
 
-  for (const edge of graph.edges) {
-    if (!activeEdgeIds.has(edge.id)) continue;
-    if (composableIdSet.has(edge.fromNode) && composableIdSet.has(edge.toNode)) {
-      adj.get(edge.fromNode)!.push(edge.toNode);
-      inDegree.set(edge.toNode, (inDegree.get(edge.toNode) ?? 0) + 1);
+  for (const node of composableNodes) {
+    const incoming = incomingByNode.get(node.id) ?? [];
+    for (const rawEdge of incoming) {
+      if (!activeEdgeIds.has(rawEdge.id) || rawEdge.toPort === 'mod') continue;
+      const effectiveEdge = traceThroughBypass(rawEdge);
+      if (effectiveEdge && composableIdSet.has(effectiveEdge.fromNode)) {
+        adj.get(effectiveEdge.fromNode)!.push(node.id);
+        inDegree.set(node.id, (inDegree.get(node.id) ?? 0) + 1);
+      }
     }
   }
 
@@ -313,14 +351,19 @@ export function compilePatchGraph(
     lastConsumerStep.set(topoOrder[i].id, i);
   }
   const finalSinkStep = topoOrder.length;
-  for (const edge of graph.edges) {
-    if (!activeEdgeIds.has(edge.id) || !stepByNodeId.has(edge.fromNode)) continue;
-    const consumerStep = stepByNodeId.has(edge.toNode)
-      ? stepByNodeId.get(edge.toNode)!
-      : finalSinkStep;
-    const prev = lastConsumerStep.get(edge.fromNode) ?? 0;
-    if (consumerStep > prev) {
-      lastConsumerStep.set(edge.fromNode, consumerStep);
+  for (const node of graph.nodes) {
+    if (!activeNodeIds.has(node.id)) continue;
+    if (isComposableKind(node.kind) && node.bypassed) continue;
+    const consumerStep = stepByNodeId.has(node.id) ? stepByNodeId.get(node.id)! : finalSinkStep;
+    const incoming = incomingByNode.get(node.id) ?? [];
+    for (const rawEdge of incoming) {
+      if (!activeEdgeIds.has(rawEdge.id) || rawEdge.toPort === 'mod') continue;
+      const eff = traceThroughBypass(rawEdge);
+      if (!eff || !stepByNodeId.has(eff.fromNode)) continue;
+      const prev = lastConsumerStep.get(eff.fromNode) ?? 0;
+      if (consumerStep > prev) {
+        lastConsumerStep.set(eff.fromNode, consumerStep);
+      }
     }
   }
 
@@ -361,7 +404,8 @@ export function compilePatchGraph(
     assignedPoolSlot.set(node.id, slot);
   }
 
-  const resolveInputRef = (edge: PatchEdge | null): CompiledPassInputRef | null => {
+  const resolveInputRef = (rawEdge: PatchEdge | null): CompiledPassInputRef | null => {
+    const edge = traceThroughBypass(rawEdge);
     if (!edge) return null;
     const src = nodeMap.get(edge.fromNode);
     if (!src) return null;

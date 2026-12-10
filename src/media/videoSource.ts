@@ -1,9 +1,11 @@
 import type { SourceKind } from '../types';
+import { WebCodecsFrameStepper, type WebCodecsStepInfo } from './webcodecsPlayer';
 
 export class VideoSourceManager {
   kind: SourceKind = 'synth';
   paused = false;
   readonly video: HTMLVideoElement;
+  readonly webcodecsStepper = new WebCodecsFrameStepper();
   private stream: MediaStream | null = null;
   private objectUrl: string | null = null;
   private switchGen = 0;
@@ -78,6 +80,23 @@ export class VideoSourceManager {
     }
     this.kind = 'file';
     this.paused = false;
+    // Also index MP4 boxes in background for frame-accurate WebCodecs stepping (<- / ->)
+    void this.webcodecsStepper.loadMp4File(file);
+  }
+
+  async stepFrame(delta: number): Promise<WebCodecsStepInfo | null> {
+    if (this.kind !== 'file' || !this.webcodecsStepper.isLoaded) return null;
+    this.paused = true;
+    this.video.pause();
+    return this.webcodecsStepper.step(delta);
+  }
+
+  getWebCodecsInfo(): WebCodecsStepInfo {
+    return this.webcodecsStepper.getInfo();
+  }
+
+  get activeWebCodecsFrame(): VideoFrame | null {
+    return this.kind === 'file' ? this.webcodecsStepper.frame : null;
   }
 
   togglePause(): boolean {
@@ -86,6 +105,7 @@ export class VideoSourceManager {
       if (this.paused) {
         this.video.pause();
       } else {
+        this.webcodecsStepper.deactivate();
         void this.video.play();
       }
     }
@@ -93,6 +113,9 @@ export class VideoSourceManager {
   }
 
   hasReadyVideoFrame(): boolean {
+    if (this.kind === 'file' && this.webcodecsStepper.isActive) {
+      return true;
+    }
     return (
       this.kind !== 'synth' &&
       this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
@@ -102,6 +125,7 @@ export class VideoSourceManager {
   }
 
   private releaseMedia(): void {
+    this.webcodecsStepper.clear();
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.stop();
       this.stream = null;

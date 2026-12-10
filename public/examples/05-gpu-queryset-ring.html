@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>05 · Non-Blocking GPUQuerySet Ring Timer — Kinoform Micro-Program</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="./index.html">← All Micro-Programs</a>
+        <a href="../#workbench">Open Workbench Telemetry →</a>
+      </nav>
+
+      <div class="ex-eyebrow">MICRO-PROGRAM 05 · HARDWARE GPU PROFILING</div>
+      <h1>Non-Blocking 3-Slot GPUQuerySet Ring (256 B Alignment)</h1>
+      <p class="ex-lead">
+        Profiles a live WGSL compute shader directly on GPU hardware using <code>timestamp-query</code> without ever blocking the animation loop. Uses a 3-slot ring buffer with 256-byte <code>resolveQuerySet</code> destination offsets required by the WebGPU specification.
+      </p>
+
+      <div class="ex-card">
+        <div class="ex-toolbar">
+          <button id="btnStart" class="primary" type="button">Start GPU Profiler</button>
+          <label style="font-family:var(--mono);font-size:11px;">
+            Compute Workload:
+            <select id="selWork">
+              <option value="1">1× (64k ops)</option>
+              <option value="8" selected>8× (512k ops)</option>
+              <option value="32">32× (2M ops)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="ex-metrics">
+          <div class="ex-metric"><span class="k">timestamp-query</span><span class="v accent" id="mSup">--</span></div>
+          <div class="ex-metric"><span class="k">GPU Pass Mean</span><span class="v ok" id="mGpu">-- ms</span></div>
+          <div class="ex-metric"><span class="k">Last Raw Delta</span><span class="v" id="mRaw">-- us</span></div>
+          <div class="ex-metric"><span class="k">Completed Reads</span><span class="v" id="mReads">0</span></div>
+        </div>
+
+        <pre id="log" class="ex-log">Click "Start GPU Profiler" to measure hardware compute execution time via GPUQuerySet.</pre>
+      </div>
+    </main>
+
+    <script type="module">
+      const logEl = document.getElementById('log');
+      const RING = 3, STRIDE = 256; // WebGPU spec: resolveQuerySet destinationOffset must be 256-byte aligned
+
+      const WGSL = `
+        @group(0) @binding(0) var<storage, read_write> data: array<f32>;
+        @group(0) @binding(1) var<uniform> iters: u32;
+        @compute @workgroup_size(256)
+        fn csMain(@builtin(global_invocation_id) gid: vec3<u32>) {
+          let i = gid.x;
+          if (i >= arrayLength(&data)) { return; }
+          var x = f32(i) * 0.001 + 0.1;
+          for (var k = 0u; k < iters * 64u; k = k + 1u) {
+            x = sin(x) * cos(x) + 0.5;
+          }
+          data[i] = x;
+        }
+      `;
+
+      let running = false;
+      document.getElementById('btnStart').addEventListener('click', async () => {
+        if (running) return;
+        if (!navigator.gpu) { logEl.textContent = 'WebGPU unavailable in this browser.'; return; }
+        const adapter = await navigator.gpu.requestAdapter();
+        const hasTs = Boolean(adapter?.features.has('timestamp-query'));
+        document.getElementById('mSup').textContent = hasTs ? 'SUPPORTED' : 'UNAVAILABLE';
+        document.getElementById('mSup').className = `v ${hasTs ? 'ok' : 'warn'}`;
+        if (!adapter || !hasTs) {
+          logEl.textContent = 'Adapter does not expose "timestamp-query" (Chrome/Edge 113+ required; Safari/Firefox often restrict it).';
+          return;
+        }
+
+        const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
+        const pipe = device.createComputePipeline({
+          layout: 'auto',
+          compute: { module: device.createShaderModule({ code: WGSL }), entryPoint: 'csMain' },
+        });
+        const dataBuf = device.createBuffer({ size: 65536 * 4, usage: GPUBufferUsage.STORAGE });
+        const uBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const bg = device.createBindGroup({
+          layout: pipe.getBindGroupLayout(0),
+          entries: [{ binding: 0, resource: { buffer: dataBuf } }, { binding: 1, resource: { buffer: uBuf } }],
+        });
+
+        // 3-slot timestamp ring buffer
+        const querySet = device.createQuerySet({ type: 'timestamp', count: RING * 2 });
+        const resolveBuf = device.createBuffer({ size: RING * STRIDE, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+        const readBufs = Array.from({ length: RING }, () => device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }));
+        const inFlight = [false, false, false];
+        let slotIdx = 0, emaMs = null, reads = 0;
+
+        running = true;
+        logEl.textContent = 'Running 3-slot non-blocking GPUQuerySet ring (256-byte resolve stride). Change workload dropdown to see GPU microseconds respond live.';
+
+        function frame() {
+          const mult = Number(document.getElementById('selWork').value);
+          device.queue.writeBuffer(uBuf, 0, new Uint32Array([mult, 0, 0, 0]));
+
+          const slot = inFlight[slotIdx] ? -1 : slotIdx;
+          if (slot >= 0) slotIdx = (slotIdx + 1) % RING;
+
+          const enc = device.createCommandEncoder();
+          const pass = enc.beginComputePass(
+            slot >= 0 ? { timestampWrites: { querySet, beginningOfPassWriteIndex: slot * 2, endOfPassWriteIndex: slot * 2 + 1 } } : undefined,
+          );
+          pass.setPipeline(pipe);
+          pass.setBindGroup(0, bg);
+          pass.dispatchWorkgroups(65536 / 256);
+          pass.end();
+
+          if (slot >= 0) {
+            enc.resolveQuerySet(querySet, slot * 2, 2, resolveBuf, slot * STRIDE);
+            enc.copyBufferToBuffer(resolveBuf, slot * STRIDE, readBufs[slot], 0, 16);
+          }
+          device.queue.submit([enc.finish()]);
+
+          if (slot >= 0) {
+            inFlight[slot] = true;
+            const b = readBufs[slot];
+            b.mapAsync(GPUMapMode.READ).then(() => {
+              const raw = new BigUint64Array(b.getMappedRange());
+              const deltaUs = Number(raw[1] - raw[0]) / 1000;
+              b.unmap();
+              inFlight[slot] = false;
+              reads++;
+              const ms = deltaUs / 1000;
+              emaMs = emaMs === null ? ms : emaMs * 0.85 + ms * 0.15;
+              document.getElementById('mGpu').textContent = `${emaMs.toFixed(3)} ms`;
+              document.getElementById('mRaw').textContent = `${deltaUs.toFixed(0)} us`;
+              document.getElementById('mReads').textContent = String(reads);
+            });
+          }
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      });
+    </script>
+  </body>
+</html>

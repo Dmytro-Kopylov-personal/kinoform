@@ -445,6 +445,7 @@ export interface PatchNode {
   x: number;
   y: number;
   params: Record<string, string | number | boolean>;
+  bypassed?: boolean;
 }
 
 export interface PatchEdge {
@@ -851,6 +852,19 @@ export function moveNode(
   };
 }
 
+export function toggleNodeBypass(graph: PatchGraph, nodeId: string): PatchGraph {
+  let changed = false;
+  const nextNodes = graph.nodes.map((node) => {
+    if (node.id !== nodeId) return node;
+    if (node.kind === 'videoSource' || node.kind === 'outputStage' || node.kind === 'mp4Export') {
+      return node;
+    }
+    changed = true;
+    return { ...node, bypassed: !node.bypassed };
+  });
+  return changed ? { ...graph, nodes: nextNodes } : graph;
+}
+
 export function serializeGraph(graph: PatchGraph): string {
   return JSON.stringify(graph, null, 2);
 }
@@ -920,6 +934,7 @@ export function deserializeGraph(json: string): PatchGraph {
       x: clampNum(x, -10000, 10000),
       y: clampNum(y, -10000, 10000),
       params: validatedParams,
+      ...(rawNode.bypassed === true ? { bypassed: true } : {}),
     });
   }
 

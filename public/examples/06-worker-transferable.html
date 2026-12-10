@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>06 · Worker Structured Clone vs. Transferable — Kinoform Micro-Program</title>
+    <link rel="stylesheet" href="./shared.css" />
+  </head>
+  <body>
+    <main class="ex-wrap">
+      <nav class="ex-nav">
+        <a href="./index.html">← All Micro-Programs</a>
+        <a href="../#story-ch3-threads">Read Chapter 03 in Monograph →</a>
+      </nav>
+
+      <div class="ex-eyebrow">MICRO-PROGRAM 06 · THREAD BOUNDARIES</div>
+      <h1>Structured Clone vs. Zero-Copy Transferable &amp; VideoFrame</h1>
+      <p class="ex-lead">
+        Sends a 16 MB <code>Float32Array</code> (equivalent to one 1080p FP32 neural input tensor) across a Web Worker boundary via structured clone vs. <code>postMessage(msg, [buf])</code> ownership transfer—plus transfers a hardware <code>VideoFrame</code> handle with zero pixel copy.
+      </p>
+
+      <div class="ex-card">
+        <div class="ex-toolbar">
+          <button id="btnClone" type="button">1. Send 16 MB via Structured Clone (Copy)</button>
+          <button id="btnTransfer" class="primary" type="button">2. Send 16 MB via Transferable (Zero-Copy)</button>
+          <button id="btnVideoFrame" type="button">3. Transfer VideoFrame Handle</button>
+        </div>
+
+        <div class="ex-metrics">
+          <div class="ex-metric"><span class="k">Clone Post Time</span><span class="v warn" id="mClone">-- ms</span></div>
+          <div class="ex-metric"><span class="k">Transfer Post Time</span><span class="v ok" id="mXfer">-- ms</span></div>
+          <div class="ex-metric"><span class="k">Sender byteLength After</span><span class="v accent" id="mDetached">--</span></div>
+          <div class="ex-metric"><span class="k">VideoFrame Transfer</span><span class="v ok" id="mVf">--</span></div>
+        </div>
+
+        <pre id="log" class="ex-log">Click any button above to measure real cross-thread transfer overhead.</pre>
+      </div>
+    </main>
+
+    <script type="module">
+      const logEl = document.getElementById('log');
+      const lines = [];
+      const log = (s) => { lines.push(s); logEl.textContent = lines.slice(-16).join('\n'); };
+
+      const workerCode = `
+        self.onmessage = (e) => {
+          const { kind, sentAt, buf, frame } = e.data;
+          const arriveMs = performance.now() - sentAt;
+          if (kind === 'videoframe' && frame) {
+            const info = frame.codedWidth + 'x' + frame.codedHeight + ' (format=' + frame.format + ')';
+            frame.close(); // Worker owns the transferred handle and MUST close it!
+            self.postMessage({ kind, arriveMs, info });
+            return;
+          }
+          self.postMessage({ kind, arriveMs, bytes: buf.byteLength });
+        };
+      `;
+      const worker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' })));
+
+      worker.onmessage = (e) => {
+        const { kind, bytes, info } = e.data;
+        if (kind === 'videoframe') {
+          document.getElementById('mVf').textContent = info;
+          log(`Worker received transferred VideoFrame ${info} and called frame.close().`);
+        } else {
+          log(`Worker received ${(bytes / (1024 * 1024)).toFixed(1)} MB (${kind}).`);
+        }
+      };
+
+      document.getElementById('btnClone').addEventListener('click', () => {
+        const arr = new Float32Array(4 * 1024 * 1024); // 16 MB
+        const t0 = performance.now();
+        worker.postMessage({ kind: 'clone', sentAt: t0, buf: arr.buffer });
+        const dt = performance.now() - t0;
+        document.getElementById('mClone').textContent = `${dt.toFixed(2)} ms`;
+        document.getElementById('mDetached').textContent = `${(arr.byteLength / (1024 * 1024)).toFixed(1)} MB (copied)`;
+        log(`Structured clone postMessage() blocked main thread for ${dt.toFixed(2)} ms; sender still holds 16.0 MB.`);
+      });
+
+      document.getElementById('btnTransfer').addEventListener('click', () => {
+        const arr = new Float32Array(4 * 1024 * 1024); // 16 MB
+        const t0 = performance.now();
+        worker.postMessage({ kind: 'transfer', sentAt: t0, buf: arr.buffer }, [arr.buffer]);
+        const dt = performance.now() - t0;
+        document.getElementById('mXfer').textContent = `${dt.toFixed(3)} ms`;
+        document.getElementById('mDetached').textContent = `${arr.byteLength} B (detached!)`;
+        log(`Transferable postMessage() moved 16 MB ownership in ${dt.toFixed(3)} ms; sender byteLength is now 0.`);
+      });
+
+      document.getElementById('btnVideoFrame').addEventListener('click', () => {
+        if (typeof VideoFrame === 'undefined') { log('VideoFrame API unavailable in this browser.'); return; }
+        const c = new OffscreenCanvas(1280, 720);
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#1f5673'; ctx.fillRect(0, 0, 1280, 720);
+        const frame = new VideoFrame(c, { timestamp: 0 });
+        const t0 = performance.now();
+        worker.postMessage({ kind: 'videoframe', sentAt: t0, frame }, [frame]);
+        const dt = performance.now() - t0;
+        log(`Transferred 1280×720 VideoFrame handle in ${dt.toFixed(3)} ms (zero pixel copy; sender handle detached).`);
+      });
+    </script>
+  </body>
+</html>

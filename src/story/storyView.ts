@@ -3296,6 +3296,13 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               >
                 Open 12-Stage Reference
               </button>
+              <a
+                class="story-cta-secondary"
+                href="./examples/index.html"
+                style="text-decoration:none;display:inline-flex;align-items:center;"
+              >
+                7 Standalone Micro-Programs →
+              </a>
             </div>
           </div>
 

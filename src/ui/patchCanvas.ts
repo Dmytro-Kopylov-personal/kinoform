@@ -460,6 +460,7 @@ export class PatchCanvas {
     card.className = 'patch-node';
     if (isSelected) card.classList.add('selected');
     if (!isActive) card.classList.add('inactive');
+    if (node.bypassed) card.classList.add('bypassed');
     if (isPeeking) card.classList.add('peeking');
 
     card.dataset.nodeId = node.id;
