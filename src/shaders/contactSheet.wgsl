@@ -76,6 +76,11 @@ fn tileKind(idx: u32) -> u32 {
 
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
+  if (u.mode == 2u) {
+    // Raw un-tonemapped passthrough (used for ROI neural cascade OffscreenCanvas snapshots)
+    let raw = textureSampleLevel(uTile0, uSamp, in.uv, 0.0).rgb;
+    return vec4<f32>(clamp(raw, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+  }
   if (u.mode == 0u) {
     let col = textureSampleLevel(uTile0, uSamp, in.uv, 0.0).rgb;
     return vec4<f32>(toneMap(col), 1.0);

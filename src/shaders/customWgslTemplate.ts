@@ -88,5 +88,5 @@ fn shade(uv: vec2<f32>) -> vec4<f32> {
 }`;
 
 export function assembleCustomWgsl(userCode: string): string {
-  return `${CUSTOM_WGSL_PRELUDE}\n${userCode}\n${CUSTOM_WGSL_POSTLUDE}`;
+  return `${CUSTOM_WGSL_PRELUDE}${userCode}\n${CUSTOM_WGSL_POSTLUDE}`;
 }

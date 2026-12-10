@@ -78,7 +78,7 @@ Models are fetched on demand from Hugging Face (or loaded locally via drag-and-d
 
 | Model | Field Type | Role |
 |---|---|---|
-| [**Depth Anything V2 Small**](https://huggingface.co/onnx-community/depth-anything-v2-small) (`fp16` ONNX) | `DepthField` (`rgba16float`, `320×180`) | Monocular depth (`224` / `252` / `392` / `518 px`); supports `worker-isolated`, `zero-copy` (main-thread IO binding), and `naive-cpu` (deliberate readback comparison). |
+| [**Depth Anything V2 Small**](https://huggingface.co/onnx-community/depth-anything-v2-small) (`fp16` ONNX) | `DepthField` (`rgba16float`, `320×180`) | Monocular depth (`224` / `252` / `280` / `336` / `392` / `518 px`); supports `worker-isolated`, `zero-copy` (main-thread IO binding), and `naive-cpu` (deliberate readback comparison). |
 | [**MODNet**](https://huggingface.co/Xenova/modnet) | `MaskField` (`rgba16float`, `320×180`) | Foreground alpha matting (`256`–`512 px`). |
 | [**MoveNet SinglePose Lightning**](https://huggingface.co/onnx-community/movenet-lightning-web) | `PointBuffer` (`272 B`) | 17-keypoint 2D body pose driving vector/particle fields. |
 | [**YOLOv8n**](https://huggingface.co/Kalray/yolov8) (COCO) | `BoxBuffer` (`256 B`) | Up to 8 detections driving `roiCrop.wgsl` (`320×320` VRAM crop) and target-locked refraction. |

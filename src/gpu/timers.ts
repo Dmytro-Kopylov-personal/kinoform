@@ -18,6 +18,11 @@ export interface TimerFrameSession {
   finalPassWrites?: GPURenderPassTimestampWrites;
   passNames: string[];
   allocatePass(name: string): GPUComputePassTimestampWrites | undefined;
+  allocateSpan(name: string): {
+    beginWrites?: GPUComputePassTimestampWrites;
+    endWrites?: GPUComputePassTimestampWrites;
+    endRenderWrites?: GPURenderPassTimestampWrites;
+  };
   allocateRenderPass(name: string): GPURenderPassTimestampWrites | undefined;
 }
 
@@ -31,6 +36,7 @@ export class GpuPassTimer {
   private slotIndex = 0;
   private latestMs: number | null = null;
   private readonly latestNodeMs = new Map<string, number>();
+  private destroyed = false;
 
   constructor(device: GPUDevice, supported: boolean) {
     this.supported = supported;
@@ -69,9 +75,10 @@ export class GpuPassTimer {
       slot: -1,
       passNames: [],
       allocatePass: () => undefined,
+      allocateSpan: () => ({}),
       allocateRenderPass: () => undefined,
     };
-    if (!this.supported || !this.querySet) {
+    if (this.destroyed || !this.supported || !this.querySet) {
       return noop;
     }
     const slot = this.slotIndex;
@@ -114,6 +121,24 @@ export class GpuPassTimer {
           endOfPassWriteIndex: pair.endIdx,
         };
       },
+      allocateSpan: (name: string) => {
+        const pair = allocIndices(name);
+        if (!pair) return {};
+        return {
+          beginWrites: {
+            querySet,
+            beginningOfPassWriteIndex: pair.beginIdx,
+          },
+          endWrites: {
+            querySet,
+            endOfPassWriteIndex: pair.endIdx,
+          },
+          endRenderWrites: {
+            querySet,
+            endOfPassWriteIndex: pair.endIdx,
+          },
+        };
+      },
       allocateRenderPass: (name: string) => {
         const pair = allocIndices(name);
         if (!pair) return undefined;
@@ -129,7 +154,7 @@ export class GpuPassTimer {
   /** Encodes resolve + copy into the slot's staging buffer before queue.submit. */
   resolve(encoder: GPUCommandEncoder, session: TimerFrameSession): void {
     const slot = session.slot;
-    if (!this.supported || slot < 0 || !this.querySet || !this.resolveBuf) return;
+    if (this.destroyed || !this.supported || slot < 0 || !this.querySet || !this.resolveBuf) return;
     const base = slot * QUERIES_PER_SLOT;
     const count = 2 + session.passNames.length * 2;
     const dstOffset = slot * RESOLVE_STRIDE;
@@ -140,13 +165,18 @@ export class GpuPassTimer {
   /** Kicks off an async readback after queue.submit without blocking the frame loop. */
   scheduleRead(session: TimerFrameSession): void {
     const slot = session.slot;
-    if (!this.supported || slot < 0) return;
+    if (this.destroyed || !this.supported || slot < 0) return;
     const buf = this.readbackBufs[slot];
     const passNames = [...session.passNames];
     this.inFlight[slot] = true;
     buf
       .mapAsync(GPUMapMode.READ)
       .then(() => {
+        if (this.destroyed) {
+          try { buf.unmap(); } catch { /* already destroyed */ }
+          this.inFlight[slot] = false;
+          return;
+        }
         const raw = new BigUint64Array(buf.getMappedRange());
         const startNs = raw[0];
         const endNs = raw[1];
@@ -190,8 +220,12 @@ export class GpuPassTimer {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.querySet?.destroy();
+    this.querySet = null;
     this.resolveBuf?.destroy();
+    this.resolveBuf = null;
     for (const b of this.readbackBufs) b.destroy();
+    this.readbackBufs = [];
   }
 }

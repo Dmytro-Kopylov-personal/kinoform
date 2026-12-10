@@ -35,6 +35,8 @@ export class SignalModulationBus {
   private audioStream: MediaStream | null = null;
   private audioFreqBuf: Uint8Array<ArrayBuffer> | null = null;
   private audioActive = false;
+  private audioStarting = false;
+  private destroyed = false;
 
   // Smoothed outputs keyed by signalExtractor nodeId
   private readonly smoothed = new Map<string, number>();
@@ -69,27 +71,51 @@ export class SignalModulationBus {
   }
 
   async toggleAudioMic(): Promise<boolean> {
+    if (this.audioStarting) return this.audioActive;
     if (this.audioActive) {
       this.stopAudio();
       return false;
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      video: false,
-    });
-    const ctx = new AudioContext();
-    const src = ctx.createMediaStreamSource(stream);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.72;
-    src.connect(analyser);
+    this.audioStarting = true;
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        video: false,
+      });
+      if (this.destroyed) {
+        for (const t of stream.getTracks()) t.stop();
+        return false;
+      }
+      const ctx = new AudioContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      if (this.destroyed) {
+        for (const t of stream.getTracks()) t.stop();
+        void ctx.close();
+        return false;
+      }
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      src.connect(analyser);
 
-    this.audioStream = stream;
-    this.audioCtx = ctx;
-    this.analyser = analyser;
-    this.audioFreqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-    this.audioActive = true;
-    return true;
+      this.audioStream = stream;
+      this.audioCtx = ctx;
+      this.analyser = analyser;
+      this.audioFreqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+      this.audioActive = true;
+      return true;
+    } catch (err) {
+      if (stream) {
+        for (const t of stream.getTracks()) t.stop();
+      }
+      throw err;
+    } finally {
+      this.audioStarting = false;
+    }
   }
 
   stopAudio(): void {
@@ -122,6 +148,7 @@ export class SignalModulationBus {
     depthTex: GPUTexture,
     extractors: readonly CompiledSignalExtractor[],
   ): number {
+    if (this.destroyed) return -1;
     const needsGpu = extractors.some(
       (ex) => ex.source === 'flowEnergy' || ex.source === 'depthCentroid',
     );
@@ -151,14 +178,26 @@ export class SignalModulationBus {
   }
 
   scheduleReductionRead(slot: number): void {
-    if (slot < 0) return;
+    if (this.destroyed || slot < 0) return;
     const buf = this.readbackBufs[slot];
     this.inFlight[slot] = true;
     buf
       .mapAsync(GPUMapMode.READ)
       .then(() => {
+        if (this.destroyed) {
+          try { buf.unmap(); } catch { /* already destroyed */ }
+          this.inFlight[slot] = false;
+          return;
+        }
         const view = new Float32Array(buf.getMappedRange());
-        this.gpuStats = [view[0], view[1], view[2], view[3]];
+        const safe = (v: number, fallback: number, hi: number): number =>
+          Number.isFinite(v) ? Math.max(0, Math.min(hi, v)) : fallback;
+        this.gpuStats = [
+          safe(view[0], this.gpuStats[0], 2.0),
+          safe(view[1], this.gpuStats[1], 2.0),
+          safe(view[2], this.gpuStats[2], 1.0),
+          safe(view[3], this.gpuStats[3], 1.0),
+        ];
         buf.unmap();
         this.inFlight[slot] = false;
       })
@@ -213,8 +252,8 @@ export class SignalModulationBus {
         case 'poseJoint': {
           const base = Math.max(0, Math.min(16, ex.jointIndex)) * 4;
           const conf = this.latestPosePoints[base + 2];
-          const speed = this.latestPosePoints[base + 3];
-          const elev = 1.0 - this.latestPosePoints[base + 1];
+          const speed = Math.max(0, this.latestPosePoints[base + 3]);
+          const elev = Math.max(0, Math.min(1, 1.0 - this.latestPosePoints[base + 1]));
           rawNorm = conf > 0.2 ? Math.min(1, speed * 5.0 + elev * 0.45) : 0;
           break;
         }
@@ -236,11 +275,14 @@ export class SignalModulationBus {
           break;
       }
 
-      const target = ex.minOut + rawNorm * (ex.maxOut - ex.minOut);
-      const prev = this.smoothed.get(ex.nodeId);
+      const safeNorm = Number.isFinite(rawNorm) ? Math.max(0, Math.min(1, rawNorm)) : 0;
+      const target = ex.minOut + safeNorm * (ex.maxOut - ex.minOut);
+      const prevRaw = this.smoothed.get(ex.nodeId);
+      const prev = prevRaw !== undefined && Number.isFinite(prevRaw) ? prevRaw : undefined;
       const next = prev === undefined ? target : prev + (target - prev) * ex.smoothing;
-      this.smoothed.set(ex.nodeId, next);
-      out[ex.nodeId] = next;
+      const safeNext = Number.isFinite(next) ? next : ex.minOut;
+      this.smoothed.set(ex.nodeId, safeNext);
+      out[ex.nodeId] = safeNext;
     }
 
     for (const k of this.smoothed.keys()) {
@@ -251,6 +293,7 @@ export class SignalModulationBus {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.stopAudio();
     this.statsBuf.destroy();
     for (const b of this.readbackBufs) b.destroy();

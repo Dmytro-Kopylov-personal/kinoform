@@ -64,7 +64,7 @@ This document specifies the exact mathematical formulation, uniform buffer byte 
 ## 4. 65,536-Particle Compute & Instanced Splat Simulation (`particles.wgsl`)
 
 - **File:** [`src/shaders/particles.wgsl`](../../src/shaders/particles.wgsl)
-- **Storage Buffer:** `65,536 × 32 bytes = 2,097,152 bytes (2.09 MB)`
+- **Storage Buffer:** `65,536 × 32 bytes = 2,097,152 bytes (2.10 MB / 2.00 MiB)`
   ```wgsl
   struct Particle {
     posLife: vec4<f32>, // (x, y, life [0..1], seed)
@@ -77,7 +77,7 @@ This document specifies the exact mathematical formulation, uniform buffer byte 
      - Advects each particle by `OpticalFlow`: $\mathbf{v} \mathrel{+}= 3.2\,g_{\text{flow}}\,\mathbf{f}(\mathbf{p})$.
      - Applies tangential depth-contour swirl: $\mathbf{v} \mathrel{+}= 0.28\,k_{\text{turb}}(-\partial z/\partial y,\;\partial z/\partial x)$.
      - Applies rotational vortex dipoles around MoveNet keypoints `{0: nose, 9: left wrist, 10: right wrist}` whenever confidence $> 0.25$:
-       $$\mathbf{F}_{\text{vortex}} = \frac{(-\Delta y,\;\Delta x)}{\|\Delta \mathbf{p}\|^2 + 0.004}\cdot 0.00055\,(1 + 4 v_{\text{joint}})$$
+       $$\mathbf{F}_{\text{vortex}} = \frac{(-\Delta y,\;\Delta x)}{\|\Delta \mathbf{p}\|^2 + 0.004}\cdot 0.00055\,(1 + 4 v_{\text{joint}})\,g_{\text{flow}}$$
      - Adds analytic curl noise, viscous damping (`0.92`), speed clamp (`0.35`), and respawns expired particles biased toward `MaskField` foreground pixels.
   3. **`vsParticle / fsParticle` (`draw(6, 65536)`):** Renders 65,536 camera-facing quads directly into `particleTrailTex[next]` (`loadOp: 'load'`) using hardware additive blending (`srcFactor: 'one', dstFactor: 'one'`) and Gaussian disk falloff $\exp(-3.2 r^2)$ — **zero atomic write contention**.
 
@@ -94,7 +94,7 @@ Solves $\frac{\partial \mathbf{u}}{\partial t} + (\mathbf{u} \cdot \nabla)\mathb
 2. **`csDivergence`:** Central difference $D_{i,j} = \tfrac{1}{2}\big((u_{i+1,j}^x - u_{i-1,j}^x) + (u_{i,j+1}^y - u_{i,j-1}^y)\big)$.
 3. **`csJacobiPressure` (8 iterations ping-pong):** Solves $\nabla^2 p = D$ via $p_{i,j}^{(k+1)} = \tfrac{1}{4}\big(p_{i-1,j}^{(k)} + p_{i+1,j}^{(k)} + p_{i,j-1}^{(k)} + p_{i,j+1}^{(k)} - D_{i,j}\big)$.
 4. **`csProjectVel`:** Subtracts pressure gradient $\mathbf{u} = \mathbf{u}^* - \tfrac{1}{2}\nabla p$ to enforce divergence-free swirling eddies.
-5. **`csAdvectDye`:** Semi-Lagrangian advection of RGB pigment seeded proportionally to local fluid speed from the live video frame.
+5. **`csAdvectDye` + `csUpsampleDye`:** Semi-Lagrangian advection of RGB pigment at `384 × 216` seeded proportionally to local fluid speed from the live video frame, followed by a clean linear upsample (`csUpsampleDye`) into the `960 × 540` transient output slot.
 
 ### Mode 1 — Gray-Scott Reaction-Diffusion (`4 substeps/frame`)
 Integrates coupled morphogen PDEs $(U, V)$:

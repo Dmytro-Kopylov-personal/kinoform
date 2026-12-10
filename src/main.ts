@@ -896,10 +896,22 @@ async function boot(): Promise<void> {
   const inspector = new NodeInspector(inspectorRoot, {
     onUpdateParams: (nodeId, patch) => {
       const prevIoMode = plan.config.ioMode;
+      const prevReadbackKey = [...plan.readbackEdgeIds].sort().join(',');
+      const prevActiveKey = `${plan.activeNodeIds.size}:${plan.activeEdgeIds.size}`;
       graph = updateNodeParams(graph, nodeId, patch);
       const nextPlan = compilePatchGraph(graph, getPeekView());
       plan = nextPlan;
-      patchCanvas.render(graph, plan, selectedNodeId, peekNodeId, selectedEdgeId);
+
+      // Sync latest immutable node params into Inspector without destroying textarea focus
+      const updatedNode = graph.nodes.find((n) => n.id === nodeId) ?? null;
+      inspector.syncCurrentNode(updatedNode);
+
+      // Avoid 60 Hz full DOM rebuilds of PatchCanvas during continuous slider drags
+      const nextReadbackKey = [...plan.readbackEdgeIds].sort().join(',');
+      const nextActiveKey = `${plan.activeNodeIds.size}:${plan.activeEdgeIds.size}`;
+      if (nextReadbackKey !== prevReadbackKey || nextActiveKey !== prevActiveKey) {
+        patchCanvas.render(graph, plan, selectedNodeId, peekNodeId, selectedEdgeId);
+      }
 
       if (patch.ioMode && patch.ioMode !== prevIoMode) {
         pipeline?.invalidateInFlight();
@@ -955,6 +967,10 @@ async function boot(): Promise<void> {
     },
     onStartMp4: (codec, bitrateMbps, fps) => {
       if (!pipeline) return;
+      if (!plan.useMp4Export) {
+        showToast('Wire a Texture2D into WebCodecs MP4.Stage In first');
+        return;
+      }
       void pipeline
         .startMp4Recording(stage, { codec, bitrateMbps, fps })
         .then(() => {
@@ -1062,6 +1078,7 @@ async function boot(): Promise<void> {
       selectedEdgeId = null;
       selectedNodeId = graph.nodes.find((n) => n.kind === 'outputStage')?.id ?? null;
       syncUi(true);
+      hotSwapDepthBackendIfNeeded(getActiveDepthIoMode());
       showToast(`Imported "${graph.name}"`);
     } catch (err) {
       showError(`Invalid patch JSON: ${err instanceof Error ? err.message : String(err)}`);

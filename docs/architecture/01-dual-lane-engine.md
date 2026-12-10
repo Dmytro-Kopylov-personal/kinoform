@@ -56,17 +56,17 @@ Suppose a Depth Anything V2 job is dispatched at frame $t_0$ and completes 5 fra
 ### Dual-Accumulator Solution (`accumulateFlow.wgsl` + `warpDepth.wgsl`)
 Kinoform maintains **two independent ping-pong UV displacement accumulators** (`256×144 rgba16float`):
 
-1. **`inFlightAccumFlow` ($\mathbf{F}_{\text{flight}}$):**
+1. **`inFlightAccum` ($\mathbf{F}_{\text{flight}}$):**
    - Reset to $(0, 0)$ at the exact frame $t_0$ when a slow depth inference job is dispatched (`pendingInFlightReset = true`).
    - Composed every fast frame while the worker is busy via semi-Lagrangian backward composition:
      $$\mathbf{F}_{\text{flight}}^{(k)}(x) = \mathbf{f}_k(x) + \mathbf{F}_{\text{flight}}^{(k-1)}\!\big(x + \mathbf{f}_k(x)\big)$$
-   - When the worker delivers $D(t_0)$ at frame $t_5$, `catchUpAnchor` warps $D(t_0)$ forward in a single GPU compute pass using $\mathbf{F}_{\text{flight}}$ to synthesize an up-to-date anchor $\hat{D}(t_5)$, then resets `sinceAnchorAccumFlow` to $(0, 0)$.
+   - When the worker delivers $D(t_0)$ at frame $t_5$, `catchUpAnchor` warps $D(t_0)$ forward in a single GPU compute pass using $\mathbf{F}_{\text{flight}}$ to synthesize an up-to-date anchor $\hat{D}(t_5)$, then resets `sinceAnchorAccum` to $(0, 0)$.
 
-2. **`sinceAnchorAccumFlow` ($\mathbf{F}_{\text{anchor}}$):**
+2. **`sinceAnchorAccum` ($\mathbf{F}_{\text{anchor}}$):**
    - Accumulates optical flow from $t_5$ onward while waiting for the *next* depth arrival.
    - Every fast frame $t_{5+m}$, `projectDepth` backward-warps the caught-up anchor $\hat{D}(t_5)$ by $\mathbf{F}_{\text{anchor}}$ with temporal EMA blending (`displayDepth[curr]`) and finite-difference gradient extraction `(∂z/∂x, ∂z/∂y)` in channels `.gb`.
 
-The exact same architecture protects `MODNet` foreground masks (`maskSinceAnchorAccum` → `displayMask`).
+For `MODNet` foreground masks, Kinoform uses a single post-arrival accumulator (`maskSinceAnchorAccum` → `projectDepth` → `displayMask`) to smoothly advect arrived mattes between worker ticks.
 
 ---
 

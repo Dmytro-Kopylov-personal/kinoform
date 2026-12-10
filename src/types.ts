@@ -110,6 +110,7 @@ export interface CompiledSignalExtractor {
   maxOut: number;
   smoothing: number;
   lfoHz: number;
+  depthRef?: CompiledPassInputRef | null;
 }
 
 export interface ContactSheetTileSpec {
@@ -157,6 +158,7 @@ export interface PipelineConfig {
   detectCadence?: number;
   warpEnabled: boolean;
   intensity: number;
+  feedbackIntensity?: number;
   advectGain: number;
   trailDecay: number;
   detectConfThreshold: number;

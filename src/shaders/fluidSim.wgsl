@@ -136,6 +136,15 @@ fn csAdvectDye(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
+fn csUpsampleDye(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = textureDimensions(uOut);
+  if (gid.x >= dims.x || gid.y >= dims.y) { return; }
+  let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims);
+  let col = textureSampleLevel(uTexA, uSamp, uv, 0.0).rgb;
+  textureStore(uOut, vec2<i32>(gid.xy), vec4<f32>(col, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
 fn csReactionDiffusion(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dims = textureDimensions(uOut);
   if (gid.x >= dims.x || gid.y >= dims.y) { return; }

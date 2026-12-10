@@ -11,7 +11,6 @@ import particlesWgsl from '../shaders/particles.wgsl?raw';
 import fluidSimWgsl from '../shaders/fluidSim.wgsl?raw';
 import fresnelOpticsWgsl from '../shaders/fresnelOptics.wgsl?raw';
 import fieldReduceWgsl from '../shaders/fieldReduce.wgsl?raw';
-import contactSheetWgsl from '../shaders/contactSheet.wgsl?raw';
 import { DEFAULT_CUSTOM_WGSL } from '../shaders/customWgslTemplate';
 import type { NodeKind } from '../graph/schema';
 
@@ -377,8 +376,6 @@ export const NODE_TECH_DOCS: Record<ExtendedNodeKind, NodeTechDoc> = {
       'Hardware-encodes H.264 (avc1) or VP9 under explicit encodeQueueSize <= 8 backpressure so the 120 Hz stage never stalls.',
       'Two-pass pure-TypeScript ISO BMFF muxer places moov (mvhd/trak/stbl/avcC) BEFORE mdat (+faststart) for instant seekable playback.',
     ],
-    wgslFile: 'src/shaders/contactSheet.wgsl',
-    wgslSource: contactSheetWgsl,
   },
   outputStage: {
     laneLabel: 'DISPLAY SINK · 60–120 Hz',
@@ -691,6 +688,22 @@ export function buildWireXRay(args: BuildWireXRayArgs): WireXRayInfo {
     }
 
     case 'DepthField': {
+      if (fromKind === 'fieldRemap') {
+        return {
+          edgeId,
+          fromLabel,
+          toLabel,
+          portType,
+          format: 'rgba16float (64 bpp)',
+          dimensions: '320×180 (transient field pool)',
+          vramKB: 461,
+          cadenceHz: fastHz,
+          transferPath: 'VRAM → VRAM (fieldRemap.wgsl Transient Slot)',
+          isReadback: false,
+          notes:
+            'Windowed, gamma-curved, or posterized DepthField with freshly recomputed spatial gradients (dx, dy) in channels .gb.',
+        };
+      }
       if (fromKind === 'videoSource' || fromPort === 'synthDepth') {
         return {
           edgeId,

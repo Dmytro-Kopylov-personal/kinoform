@@ -105,6 +105,20 @@ function buildFtyp(isVp9: boolean): Uint8Array {
   );
 }
 
+function parseVp9VpcC(codec: string): Uint8Array {
+  // Parse vp09.PP.LL.DD (profile, level, bitDepth) into ISO BMFF vpcC v1 payload (8 bytes)
+  const parts = codec.split('.');
+  const profile = Number.parseInt(parts[1] ?? '00', 10);
+  const level = Number.parseInt(parts[2] ?? '41', 10);
+  const bitDepth = Number.parseInt(parts[3] ?? '08', 10);
+  const safeProfile = Number.isFinite(profile) ? profile & 0xff : 0;
+  const safeLevel = Number.isFinite(level) ? level & 0xff : 41;
+  const safeDepth = Number.isFinite(bitDepth) ? bitDepth & 0x0f : 8;
+  // bitDepth (4b) | chromaSubsampling=0 (3b) | videoFullRangeFlag=0 (1b)
+  const depthChromaRange = (safeDepth << 4) & 0xf0;
+  return new Uint8Array([safeProfile, safeLevel, depthChromaRange, 0x01, 0x01, 0x01, 0x00, 0x00]);
+}
+
 function buildStsd(
   width: number,
   height: number,
@@ -113,6 +127,10 @@ function buildStsd(
 ): Uint8Array {
   const isVp9 = codec.startsWith('vp09');
   const sampleEntryType = isVp9 ? 'vp09' : 'avc1';
+
+  if (!isVp9 && (!description || description.byteLength === 0)) {
+    throw new Error('Missing H.264 avcC decoderConfig.description from VideoEncoder.');
+  }
 
   // VisualSampleEntry fixed fields (78 bytes after 8-byte box header)
   const reserved6 = new Uint8Array(6);
@@ -126,11 +144,9 @@ function buildStsd(
         'vpcC',
         1,
         0,
-        description && description.byteLength > 0
-          ? description
-          : new Uint8Array([0x00, 0x28, 0x80, 0x01, 0x01, 0x01, 0x00, 0x00]),
+        description && description.byteLength > 0 ? description : parseVp9VpcC(codec),
       )
-    : box('avcC', description ?? new Uint8Array(0));
+    : box('avcC', description!);
 
   const visualEntry = box(
     sampleEntryType,
@@ -223,7 +239,11 @@ function buildMoov(
   const stco = fullBox('stco', 0, 0, u32(1), u32(mdatPayloadOffset));
 
   const stsd = buildStsd(width, height, codec, description);
-  const stbl = box('stbl', stsd, stts, stss, stsc, stsz, stco);
+  const stblChildren =
+    syncIndices.length > 0
+      ? [stsd, stts, stss, stsc, stsz, stco]
+      : [stsd, stts, stsc, stsz, stco];
+  const stbl = box('stbl', ...stblChildren);
 
   const urlBox = fullBox('url ', 0, 1); // self-contained media flag
   const dref = fullBox('dref', 0, 0, u32(1), urlBox);
@@ -316,9 +336,12 @@ export function muxToMp4(options: {
   // Pass 2: rebuild moov with exact stco offset into mdat
   const moov = buildMoov(width, height, codec, description, samples, mdatPayloadOffset);
 
-  // Assemble mdat
+  // Assemble mdat (guard against 32-bit ISO BMFF box/stco size overflow)
   let payloadTotal = 0;
   for (const s of samples) payloadTotal += s.data.byteLength;
+  if (mdatPayloadOffset > 0xffffffff || 8 + payloadTotal > 0xffffffff) {
+    throw new Error('MP4 recording exceeds 32-bit ISO BMFF box size limit (4 GiB).');
+  }
   const mdat = new Uint8Array(8 + payloadTotal);
   const mdatDv = new DataView(mdat.buffer);
   mdatDv.setUint32(0, mdat.byteLength, false);

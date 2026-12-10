@@ -1166,18 +1166,22 @@ export class KinoformPipeline {
       ? this.signalBus.evaluate(schedule.signalExtractors, this.simTime, this.lastDetectedBoxes)
       : {};
 
+    const fbModVal =
+      schedule?.feedbackModSourceNodeId && schedule.feedbackModTarget === 'decay'
+        ? signalValues[schedule.feedbackModSourceNodeId]
+        : undefined;
     const effectiveTrailDecay =
-      schedule?.feedbackModSourceNodeId &&
-      schedule.feedbackModTarget === 'decay' &&
-      signalValues[schedule.feedbackModSourceNodeId] !== undefined
-        ? Math.max(0.5, Math.min(0.99, signalValues[schedule.feedbackModSourceNodeId]))
+      fbModVal !== undefined && Number.isFinite(fbModVal)
+        ? Math.max(0.5, Math.min(0.99, fbModVal))
         : config.trailDecay;
 
+    const outModVal =
+      schedule?.outputModSourceNodeId && schedule.outputModTarget === 'intensity'
+        ? signalValues[schedule.outputModSourceNodeId]
+        : undefined;
     const effectiveIntensity =
-      schedule?.outputModSourceNodeId &&
-      schedule.outputModTarget === 'intensity' &&
-      signalValues[schedule.outputModSourceNodeId] !== undefined
-        ? Math.max(0.05, Math.min(2.0, signalValues[schedule.outputModSourceNodeId]))
+      outModVal !== undefined && Number.isFinite(outModVal)
+        ? Math.max(0.05, Math.min(2.0, outModVal))
         : config.intensity;
 
     const prevFbIdx = this.feedbackIdx;
@@ -1193,7 +1197,7 @@ export class KinoformPipeline {
         f.useFlow ? Math.max(0.25, config.advectGain * 1.25) : 0.0,
         f.useMask && this.hasMaskData ? 1.0 : 0.0,
         f.usePose && this.hasPoseData ? 1.0 : 0.0,
-        effectiveIntensity,
+        config.feedbackIntensity ?? effectiveIntensity,
       ]);
       device.queue.writeBuffer(this.feedbackUniformBuf, 0, fbAb);
 
@@ -1342,15 +1346,6 @@ export class KinoformPipeline {
       hasPose: f.usePose && this.hasPoseData,
     };
 
-    const reduceSlot = schedule
-      ? this.signalBus.encodeReduction(
-          encoder,
-          coreResources.flowTex,
-          coreResources.depthTex,
-          schedule.signalExtractors,
-        )
-      : -1;
-
     if (schedule && schedule.passes.length > 0) {
       this.renderGraph.executePasses(
         encoder,
@@ -1363,31 +1358,33 @@ export class KinoformPipeline {
       );
     }
 
+    // Run GPU signal reduction AFTER executePasses so fieldRemap depth outputs are respected
+    const depthSignalExtractor = schedule?.signalExtractors.find(
+      (ex) => ex.source === 'depthCentroid' && ex.depthRef?.sourceKind === 'pool',
+    );
+    const reductionDepthTex = depthSignalExtractor
+      ? this.renderGraph.resolveFieldTex(depthSignalExtractor.depthRef, coreResources.depthTex)
+      : coreResources.depthTex;
+
+    const reduceSlot = schedule
+      ? this.signalBus.encodeReduction(
+          encoder,
+          coreResources.flowTex,
+          reductionDepthTex,
+          schedule.signalExtractors,
+        )
+      : -1;
+
     const needsRoiSnap =
       f.useRoi &&
       this.roiSnapCtx !== null &&
       ((shouldLaunchDepth && f.depthFromRoi && config.ioMode !== 'zero-copy') ||
         (shouldLaunchPose && f.poseFromRoi));
     if (needsRoiSnap && this.roiSnapCtx) {
-      this.renderGraph.encodePresent(
+      this.renderGraph.encodeRawBlit(
         encoder,
         this.roiSnapCtx.getCurrentTexture().createView(),
-        {
-          passes: [],
-          signalExtractors: [],
-          poolSlotCount: 0,
-          fieldPoolSlotCount: 0,
-          finalOutputRef: { sourceKind: 'roi', nodeId: 'roi', portId: 'roi', poolSlot: -1 },
-          hasComposableChain: true,
-          outputModSourceNodeId: null,
-          outputModTarget: '',
-          feedbackModSourceNodeId: null,
-          feedbackModTarget: '',
-          contactSheetTiles: [],
-        },
-        coreResources,
-        false,
-        1.0,
+        this.roiTex,
       );
     }
 
@@ -1460,7 +1457,7 @@ export class KinoformPipeline {
       device.queue.submit([encoder.finish()]);
       this.timer.scheduleRead(timerSlot);
       this.signalBus.scheduleReductionRead(reduceSlot);
-      if (this.mp4Recorder.getStatus().state === 'recording') {
+      if (!targetContext && this.mp4Recorder.getStatus().state === 'recording') {
         this.mp4Recorder.captureFrame(canvasEl, nowMs);
       }
       if (scheduledFallbackReadback) {
@@ -1538,9 +1535,8 @@ export class KinoformPipeline {
       } else {
         readbacksThisFrame = 2;
         this.pendingInFlightReset = true;
-        const srcEl: CanvasImageSource = useVideo ? this.source.video : this.synthSnapCanvas;
         void this.depthEngine
-          .runNaiveCpu(srcEl, activeModelSize)
+          .runNaiveCpu(depthBitmapSource, activeModelSize)
           .then((res) => {
             if (res && epoch === this.dispatchEpoch && !this.destroyed) {
               this.pendingNaive = res;

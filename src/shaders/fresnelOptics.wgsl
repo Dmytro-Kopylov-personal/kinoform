@@ -88,7 +88,8 @@ fn csFresnelH(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn csFresnelV(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dims = textureDimensions(uOutV);
   if (gid.x >= dims.x || gid.y >= dims.y) { return; }
-  let texel = 1.0 / vec2<f32>(dims);
+  // Use uReIn texel scale so vertical diffraction spread matches horizontal csFresnelH isotropically
+  let texel = 1.0 / vec2<f32>(textureDimensions(uReIn));
   let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims);
 
   let disp = uV.dispersion;

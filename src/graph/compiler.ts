@@ -161,7 +161,9 @@ export function compilePatchGraph(
 
   const seedSinks: PatchNode[] = [];
   if (outputNode) seedSinks.push(outputNode);
-  if (mp4Node) seedSinks.push(mp4Node);
+  if (mp4Node && (incomingByNode.get(mp4Node.id)?.some((e) => e.toPort === 'in') ?? false)) {
+    seedSinks.push(mp4Node);
+  }
 
   for (const sink of seedSinks) {
     const stack: string[] = [sink.id];
@@ -204,6 +206,8 @@ export function compilePatchGraph(
     node !== null && getIncomingEdge(node.id, portId) !== null;
 
   const depthFromSynth = (() => {
+    // Only use analytical synthDepth when no neural depthModel is active in the graph
+    if (isActiveKind(depthNode)) return false;
     for (const edge of graph.edges) {
       if (!activeEdgeIds.has(edge.id)) continue;
       const src = nodeMap.get(edge.fromNode);
@@ -445,7 +449,14 @@ export function compilePatchGraph(
   const outputFrameEdge = outputNode ? getIncomingEdge(outputNode.id, 'frame') : null;
   const finalOutputRef = resolveInputRef(outputFrameEdge);
   const hasComposableChain =
-    finalOutputRef !== null && finalOutputRef.sourceKind === 'pool';
+    !peekOverride &&
+    finalOutputRef !== null &&
+    (finalOutputRef.sourceKind === 'pool' || finalOutputRef.sourceKind === 'roi');
+
+  // Attach resolved DepthField ref (including fieldRemap outputs) to active signalExtractors
+  for (const ex of signalExtractors) {
+    ex.depthRef = resolveInputRef(getIncomingEdge(ex.nodeId, 'depth'));
+  }
 
   const outputModEdge = outputNode ? getIncomingEdge(outputNode.id, 'mod') : null;
   const feedbackModEdge = feedbackNode ? getIncomingEdge(feedbackNode.id, 'mod') : null;
@@ -462,24 +473,46 @@ export function compilePatchGraph(
   const useDetect = isActiveKind(detectNode);
   const useRoi = isActiveKind(roiNode);
   const useFeedback = isActiveKind(feedbackNode);
-  const useMp4Export = isActiveKind(mp4Node);
+  const useMp4Export = isActiveKind(mp4Node) && hasActiveIncomingPort(mp4Node, 'in');
 
-  // Build live Contact Sheet tiles (up to 6 tiles: core signals + active composable layers)
+  // Build live Contact Sheet tiles (up to 6 tiles), always reserving the final tile for finalOutputRef
+  // when a composable chain is active so the final composite pass is never truncated.
   const contactSheetTiles: ContactSheetTileSpec[] = [
     { label: '01 SOURCE', sourceKind: 'frame', poolSlot: -1 },
   ];
-  if (useFlow) contactSheetTiles.push({ label: '02 FLOW', sourceKind: 'flow', poolSlot: -1 });
-  if (useDepth) contactSheetTiles.push({ label: '03 DEPTH', sourceKind: 'depth', poolSlot: -1 });
-  if (useMask) contactSheetTiles.push({ label: '04 MASK', sourceKind: 'mask', poolSlot: -1 });
-  if (useRoi) contactSheetTiles.push({ label: 'ROI 320px', sourceKind: 'roi', poolSlot: -1 });
+  const maxPreFinalTiles = hasComposableChain ? 5 : 6;
+  const pushTile = (tile: ContactSheetTileSpec) => {
+    if (contactSheetTiles.length < maxPreFinalTiles) {
+      contactSheetTiles.push(tile);
+    }
+  };
+  if (useFlow) pushTile({ label: '02 FLOW', sourceKind: 'flow', poolSlot: -1 });
+  if (useDepth) pushTile({ label: '03 DEPTH', sourceKind: 'depth', poolSlot: -1 });
+  if (useMask) pushTile({ label: '04 MASK', sourceKind: 'mask', poolSlot: -1 });
+  if (useRoi && finalOutputRef?.sourceKind !== 'roi') {
+    pushTile({ label: 'ROI 320px', sourceKind: 'roi', poolSlot: -1 });
+  }
   for (const pass of passes) {
-    if (pass.outputKind === 'Texture2D' && contactSheetTiles.length < 6) {
-      contactSheetTiles.push({
+    const isFinal =
+      hasComposableChain &&
+      finalOutputRef?.sourceKind === 'pool' &&
+      finalOutputRef.poolSlot === pass.outputPoolSlot &&
+      finalOutputRef.nodeId === pass.nodeId;
+    if (pass.outputKind === 'Texture2D' && !isFinal) {
+      pushTile({
         label: pass.label,
         sourceKind: 'pool',
         poolSlot: pass.outputPoolSlot,
       });
     }
+  }
+  if (hasComposableChain && finalOutputRef) {
+    const finalPass = passes.find((p) => p.nodeId === finalOutputRef.nodeId);
+    contactSheetTiles.push({
+      label: finalPass ? `FINAL ${finalPass.label}` : 'FINAL OUT',
+      sourceKind: finalOutputRef.sourceKind === 'roi' ? 'roi' : 'pool',
+      poolSlot: finalOutputRef.poolSlot,
+    });
   }
 
   const ioMode = asIoMode(depthNode?.params.ioMode, 'worker-isolated');
@@ -510,12 +543,13 @@ export function compilePatchGraph(
     detectCadence: Math.round(clamp(asNumber(detectNode?.params.cadence, 3), 1, 60)),
     warpEnabled: useDepthWarp || useMaskWarp,
     intensity: clamp(asNumber(outputNode?.params.intensity, 0.7), 0, 2),
+    feedbackIntensity: clamp(asNumber(feedbackNode?.params.intensity, 0.75), 0, 2),
     advectGain: clamp(asNumber(flowNode?.params.advectGain, 0.85), 0, 1),
     trailDecay: clamp(asNumber(feedbackNode?.params.decay, 0.93), 0.5, 0.99),
     detectConfThreshold: clamp(asNumber(detectNode?.params.confThreshold, 0.35), 0.05, 0.99),
     detectClassFilter: Math.round(clamp(asNumber(detectNode?.params.classFilter, -1), -1, 79)),
     roiPadding: clamp(asNumber(roiNode?.params.padding, 0.08), 0, 0.4),
-    contactSheet: contactSheetEnabled,
+    contactSheet: !peekOverride && contactSheetEnabled,
   };
 
   return {

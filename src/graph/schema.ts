@@ -28,6 +28,18 @@ const VALID_FLUID_MODES = new Set(['fluid', 'reactionDiffusion']);
 const VALID_AUDIO_BANDS = new Set(['bass', 'mid', 'treble']);
 const VALID_MP4_CODECS = new Set(['avc1.640028', 'avc1.42001f', 'vp09.00.41.08']);
 
+const VALID_MOD_TARGETS: Partial<Record<NodeKind, ReadonlySet<string>>> = {
+  feedbackTrail: new Set(['decay', 'none']),
+  shaderEffect: new Set(['strength', 'paramA', 'paramB', 'none']),
+  blendCompositor: new Set(['mix', 'depthSplit', 'none']),
+  fieldRemap: new Set(['gamma', 'lo', 'hi', 'none']),
+  customWgsl: new Set(['u0', 'u1', 'u2', 'u3', 'none']),
+  particleSim: new Set(['turbulence', 'flowForce', 'pointSize', 'none']),
+  fluidSim: new Set(['forceGain', 'viscosity', 'none']),
+  fresnelOptics: new Set(['propagation', 'phaseDepth', 'dispersion', 'none']),
+  outputStage: new Set(['intensity', 'none']),
+};
+
 const MAX_GRAPH_JSON_CHARS = 131_072;
 const MAX_HASH_CHARS = 65_536;
 const MAX_NODES = 64;
@@ -530,6 +542,11 @@ function sanitizeNodeParams(
       result[key] = val;
     } else if (key === 'codec' && typeof val === 'string' && VALID_MP4_CODECS.has(val)) {
       result[key] = val;
+    } else if (key === 'modTarget' && typeof val === 'string') {
+      const allowed = VALID_MOD_TARGETS[kind];
+      if (allowed && allowed.has(val)) {
+        result[key] = val;
+      }
     } else if (key === 'code' && typeof val === 'string' && val.length <= MAX_WGSL_CHARS) {
       result[key] = val;
     } else if (key === 'strength' && typeof val === 'number' && Number.isFinite(val)) {
@@ -571,6 +588,18 @@ function sanitizeNodeParams(
         result[key] = val;
       } else if (typeof val === 'string' && val.length <= MAX_URL_LEN) {
         result[key] = val;
+      }
+    }
+  }
+
+  if (kind === 'fieldRemap') {
+    const lo = typeof result.lo === 'number' ? result.lo : 0.08;
+    const hi = typeof result.hi === 'number' ? result.hi : 0.92;
+    if (lo >= hi - 0.02) {
+      result.lo = Math.min(0.95, lo);
+      result.hi = Math.min(1.0, Math.max(result.lo + 0.02, hi));
+      if ((result.hi as number) - (result.lo as number) < 0.02) {
+        result.lo = Math.max(0, (result.hi as number) - 0.02);
       }
     }
   }
@@ -918,6 +947,7 @@ export function deserializeGraph(json: string): PatchGraph {
     if (
       typeof id !== 'string' ||
       id.trim().length === 0 ||
+      id.length > MAX_ID_LEN * 3 ||
       typeof fromNode !== 'string' ||
       typeof fromPort !== 'string' ||
       typeof toNode !== 'string' ||

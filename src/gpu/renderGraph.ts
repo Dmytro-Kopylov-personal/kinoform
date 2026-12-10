@@ -90,12 +90,19 @@ function numParam(
   fallback: number,
   modTarget: string,
   modValue: number | undefined,
+  lo = -Infinity,
+  hi = Infinity,
 ): number {
-  if (modValue !== undefined && modTarget === key) {
-    return modValue;
+  let raw = fallback;
+  if (modValue !== undefined && Number.isFinite(modValue) && modTarget === key) {
+    raw = modValue;
+  } else {
+    const v = params[key];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      raw = v;
+    }
   }
-  const v = params[key];
-  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return Math.max(lo, Math.min(hi, raw));
 }
 
 export class RenderGraphExecutor {
@@ -127,6 +134,7 @@ export class RenderGraphExecutor {
   private readonly fluidJacobiPipeline: GPUComputePipeline;
   private readonly fluidProjectPipeline: GPUComputePipeline;
   private readonly fluidAdvectDyePipeline: GPUComputePipeline;
+  private readonly fluidUpsampleDyePipeline: GPUComputePipeline;
   private readonly fluidRdStepPipeline: GPUComputePipeline;
   private readonly fluidRdRenderPipeline: GPUComputePipeline;
   private fluidVel: [GPUTexture, GPUTexture] | null = null;
@@ -149,9 +157,10 @@ export class RenderGraphExecutor {
   private readonly texPool: GPUTexture[] = [];
   private readonly fieldPool: GPUTexture[] = [];
 
-  // Dedicated uniform buffer pool (1 per pass step up to MAX_UNIFORM_SLOTS, avoiding write hazards)
+  // Dedicated uniform buffer pool (grown lazily to match pass count, zero write hazards)
   private readonly passUniformBufs: GPUBuffer[] = [];
   private readonly presentUniformBuf: GPUBuffer;
+  private readonly roiPresentUniformBuf: GPUBuffer;
 
   // Live-compiled CustomWGSL cache keyed by nodeId
   private readonly customCache = new Map<string, CustomWgslEntry>();
@@ -245,6 +254,10 @@ export class RenderGraphExecutor {
       layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csAdvectDye' },
     });
+    this.fluidUpsampleDyePipeline = device.createComputePipeline({
+      layout: fluidPipelineLayout,
+      compute: { module: fluidMod, entryPoint: 'csUpsampleDye' },
+    });
     this.fluidRdStepPipeline = device.createComputePipeline({
       layout: fluidPipelineLayout,
       compute: { module: fluidMod, entryPoint: 'csReactionDiffusion' },
@@ -312,6 +325,10 @@ export class RenderGraphExecutor {
       );
     }
     this.presentUniformBuf = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.roiPresentUniformBuf = device.createBuffer({
       size: 64,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
@@ -437,7 +454,10 @@ export class RenderGraphExecutor {
     if (entry.sourceCode !== userCode && entry.compilingCode !== userCode) {
       entry.compilingCode = userCode;
       const fullSource = assembleCustomWgsl(userCode);
+      // Scope shader validation errors so live-typing typos never trigger uncaptured device error banners
+      this.device.pushErrorScope('validation');
       const module = this.device.createShaderModule({ code: fullSource });
+      void this.device.popErrorScope();
 
       void module
         .getCompilationInfo()
@@ -463,14 +483,14 @@ export class RenderGraphExecutor {
               compute: { module, entryPoint: 'csMain' },
             })
             .then((pipeline) => {
-              if (this.destroyed) return;
+              if (this.destroyed || entry.compilingCode !== userCode) return;
               entry.pipeline = pipeline;
               entry.sourceCode = userCode;
               entry.compilingCode = null;
             });
         })
         .catch((err) => {
-          if (this.destroyed) return;
+          if (this.destroyed || entry.compilingCode !== userCode) return;
           entry.diagnostics = [
             {
               line: 1,
@@ -516,6 +536,13 @@ export class RenderGraphExecutor {
     return { texturesActive: count, vramBytes: bytes };
   }
 
+  resolveFieldTex(ref: CompiledPassInputRef | null | undefined, fallback: GPUTexture): GPUTexture {
+    if (ref?.sourceKind === 'pool') {
+      return this.fieldPool[ref.poolSlot] ?? fallback;
+    }
+    return fallback;
+  }
+
   /**
    * Executes all scheduled composable passes in topological order inside `encoder`.
    */
@@ -531,10 +558,26 @@ export class RenderGraphExecutor {
     this.ensureTexPool(schedule.poolSlotCount);
     this.ensureFieldPool(schedule.fieldPoolSlotCount);
 
+    // Prune deleted CustomWGSL entries
+    const activeCustomIds = new Set(
+      schedule.passes.filter((p) => p.kind === 'customWgsl').map((p) => p.nodeId),
+    );
+    for (const id of this.customCache.keys()) {
+      if (!activeCustomIds.has(id)) this.customCache.delete(id);
+    }
+
     let uniformCursor = 0;
     const nextUniformBuf = (): GPUBuffer => {
-      const idx = Math.min(uniformCursor, MAX_UNIFORM_SLOTS - 1);
+      const idx = uniformCursor;
       uniformCursor += 1;
+      while (this.passUniformBufs.length <= idx) {
+        this.passUniformBufs.push(
+          this.device.createBuffer({
+            size: 64,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          }),
+        );
+      }
       return this.passUniformBufs[idx];
     };
 
@@ -585,9 +628,9 @@ export class RenderGraphExecutor {
 
     const effectKey = String(pass.params.effect ?? 'refract');
     const modeIdx = EFFECT_INDEX[effectKey] ?? 0;
-    const strength = numParam(pass.params, 'strength', 0.75, pass.modTarget, modValue);
-    const paramA = numParam(pass.params, 'paramA', 0.45, pass.modTarget, modValue);
-    const paramB = numParam(pass.params, 'paramB', 0.35, pass.modTarget, modValue);
+    const strength = numParam(pass.params, 'strength', 0.75, pass.modTarget, modValue, 0, 2);
+    const paramA = numParam(pass.params, 'paramA', 0.45, pass.modTarget, modValue, 0, 1);
+    const paramB = numParam(pass.params, 'paramB', 0.35, pass.modTarget, modValue, 0, 1);
 
     const buf = new ArrayBuffer(32);
     const u32 = new Uint32Array(buf);
@@ -638,8 +681,8 @@ export class RenderGraphExecutor {
     const outTex = this.texPool[pass.outputPoolSlot];
 
     const modeIdx = BLEND_INDEX[String(pass.params.blendMode ?? 'screen')] ?? 2;
-    const mixVal = numParam(pass.params, 'mix', 0.7, pass.modTarget, modValue);
-    const depthSplit = numParam(pass.params, 'depthSplit', 0.5, pass.modTarget, modValue);
+    const mixVal = numParam(pass.params, 'mix', 0.7, pass.modTarget, modValue, 0, 1);
+    const depthSplit = numParam(pass.params, 'depthSplit', 0.5, pass.modTarget, modValue, 0.05, 0.95);
 
     const buf = new ArrayBuffer(32);
     const u32 = new Uint32Array(buf);
@@ -686,10 +729,10 @@ export class RenderGraphExecutor {
     const inField = this.resolveTexture(pass.inputs.in, core.depthTex, core, true);
     const outField = this.fieldPool[pass.outputPoolSlot];
 
-    const lo = numParam(pass.params, 'lo', 0.08, pass.modTarget, modValue);
-    const hi = numParam(pass.params, 'hi', 0.92, pass.modTarget, modValue);
-    const gamma = numParam(pass.params, 'gamma', 1.0, pass.modTarget, modValue);
-    const posterize = numParam(pass.params, 'posterize', 0, pass.modTarget, modValue);
+    const lo = numParam(pass.params, 'lo', 0.08, pass.modTarget, modValue, 0, 0.95);
+    const hi = Math.max(lo + 0.02, numParam(pass.params, 'hi', 0.92, pass.modTarget, modValue, 0.05, 1));
+    const gamma = numParam(pass.params, 'gamma', 1.0, pass.modTarget, modValue, 0.2, 3.0);
+    const posterize = numParam(pass.params, 'posterize', 0, pass.modTarget, modValue, 0, 24);
     const invert = pass.params.invert === true ? 1 : 0;
 
     const buf = new ArrayBuffer(32);
@@ -742,12 +785,13 @@ export class RenderGraphExecutor {
     const mask = this.resolveTexture(pass.inputs.mask, core.maskTex, core);
     const outTex = this.texPool[pass.outputPoolSlot];
 
-    const u0 = numParam(pass.params, 'u0', 0.65, pass.modTarget, modValue);
-    const u1 = numParam(pass.params, 'u1', 0.45, pass.modTarget, modValue);
-    const u2 = numParam(pass.params, 'u2', 0.35, pass.modTarget, modValue);
-    const u3 = numParam(pass.params, 'u3', 0.4, pass.modTarget, modValue);
+    const u0 = numParam(pass.params, 'u0', 0.65, pass.modTarget, modValue, -4, 4);
+    const u1 = numParam(pass.params, 'u1', 0.45, pass.modTarget, modValue, -4, 4);
+    const u2 = numParam(pass.params, 'u2', 0.35, pass.modTarget, modValue, -4, 4);
+    const u3 = numParam(pass.params, 'u3', 0.4, pass.modTarget, modValue, -4, 4);
 
-    const data = new Float32Array([TEX_W, TEX_H, simTime, modValue ?? 0, u0, u1, u2, u3]);
+    const safeMod = modValue !== undefined && Number.isFinite(modValue) ? modValue : 0;
+    const data = new Float32Array([TEX_W, TEX_H, simTime, safeMod, u0, u1, u2, u3]);
     this.device.queue.writeBuffer(uBuf, 0, data);
 
     const bg = this.device.createBindGroup({
@@ -795,10 +839,10 @@ export class RenderGraphExecutor {
     const maskTex = this.resolveTexture(pass.inputs.mask, core.maskTex, core);
     const outTex = this.texPool[pass.outputPoolSlot];
 
-    const turbulence = numParam(pass.params, 'turbulence', 0.55, pass.modTarget, modValue);
-    const flowForce = numParam(pass.params, 'flowForce', 1.15, pass.modTarget, modValue);
-    const decay = numParam(pass.params, 'decay', 0.91, pass.modTarget, modValue);
-    const pointSize = numParam(pass.params, 'pointSize', 1.5, pass.modTarget, modValue);
+    const turbulence = numParam(pass.params, 'turbulence', 0.55, pass.modTarget, modValue, 0, 3);
+    const flowForce = numParam(pass.params, 'flowForce', 1.15, pass.modTarget, modValue, 0, 3);
+    const decay = numParam(pass.params, 'decay', 0.91, pass.modTarget, modValue, 0.5, 0.99);
+    const pointSize = numParam(pass.params, 'pointSize', 1.5, pass.modTarget, modValue, 0.5, 4);
 
     const buf = new ArrayBuffer(48);
     const f32 = new Float32Array(buf);
@@ -817,6 +861,8 @@ export class RenderGraphExecutor {
     f32[11] = TEX_H;
     this.device.queue.writeBuffer(uBuf, 0, buf);
 
+    const span = timerSession.allocateSpan(pass.nodeId);
+
     // 1. Decay previous trail texture -> nextTrail
     const fadeBg = this.device.createBindGroup({
       layout: this.particleFadePipeline.getBindGroupLayout(0),
@@ -828,7 +874,7 @@ export class RenderGraphExecutor {
         { binding: 4, resource: nextTrail.createView() },
       ],
     });
-    const fadePass = encoder.beginComputePass();
+    const fadePass = encoder.beginComputePass({ timestampWrites: span.beginWrites });
     fadePass.setPipeline(this.particleFadePipeline);
     fadePass.setBindGroup(0, fadeBg);
     fadePass.dispatchWorkgroups(ceilDiv(TEX_W, 8), ceilDiv(TEX_H, 8));
@@ -848,9 +894,7 @@ export class RenderGraphExecutor {
         { binding: 7, resource: { buffer: uBuf, size: 48 } },
       ],
     });
-    const stepPass = encoder.beginComputePass({
-      timestampWrites: timerSession.allocatePass(pass.nodeId),
-    });
+    const stepPass = encoder.beginComputePass();
     stepPass.setPipeline(this.particleStepPipeline);
     stepPass.setBindGroup(0, stepBg);
     stepPass.dispatchWorkgroups(ceilDiv(PARTICLE_COUNT, 256));
@@ -874,6 +918,7 @@ export class RenderGraphExecutor {
           storeOp: 'store',
         },
       ],
+      timestampWrites: span.endRenderWrites,
     });
     rp.setPipeline(this.particleRenderPipeline);
     rp.setBindGroup(0, renderBg);
@@ -905,9 +950,9 @@ export class RenderGraphExecutor {
     const outTex = this.texPool[pass.outputPoolSlot];
 
     const isRd = pass.params.simMode === 'reactionDiffusion';
-    const viscosity = numParam(pass.params, 'viscosity', 0.985, pass.modTarget, modValue);
-    const forceGain = numParam(pass.params, 'forceGain', 1.4, pass.modTarget, modValue);
-    const dyeFade = numParam(pass.params, 'dyeFade', 0.96, pass.modTarget, modValue);
+    const viscosity = numParam(pass.params, 'viscosity', 0.985, pass.modTarget, modValue, 0.85, 0.999);
+    const forceGain = numParam(pass.params, 'forceGain', 1.4, pass.modTarget, modValue, 0.1, 3.0);
+    const dyeFade = numParam(pass.params, 'dyeFade', 0.96, pass.modTarget, modValue, 0.85, 0.999);
 
     const buf = new ArrayBuffer(32);
     const f32 = new Float32Array(buf);
@@ -950,6 +995,8 @@ export class RenderGraphExecutor {
       cp.end();
     };
 
+    const span = timerSession.allocateSpan(pass.nodeId);
+
     if (isRd) {
       // 4 Gray-Scott substeps per frame for rapid organic evolution
       const rd = this.fluidRd!;
@@ -958,7 +1005,16 @@ export class RenderGraphExecutor {
         const dstIdx = 1 - this.fluidRdIdx;
         const dst = rd[dstIdx];
         this.fluidRdIdx = dstIdx;
-        dispatchFluid(this.fluidRdStepPipeline, src, frameTex, flowTex, dst, FLUID_W, FLUID_H);
+        dispatchFluid(
+          this.fluidRdStepPipeline,
+          src,
+          frameTex,
+          flowTex,
+          dst,
+          FLUID_W,
+          FLUID_H,
+          s === 0 ? span.beginWrites : undefined,
+        );
       }
       dispatchFluid(
         this.fluidRdRenderPipeline,
@@ -968,7 +1024,7 @@ export class RenderGraphExecutor {
         outTex,
         TEX_W,
         TEX_H,
-        timerSession.allocatePass(pass.nodeId),
+        span.endWrites,
       );
       return;
     }
@@ -989,6 +1045,7 @@ export class RenderGraphExecutor {
       vel[velNext],
       FLUID_W,
       FLUID_H,
+      span.beginWrites,
     );
     this.fluidVelIdx = velNext;
 
@@ -1023,7 +1080,7 @@ export class RenderGraphExecutor {
     );
     this.fluidVelIdx = velProj;
 
-    // 5. Advect RGB dye at fluid resolution then upsample into full 960x540 outTex
+    // 5. Advect RGB dye at fluid resolution, then clean linear upsample into full 960x540 outTex
     const dyeNext = 1 - this.fluidDyeIdx;
     dispatchFluid(
       this.fluidAdvectDyePipeline,
@@ -1036,16 +1093,15 @@ export class RenderGraphExecutor {
     );
     this.fluidDyeIdx = dyeNext;
 
-    // Final upsampled dye blit directly into the full-res transient slot
     dispatchFluid(
-      this.fluidAdvectDyePipeline,
+      this.fluidUpsampleDyePipeline,
       dye[this.fluidDyeIdx],
       vel[this.fluidVelIdx],
       frameTex,
       outTex,
       TEX_W,
       TEX_H,
-      timerSession.allocatePass(pass.nodeId),
+      span.endWrites,
     );
   }
 
@@ -1062,9 +1118,9 @@ export class RenderGraphExecutor {
     const depthTex = this.resolveTexture(pass.inputs.depth, core.depthTex, core, true);
     const outTex = this.texPool[pass.outputPoolSlot];
 
-    const propagation = numParam(pass.params, 'propagation', 0.55, pass.modTarget, modValue);
-    const phaseDepth = numParam(pass.params, 'phaseDepth', 1.1, pass.modTarget, modValue);
-    const dispersion = numParam(pass.params, 'dispersion', 0.45, pass.modTarget, modValue);
+    const propagation = numParam(pass.params, 'propagation', 0.55, pass.modTarget, modValue, 0.05, 2.0);
+    const phaseDepth = numParam(pass.params, 'phaseDepth', 1.1, pass.modTarget, modValue, 0.1, 3.0);
+    const dispersion = numParam(pass.params, 'dispersion', 0.45, pass.modTarget, modValue, 0, 2.0);
 
     const buf = new ArrayBuffer(16);
     const f32 = new Float32Array(buf);
@@ -1074,6 +1130,8 @@ export class RenderGraphExecutor {
     f32[2] = dispersion;
     u32[3] = pass.inputs.depth ? 1 : 0;
     this.device.queue.writeBuffer(uBuf, 0, buf);
+
+    const span = timerSession.allocateSpan(pass.nodeId);
 
     // Pass 1: Horizontal Fresnel complex chirp propagation -> (re, im)
     const hBg = this.device.createBindGroup({
@@ -1087,7 +1145,7 @@ export class RenderGraphExecutor {
         { binding: 5, resource: this.fresnelImTex!.createView() },
       ],
     });
-    const hPass = encoder.beginComputePass();
+    const hPass = encoder.beginComputePass({ timestampWrites: span.beginWrites });
     hPass.setPipeline(this.fresnelHPipeline);
     hPass.setBindGroup(0, hBg);
     hPass.dispatchWorkgroups(ceilDiv(FRESNEL_W, 8), ceilDiv(FRESNEL_H, 8));
@@ -1105,13 +1163,57 @@ export class RenderGraphExecutor {
         { binding: 5, resource: outTex.createView() },
       ],
     });
-    const vPass = encoder.beginComputePass({
-      timestampWrites: timerSession.allocatePass(pass.nodeId),
-    });
+    const vPass = encoder.beginComputePass({ timestampWrites: span.endWrites });
     vPass.setPipeline(this.fresnelVPipeline);
     vPass.setBindGroup(0, vBg);
     vPass.dispatchWorkgroups(ceilDiv(TEX_W, 8), ceilDiv(TEX_H, 8));
     vPass.end();
+  }
+
+  /**
+   * Un-tonemapped passthrough blit using its own dedicated uniform buffer (safe alongside encodePresent).
+   */
+  encodeRawBlit(
+    encoder: GPUCommandEncoder,
+    targetView: GPUTextureView,
+    sourceTex: GPUTexture,
+  ): void {
+    const buf = new ArrayBuffer(48);
+    const u32 = new Uint32Array(buf);
+    const f32 = new Float32Array(buf);
+    u32[0] = 2; // mode 2 = raw un-tonemapped passthrough
+    u32[1] = 1;
+    f32[2] = 1.0;
+    this.device.queue.writeBuffer(this.roiPresentUniformBuf, 0, buf);
+
+    const view = sourceTex.createView();
+    const bg = this.device.createBindGroup({
+      layout: this.presentPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: view },
+        { binding: 2, resource: view },
+        { binding: 3, resource: view },
+        { binding: 4, resource: view },
+        { binding: 5, resource: view },
+        { binding: 6, resource: view },
+        { binding: 7, resource: { buffer: this.roiPresentUniformBuf, size: 48 } },
+      ],
+    });
+    const rp = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: targetView,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    rp.setPipeline(this.presentPipeline);
+    rp.setBindGroup(0, bg);
+    rp.draw(3);
+    rp.end();
   }
 
   /**
@@ -1228,6 +1330,7 @@ export class RenderGraphExecutor {
     for (const t of this.fieldPool) t.destroy();
     for (const b of this.passUniformBufs) b.destroy();
     this.presentUniformBuf.destroy();
+    this.roiPresentUniformBuf.destroy();
     this.particleBuf?.destroy();
     this.particleTrailTex?.forEach((t) => t.destroy());
     this.fluidVel?.forEach((t) => t.destroy());

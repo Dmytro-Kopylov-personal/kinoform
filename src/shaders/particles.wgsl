@@ -183,7 +183,7 @@ fn vsParticle(
 
   let baseRgb = textureSampleLevel(uRenderFrame, uRenderSamp, uv, 0.0).rgb;
   let warmBoost = vec3<f32>(1.05, 0.88, 0.62) * min(speed * 10.0, 0.7);
-  let fadeEnv = smoothstep(0.0, 0.18, life) * smoothstep(1.0, 0.72, life);
+  let fadeEnv = smoothstep(0.0, 0.18, life) * (1.0 - smoothstep(0.72, 1.0, life));
 
   var out: VsOut;
   out.pos = vec4<f32>(ndc + offsetNdc, 0.0, 1.0);

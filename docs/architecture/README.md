@@ -89,12 +89,13 @@ All allocations are created once at startup (or lazily on first activation of a 
 |---|---|---|---|---|
 | `frameTex` | `960 × 540` | `rgba8unorm` (4 B/px) | `2.07 MB` | Persistent |
 | `synthDepthTex` | `960 × 540` | `rgba16float` (8 B/px) | `4.15 MB` | Persistent |
-| Luminance Pyramid (`L0`, `L1`, `L2` × 2 ping-pong) | `256×144`, `128×72`, `64×36` | `rgba16float` | `0.78 MB` | Persistent |
-| Optical Flow (`L2`, `L1`, `L0 × 2`) + 3 Dual Accumulators (`× 2`) | `256×144` base | `rgba16float` | `2.73 MB` | Persistent |
+| Luminance Pyramid (`L0`, `L1`, `L2` × 2 ping-pong) | `256×144`, `128×72`, `64×36` | `rgba16float` | `0.77 MB` | Persistent |
+| Optical Flow (`L2`, `L1`, `L0 × 2`) + 3 Dual Accumulators (`× 2`) | `256×144` base | `rgba16float` | `2.45 MB` | Persistent |
 | Depth Fields (`raw`, `anchor`, `display × 2`) | `320 × 180` | `rgba16float` | `1.84 MB` | Persistent |
 | Mask Fields (`anchor`, `display × 2`) | `320 × 180` | `rgba16float` | `1.38 MB` | Persistent |
 | Feedback Trails (`× 2` ping-pong) | `480 × 270` | `rgba16float` | `2.07 MB` | Persistent |
 | GPU ROI Crop (`roiTex`) | `320 × 320` | `rgba8unorm` | `0.41 MB` | Persistent |
+| ML Staging Buffers (`modelInputBuf`, `uploadDepthBuf`, `uploadMaskBuf`) | `518²×12 B`, `518²×4 B`, `512²×4 B` | `f32` storage | `5.34 MB` | Persistent |
 | Storage Buffers (`posePointsBuf`, `boxesBuf`, `boundsBuf`, `statsBuf`) | `272 B`, `256 B`, `16 B`, `16 B` | `vec4<f32>` storage | `< 1 KB` | Persistent |
 | `GpuPassTimer` (`3 slots × 32 queries`, resolve + 3 readbacks) | `96 × u64` | `256 B` stride | `1.5 KB` | Persistent |
 | **Transient `Texture2D` Pool (aliased)** | `960 × 540 × K` (`K ≈ 2–4`) | `rgba16float` | `4.15 MB × K` | Lazy / Aliased |
@@ -103,7 +104,7 @@ All allocations are created once at startup (or lazily on first activation of a 
 | **Eulerian Fluid / RD (`fluidSim`)** | `9 × 384×216` ping-pong | `rgba16float` | `5.97 MB` | Lazy (on use) |
 | **Fresnel Wave-Optics (`fresnelOptics`)** | `2 × 480×270` (`Re`, `Im`) | `rgba16float` | `2.07 MB` | Lazy (on use) |
 
-Typical active Workbench session total VRAM (excluding ONNX Runtime worker weights): **`~25–42 MB`**, well inside mobile and integrated-GPU budgets.
+Typical active Workbench session total VRAM (excluding ONNX Runtime worker weights): **`~30–48 MB`**, well inside mobile and integrated-GPU budgets.
 
 ---
 

@@ -138,10 +138,25 @@ export class NodeInspector {
   private currentWire: WireXRayInfo | null = null;
   private currentState: InspectorModelState | null = null;
   private currentPeeking = false;
+  private wgslDebounceTimer = 0;
 
   constructor(container: HTMLElement, callbacks: InspectorCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
+  }
+
+  /** Updates cached node params without tearing down DOM or stealing focus from live editors. */
+  syncCurrentNode(node: PatchNode | null): void {
+    if (this.currentNode && node && this.currentNode.id === node.id) {
+      this.currentNode = node;
+    }
+  }
+
+  private clearWgslDebounce(): void {
+    if (this.wgslDebounceTimer !== 0) {
+      window.clearTimeout(this.wgslDebounceTimer);
+      this.wgslDebounceTimer = 0;
+    }
   }
 
   render(
@@ -158,6 +173,7 @@ export class NodeInspector {
     if (wireXRay) {
       const key = `wire:${wireXRay.edgeId}:${wireXRay.isReadback}:${wireXRay.dimensions}:${wireXRay.transferPath}`;
       if (this.renderedKey !== key) {
+        this.clearWgslDebounce();
         this.renderedKey = key;
         this.renderWireXRay(wireXRay);
       }
@@ -167,6 +183,7 @@ export class NodeInspector {
     if (!node) {
       const key = 'empty';
       if (this.renderedKey !== key) {
+        this.clearWgslDebounce();
         this.renderedKey = key;
         this.renderEmptyState(state);
       } else {
@@ -1148,25 +1165,32 @@ export class NodeInspector {
 
     const wgslTa = this.container.querySelector<HTMLTextAreaElement>('[data-wgsl-code]');
     if (wgslTa) {
-      let debounce = 0;
+      this.clearWgslDebounce();
       wgslTa.addEventListener('keydown', (ev) => {
         if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
           ev.preventDefault();
-          this.callbacks.onUpdateParams(node.id, { code: wgslTa.value });
+          this.clearWgslDebounce();
+          const activeId = this.currentNode?.id ?? node.id;
+          this.callbacks.onUpdateParams(activeId, { code: wgslTa.value });
         }
       });
       wgslTa.addEventListener('input', () => {
-        window.clearTimeout(debounce);
-        debounce = window.setTimeout(() => {
-          this.callbacks.onUpdateParams(node.id, { code: wgslTa.value });
+        this.clearWgslDebounce();
+        const targetId = this.currentNode?.id ?? node.id;
+        this.wgslDebounceTimer = window.setTimeout(() => {
+          this.wgslDebounceTimer = 0;
+          if (this.currentNode?.id === targetId) {
+            this.callbacks.onUpdateParams(targetId, { code: wgslTa.value });
+          }
         }, 420);
       });
     }
 
     this.container.querySelector('[data-action="mp4-start"]')?.addEventListener('click', () => {
-      const codec = getParam<string>(node, 'codec', 'avc1.640028');
-      const bitrateMbps = getParam<number>(node, 'bitrateMbps', 8);
-      const fps = getParam<number>(node, 'fps', 60);
+      const liveNode = this.currentNode ?? node;
+      const codec = getParam<string>(liveNode, 'codec', 'avc1.640028');
+      const bitrateMbps = getParam<number>(liveNode, 'bitrateMbps', 8);
+      const fps = getParam<number>(liveNode, 'fps', 60);
       this.callbacks.onStartMp4(codec, bitrateMbps, fps);
     });
 
@@ -1175,15 +1199,13 @@ export class NodeInspector {
     });
 
     this.container.querySelector('[data-action="toggle-contact-sheet"]')?.addEventListener('click', () => {
-      const cur = getParam<boolean>(node, 'contactSheet', false);
-      this.callbacks.onUpdateParams(node.id, { contactSheet: !cur });
-      if (this.currentNode && this.currentState) {
-        this.currentNode = {
-          ...this.currentNode,
-          params: { ...this.currentNode.params, contactSheet: !cur },
-        };
-        this.renderedKey = '';
-        this.render(this.currentNode, this.currentState, this.currentPeeking, this.currentWire);
+      const liveNode = this.currentNode ?? node;
+      const next = !getParam<boolean>(liveNode, 'contactSheet', false);
+      this.callbacks.onUpdateParams(liveNode.id, { contactSheet: next });
+      const btn = this.container.querySelector<HTMLButtonElement>('[data-action="toggle-contact-sheet"]');
+      if (btn) {
+        btn.classList.toggle('active', next);
+        btn.textContent = next ? 'Contact Sheet: ON (C)' : 'Contact Sheet: OFF (C)';
       }
     });
   }
@@ -1199,6 +1221,12 @@ export class NodeInspector {
       const mode = getParam<string>(node, 'viewMode', 'refract');
       for (const b of this.container.querySelectorAll<HTMLButtonElement>('[data-view-mode]')) {
         b.classList.toggle('active', b.dataset.viewMode === mode);
+      }
+      const sheetOn = getParam<boolean>(node, 'contactSheet', false);
+      const sheetBtn = this.container.querySelector<HTMLButtonElement>('[data-action="toggle-contact-sheet"]');
+      if (sheetBtn) {
+        sheetBtn.classList.toggle('active', sheetOn);
+        sheetBtn.textContent = sheetOn ? 'Contact Sheet: ON (C)' : 'Contact Sheet: OFF (C)';
       }
     } else if (node.kind === 'depthModel') {
       const modelSize = getParam<number>(node, 'modelSize', 252);
