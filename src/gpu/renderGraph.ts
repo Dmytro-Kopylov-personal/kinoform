@@ -479,7 +479,7 @@ export class RenderGraphExecutor {
       // Scope shader validation errors so live-typing typos never trigger uncaptured device error banners
       this.device.pushErrorScope('validation');
       const module = this.device.createShaderModule({ code: fullSource });
-      void this.device.popErrorScope();
+      void this.device.popErrorScope().catch(() => {});
 
       void module
         .getCompilationInfo()

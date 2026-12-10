@@ -317,22 +317,28 @@ export class KinoformPipeline {
       compute: { module: device.createShaderModule({ code: feedbackWgsl }), entryPoint: 'stepFeedback' },
     });
     const roiModule = device.createShaderModule({ label: 'roiCrop.wgsl', code: roiCropWgsl });
-    void roiModule.getCompilationInfo().then((info) => {
-      for (const m of info.messages) {
-        if (m.type === 'error') console.error('[WGSL roiCrop.wgsl]', m.lineNum, m.message);
-      }
-    });
+    void roiModule
+      .getCompilationInfo()
+      .then((info) => {
+        for (const m of info.messages) {
+          if (m.type === 'error') console.error('[WGSL roiCrop.wgsl]', m.lineNum, m.message);
+        }
+      })
+      .catch(() => {});
     this.roiCropPipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module: roiModule, entryPoint: 'cropRoi' },
     });
 
     const renderModule = device.createShaderModule({ label: 'render.wgsl', code: renderWgsl });
-    void renderModule.getCompilationInfo().then((info) => {
-      for (const m of info.messages) {
-        if (m.type === 'error') console.error('[WGSL render.wgsl]', m.lineNum, m.message);
-      }
-    });
+    void renderModule
+      .getCompilationInfo()
+      .then((info) => {
+        for (const m of info.messages) {
+          if (m.type === 'error') console.error('[WGSL render.wgsl]', m.lineNum, m.message);
+        }
+      })
+      .catch(() => {});
     this.renderPipeline = device.createRenderPipeline({
       layout: 'auto',
       vertex: { module: renderModule, entryPoint: 'vsMain' },
