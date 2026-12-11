@@ -53,10 +53,14 @@ async function run() {
       }
     });
 
-    // 1. Default STORY workspace
+    // 1. Default STORY workspace + inline Companion Specimen links
     await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
     await page.waitForSelector('#story-ch1');
-    console.log('OK: STORY workspace rendered');
+    const specimenPlates = await page.locator('.story-specimen-plate').count();
+    if (specimenPlates !== 7) {
+      throw new Error(`Expected 7 inline Story specimen plates, found ${specimenPlates}`);
+    }
+    console.log('OK: STORY workspace rendered with all 7 inline specimen plates');
 
     // 2. Deep-linked REFERENCE workspace (tests live hashchange routing!)
     await page.goto(`${BASE_URL}/#reference`, { waitUntil: 'networkidle' });

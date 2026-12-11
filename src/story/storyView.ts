@@ -2045,6 +2045,30 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           ${ch1SeekCodeHtml}
 
+          <div class="story-specimen-row" aria-label="Chapter 01 interactive micro-programs">
+            <a class="story-specimen-plate is-amber" href="./examples/01-mp4-box-inspector.html">
+              <div class="story-specimen-kicker">
+                <span>INTERACTIVE SPECIMEN 01 · MP4 CONTAINER</span>
+                <span class="story-specimen-cta">Launch →</span>
+              </div>
+              <div class="story-specimen-title">ISO BMFF Byte-Map &amp; +faststart Inspector</div>
+              <p class="story-specimen-desc">
+                Drop any local <code>.mp4</code>—or toggle <code>+faststart</code> vs. EOF <code>moov</code>—to click through the proportional byte map and trace the live <code>stco → mdat</code> offset arc.
+              </p>
+            </a>
+
+            <a class="story-specimen-plate is-amber" href="./examples/02-webcodecs-decode-lifecycle.html">
+              <div class="story-specimen-kicker">
+                <span>INTERACTIVE SPECIMEN 02 · HARDWARE CODEC</span>
+                <span class="story-specimen-cta">Launch →</span>
+              </div>
+              <div class="story-specimen-title">GOP Rewind, VideoDecoder &amp; VideoFrame.close()</div>
+              <p class="story-specimen-desc">
+                Click any frame on a live 30-frame GOP strip to watch hardware IDR rewind, inspect the 8-slot NV12 VRAM surface pool, and simulate a bounded <code>VideoFrame</code> leak.
+              </p>
+            </a>
+          </div>
+
           <h3 class="story-h3">2. Decoded Video Isn’t RGB — It’s YUV 4:2:0 (NV12)</h3>
 
           <p>
@@ -2271,6 +2295,19 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <div data-sim-host="worker-bridge"></div>
 
           ${chWorkerCodeHtml}
+
+          <div class="story-specimen-row is-single" aria-label="Chapter 03 interactive micro-program">
+            <a class="story-specimen-plate" href="./examples/06-worker-transferable.html">
+              <div class="story-specimen-kicker">
+                <span>INTERACTIVE SPECIMEN 06 · THREAD BOUNDARY</span>
+                <span class="story-specimen-cta">Launch Specimen →</span>
+              </div>
+              <div class="story-specimen-title">Structured Clone vs. Zero-Copy Transferable &amp; VideoFrame</div>
+              <p class="story-specimen-desc">
+                Watch a live 60 fps main-thread pendulum hitch during a 16 MB structured clone, then compare instant O(1) <code>ArrayBuffer</code> detachment (<code>byteLength → 0</code>) and zero-copy <code>VideoFrame</code> handoff into a Worker.
+              </p>
+            </a>
+          </div>
         </section>
 
         <!-- ===============================================================
@@ -2392,6 +2429,30 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               Top: a WGSL compute shader dispatches thousands of 8×8 thread tiles simultaneously across pixels. Bottom: WebGPU sustains 120 fps by overlapping CPU encoding with GPU execution; reading pixels back drains both queues.
             </figcaption>
           </figure>
+
+          <div class="story-specimen-row" aria-label="Chapter 04 interactive micro-programs">
+            <a class="story-specimen-plate" href="./examples/03-gpu-external-texture.html">
+              <div class="story-specimen-kicker">
+                <span>INTERACTIVE SPECIMEN 03 · ZERO-COPY GPU</span>
+                <span class="story-specimen-cta">Launch →</span>
+              </div>
+              <div class="story-specimen-title">GPUExternalTexture &amp; Single-Turn Lifetime</div>
+              <p class="story-specimen-desc">
+                Drag a live optical split curtain over hardware YUV→RGB sampling via <code>importExternalTexture()</code>, then intentionally reuse a cached <code>BindGroup</code> to trigger the WebGPU expiry error.
+              </p>
+            </a>
+
+            <a class="story-specimen-plate is-crimson" href="./examples/04-readback-tax-bench.html">
+              <div class="story-specimen-kicker">
+                <span>INTERACTIVE SPECIMEN 04 · MEMORY BUS</span>
+                <span class="story-specimen-cta">Launch →</span>
+              </div>
+              <div class="story-specimen-title">The Readback Tax: GPU-Only vs. 1080p getImageData()</div>
+              <p class="story-specimen-desc">
+                Flip between 0 MB/s GPU-resident rendering and synchronous 1080p <code>getImageData()</code> to watch the VRAM ↔ CPU bus saturate and <code>p99</code> frame time spike past 16.67 ms.
+              </p>
+            </a>
+          </div>
 
           <h3 class="story-h3">What Local Browser AI Actually Is (ONNX, Pixels → Tensors &amp; Cold Starts)</h3>
 
@@ -2685,6 +2746,19 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </figure>
 
           ${chDeliveryCodeHtml}
+
+          <div class="story-specimen-row is-single" aria-label="Chapter 05 interactive micro-program">
+            <a class="story-specimen-plate is-green" href="./examples/07-webcodecs-encode-mp4.html">
+              <div class="story-specimen-kicker">
+                <span>INTERACTIVE SPECIMEN 07 · HARDWARE EXPORT + ROUND-TRIP</span>
+                <span class="story-specimen-cta">Launch Specimen →</span>
+              </div>
+              <div class="story-specimen-title">Animated Canvas → Hardware VideoEncoder → +faststart .mp4</div>
+              <p class="story-specimen-desc">
+                Encode 180 live frames with H.264 IDR/Delta chunk-size plotting and <code>encodeQueueSize</code> backpressure, play the exported <code>.mp4</code> inline, and open its bytes right back inside Specimen 01 to close the loop.
+              </p>
+            </a>
+          </div>
         </section>
 
         <!-- ===============================================================
@@ -3231,6 +3305,19 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
             To profile the fast lane without stalling it, a <strong>3-slot <code>GPUQuerySet</code> ring</strong> rotates staging buffers so async <code>mapAsync()</code> reads never block the active frame, using a <strong>256-byte stride</strong> to satisfy WebGPU’s <code>resolveQuerySet</code> alignment requirement.
           </p>
 
+          <div class="story-specimen-row is-single" aria-label="Chapter 10 interactive micro-program">
+            <a class="story-specimen-plate is-green" href="./examples/05-gpu-queryset-ring.html">
+              <div class="story-specimen-kicker">
+                <span>INTERACTIVE SPECIMEN 05 · HARDWARE GPU PROFILING</span>
+                <span class="story-specimen-cta">Launch Specimen →</span>
+              </div>
+              <div class="story-specimen-title">Non-Blocking 3-Slot GPUQuerySet Ring (256 B Alignment)</div>
+              <p class="story-specimen-desc">
+                See all three timestamp slots rotate live across the 256-byte aligned resolve buffer while a hardware oscilloscope plots real WGSL compute-pass microseconds across workloads.
+              </p>
+            </a>
+          </div>
+
           <div class="story-bench-card" aria-label="Verified 120 fps live benchmark results">
             <div class="story-bench-head">
               <span>REFERENCE 5-SECOND CAPTURE · APPLE SILICON 120 HZ PROMOTION DISPLAY · LIVE WEBCAM</span>
@@ -3301,7 +3388,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
                 href="./examples/index.html"
                 style="text-decoration:none;display:inline-flex;align-items:center;"
               >
-                7 Standalone Micro-Programs →
+                Open 7-Specimen Visual Atlas →
               </a>
             </div>
           </div>

@@ -3,45 +3,141 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>04 · Readback Tax A/B Benchmark — Kinoform Micro-Program</title>
+    <title>04 · Readback Tax A/B: VRAM vs. getImageData() — Kinoform Specimen</title>
     <link rel="stylesheet" href="./shared.css" />
   </head>
   <body>
     <main class="ex-wrap">
       <nav class="ex-nav">
-        <a href="./index.html">← All Micro-Programs</a>
-        <a href="../#story-ch4-gpu">Read Chapter 04 in Monograph →</a>
+        <div class="ex-nav-group">
+          <a href="./index.html">← Specimen Atlas (7)</a>
+          <a class="ex-chapter-badge" href="../#story-ch4-gpu">CHAPTER 04 · THE READBACK TAX</a>
+        </div>
+        <div class="ex-nav-group">
+          <a href="./03-gpu-external-texture.html">← 03 GPUExternalTexture</a>
+          <a href="./07-webcodecs-encode-mp4.html">Next: 07 MP4 Export →</a>
+        </div>
       </nav>
 
-      <div class="ex-eyebrow">MICRO-PROGRAM 04 · MEMORY BUS STALLS</div>
-      <h1>Readback Tax: Zero-Copy GPU vs. Canvas2D getImageData()</h1>
+      <div class="ex-eyebrow">SPECIMEN 04 OF 07 · MEMORY BUS &amp; PIPELINE STALLS</div>
+      <h1>The Readback Tax: GPU-Only vs. 1080p <code>getImageData()</code></h1>
       <p class="ex-lead">
-        Compares a GPU-resident frame loop against forcing synchronous <code>getImageData(0, 0, 1920, 1080)</code> + <code>putImageData()</code> every frame (`8.29 MB/frame`). Watch <code>p99</code> frame time and CPU bus traffic jump immediately when you enable readback.
+        A single 1080p RGBA frame is <code>1920 × 1080 × 4 = 8.29 MB</code>. Calling <code>ctx.getImageData()</code> and <code>ctx.putImageData()</code> every animation frame forces a synchronous GPU→CPU pipeline drain and pushes nearly <strong>1 GB/s</strong> across your heap. Flip the toggle below and watch the bus diagram, <code>p99</code> frame time, and histogram react live on your hardware.
       </p>
 
-      <div class="ex-card">
+      <div class="ex-context-strip">
+        <div>
+          <strong>Where this fits in the narrative:</strong> In <em>Chapter 04 (Synchronous Readback Stall Bubble)</em>, we saw how waiting for GPU pixels back on the CPU drains both command queues and ruins 60/120 Hz frame pacing.
+        </div>
+        <a href="../#story-ch4-gpu">Read Chapter 04 →</a>
+      </div>
+
+      <section class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-card-title">Live 1080p Bus-Traffic Visualizer &amp; Frame-Time Oscilloscope</span>
+          <span class="ex-card-sub">Switch between Mode A (0 MB/s) and Mode B (synchronous 1080p readback)</span>
+        </div>
+
         <div class="ex-toolbar">
-          <button id="btnZero" class="active" type="button">Mode A: GPU-Only (0 MB/s readback)</button>
-          <button id="btnReadback" type="button">Mode B: Synchronous 1080p getImageData() Trap</button>
+          <button id="btnZero" class="active" type="button">Mode A: GPU-Resident (0 MB/s Readback)</button>
+          <button id="btnReadback" class="danger" type="button">Mode B: Synchronous 1080p getImageData() Trap</button>
         </div>
 
         <div class="ex-metrics">
           <div class="ex-metric"><span class="k">Display FPS</span><span class="v ok" id="mFps">--</span></div>
           <div class="ex-metric"><span class="k">Frame p50 / p99</span><span class="v" id="mP99">--</span></div>
-          <div class="ex-metric"><span class="k">CPU Heap Bus</span><span class="v ok" id="mBus">0 MB/s</span></div>
-          <div class="ex-metric"><span class="k">Dropped (>20ms)</span><span class="v" id="mDrops">0</span></div>
+          <div class="ex-metric"><span class="k">CPU Bus Traffic</span><span class="v ok" id="mBus">0 MB/s</span></div>
+          <div class="ex-metric"><span class="k">Dropped (&gt;20 ms)</span><span class="v ok" id="mDrops">0</span></div>
         </div>
 
-        <canvas id="spark" class="ex-stage" width="840" height="140"></canvas>
-        <p class="ex-note">
-          Green bars &lt; 16.7 ms; crimson spikes show synchronous GPU→CPU pipeline flushes stalling <code>requestAnimationFrame</code>.
-        </p>
+        <div class="ex-stage-grid">
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Live Memory Bus Flow (VRAM ↔ CPU Heap)</span>
+              <span id="busModeBadge">GPU-ONLY LOOP</span>
+            </div>
+            <canvas id="busCanvas" class="ex-diagram" width="520" height="220"></canvas>
+          </div>
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Frame-Time Distribution Histogram (Last 180 Frames)</span>
+              <span>Target &lt; 16.67 ms</span>
+            </div>
+            <canvas id="histCanvas" class="ex-diagram" width="380" height="220"></canvas>
+          </div>
+        </div>
+
+        <div class="ex-viz-panel">
+          <div class="ex-viz-label">
+            <span>Rolling Frame-Time Oscilloscope (Dashed Emerald = 16.67 ms / 60 Hz · Amber = 8.33 ms / 120 Hz)</span>
+            <span id="oscReadout">-- ms</span>
+          </div>
+          <canvas id="spark" class="ex-stage" width="880" height="132"></canvas>
+        </div>
+      </section>
+
+      <section class="ex-explainer">
+        <article class="ex-explain-card">
+          <h2>Why Both CPU and GPU Stall Together</h2>
+          <p>
+            Modern browsers run the CPU and GPU in parallel: while the GPU rasterizes frame <code>N</code>, the CPU is already encoding commands for frame <code>N+1</code>. That overlap is what sustains smooth 60/120 fps playback.
+          </p>
+          <p>
+            <code>getImageData()</code> is a <strong>synchronous barrier</strong>. The main thread freezes dead until the GPU finishes every queued draw call, flushes its caches, copies 8.29 MB of RGBA bytes back into JavaScript heap memory, and allocates a fresh <code>ImageData</code> buffer (triggering garbage-collection pauses right on top of the bus stall).
+          </p>
+        </article>
+
+        <article class="ex-explain-card">
+          <h2>What to Do Instead in Production</h2>
+          <ol class="ex-steps">
+            <li><strong>For visual effects &amp; filters:</strong> never touch the CPU. Sample via WebGPU <code>importExternalTexture()</code> (<a href="./03-gpu-external-texture.html">Specimen 03</a>) or WebGL <code>texImage2D(video)</code>.</li>
+            <li><strong>For neural AI / analytics:</strong> downsample on GPU to the model's exact input size (e.g. <code>252×252</code> = 0.25 MB instead of 8.29 MB—a <strong>33× reduction</strong>) or use WebGPU zero-copy IO-binding inside a Worker.</li>
+            <li><strong>For scalar telemetry:</strong> reduce textures to 16 bytes on GPU via a compute shader before calling async <code>mapAsync()</code>.</li>
+          </ol>
+        </article>
+      </section>
+
+      <section class="ex-code-section">
+        <div class="ex-code-head">
+          <span>The Load-Bearing Comparison · Why 2 Innocent Lines Destroy Frame Pacing</span>
+          <span>12 lines · Canvas2D Anti-Pattern vs. Zero-Copy</span>
+        </div>
+        <pre class="ex-code-body"><span class="c">// ✗ ANTI-PATTERN: Forces synchronous GPU pipeline flush + 16.58 MB/frame round-trip</span>
+<span class="k">const</span> img = ctx.<span class="s">getImageData</span>(0, 0, 1920, 1080); <span class="c">// ◄ Main thread blocks waiting for GPU!</span>
+img.data[0] = (img.data[0] + 1) &amp; 255;          <span class="c">// ◄ Touches 1 byte, paid for 8.29 MB</span>
+ctx.<span class="s">putImageData</span>(img, 0, 0);                    <span class="c">// ◄ Uploads 8.29 MB right back to GPU!</span>
+
+<span class="c">// ✓ PRODUCTION PATTERN: Keep pixels resident in VRAM (0 MB/s across CPU heap)</span>
+<span class="k">const</span> ext = device.<span class="h">importExternalTexture</span>({ source: video }); <span class="c">// ◄ Zero bytes copied</span>
+<span class="c">// Run WGSL fragment/compute pass directly on GPU → present via GPUCanvasContext</span></pre>
+      </section>
+
+      <div class="ex-pitfall">
+        <strong>Silent Trap · <code>willReadFrequently: true</code> Doesn't Fix It</strong>
+        Setting <code>getContext('2d', { willReadFrequently: true })</code> disables GPU acceleration for that canvas and moves drawing onto CPU software rasterization. That avoids GPU→CPU stalls, but you lose hardware shaders and still burn CPU cycles copying 8+ MB per frame—fine for tiny thumbnails, never for 1080p60 real-time video.
       </div>
+
+      <nav class="ex-next-strip">
+        <a class="ex-next-link" href="./03-gpu-external-texture.html">
+          <span class="dir">← Previous in Ch. 04</span>
+          <span class="lbl">03 · GPUExternalTexture Blit</span>
+        </a>
+        <a class="ex-back-monograph" href="../#story-ch4-gpu">Return to Ch. 04</a>
+        <a class="ex-next-link right" href="./07-webcodecs-encode-mp4.html">
+          <span class="dir">Next · Chapter 05 →</span>
+          <span class="lbl">07 · VideoEncoder → +faststart MP4</span>
+        </a>
+      </nav>
     </main>
 
     <script type="module">
       const spark = document.getElementById('spark');
       const sctx = spark.getContext('2d');
+      const busCanvas = document.getElementById('busCanvas');
+      const bctx = busCanvas.getContext('2d');
+      const histCanvas = document.getElementById('histCanvas');
+      const hctx = histCanvas.getContext('2d');
+
       const work = document.createElement('canvas');
       work.width = 1920; work.height = 1080;
       const wctx = work.getContext('2d');
@@ -57,29 +153,178 @@
         drops = 0;
         document.getElementById('btnZero').classList.toggle('active', !rb);
         document.getElementById('btnReadback').classList.toggle('active', rb);
+        document.getElementById('busModeBadge').textContent = rb ? 'SYNCHRONOUS BUS STALL!' : 'GPU-ONLY LOOP';
       };
       document.getElementById('btnZero').addEventListener('click', () => setMode(false));
       document.getElementById('btnReadback').addEventListener('click', () => setMode(true));
 
+      function drawBusDiagram(now, mbPerSec) {
+        const W = busCanvas.width, H = busCanvas.height;
+        bctx.clearRect(0, 0, W, H);
+
+        // VRAM Box (left)
+        bctx.fillStyle = 'rgba(31,86,115,0.10)';
+        bctx.fillRect(18, 26, 178, 152);
+        bctx.strokeStyle = '#1f5673';
+        bctx.lineWidth = 1.5;
+        bctx.strokeRect(18, 26, 178, 152);
+        bctx.fillStyle = '#1f5673';
+        bctx.font = '600 11px "IBM Plex Mono", monospace';
+        bctx.fillText('GPU VRAM', 30, 48);
+        bctx.fillStyle = '#3a3731';
+        bctx.font = '400 11px "IBM Plex Sans", sans-serif';
+        bctx.fillText('1920×1080 Surface', 30, 68);
+        // Live mini preview of the 1080p work canvas inside VRAM!
+        bctx.drawImage(work, 30, 82, 154, 84);
+        bctx.strokeStyle = '#171614';
+        bctx.lineWidth = 1;
+        bctx.strokeRect(30, 82, 154, 84);
+
+        // CPU Heap Box (right)
+        bctx.fillStyle = readback ? 'rgba(182,56,43,0.10)' : 'rgba(36,104,80,0.06)';
+        bctx.fillRect(324, 26, 178, 152);
+        bctx.strokeStyle = readback ? '#b6382b' : '#bfb6a4';
+        bctx.lineWidth = 1.5;
+        bctx.strokeRect(324, 26, 178, 152);
+        bctx.fillStyle = readback ? '#b6382b' : '#6c665c';
+        bctx.font = '600 11px "IBM Plex Mono", monospace';
+        bctx.fillText('JS / CPU HEAP', 336, 48);
+        bctx.fillStyle = '#3a3731';
+        bctx.font = '400 11px "IBM Plex Sans", sans-serif';
+        bctx.fillText(readback ? '8.29 MB ImageData/f' : '0 bytes touched', 336, 68);
+        bctx.fillText(readback ? 'Main thread STALLED' : 'Main thread FREE', 336, 90);
+        bctx.fillStyle = readback ? '#b6382b' : '#246850';
+        bctx.font = '700 16px "IBM Plex Mono", monospace';
+        bctx.fillText(`${mbPerSec.toFixed(0)} MB/s`, 336, 134);
+        bctx.font = '400 10px "IBM Plex Mono", monospace';
+        bctx.fillText(readback ? 'PCIe / Unified Bus Flood' : 'Zero-Copy Idle', 336, 156);
+
+        // Bus lanes in center
+        const laneX1 = 198, laneX2 = 322;
+        if (readback) {
+          // Top lane: GPU -> CPU (getImageData)
+          bctx.strokeStyle = '#b6382b';
+          bctx.lineWidth = 2;
+          bctx.beginPath(); bctx.moveTo(laneX1, 76); bctx.lineTo(laneX2, 76); bctx.stroke();
+          // Bottom lane: CPU -> GPU (putImageData)
+          bctx.beginPath(); bctx.moveTo(laneX2, 132); bctx.lineTo(laneX1, 132); bctx.stroke();
+
+          // Animated moving 8.29MB packet blocks!
+          const phase = (now * 0.0022) % 1;
+          for (let k = 0; k < 3; k++) {
+            const p1 = (phase + k / 3) % 1;
+            const px1 = laneX1 + p1 * (laneX2 - laneX1 - 20);
+            bctx.fillStyle = '#b6382b';
+            bctx.fillRect(px1, 68, 20, 16);
+
+            const p2 = (phase + k / 3) % 1;
+            const px2 = laneX2 - 20 - p2 * (laneX2 - laneX1 - 20);
+            bctx.fillStyle = '#96601a';
+            bctx.fillRect(px2, 124, 20, 16);
+          }
+          bctx.fillStyle = '#b6382b';
+          bctx.font = '600 9.5px "IBM Plex Mono", monospace';
+          bctx.textAlign = 'center';
+          bctx.fillText('getImageData →', 260, 60);
+          bctx.fillStyle = '#96601a';
+          bctx.fillText('← putImageData', 260, 154);
+          bctx.textAlign = 'left';
+        } else {
+          // Quiet dashed bus + emerald VRAM self-loop
+          bctx.strokeStyle = '#d5cec0';
+          bctx.setLineDash([4, 4]);
+          bctx.beginPath(); bctx.moveTo(laneX1, 102); bctx.lineTo(laneX2, 102); bctx.stroke();
+          bctx.setLineDash([]);
+          bctx.fillStyle = '#246850';
+          bctx.font = '600 10px "IBM Plex Mono", monospace';
+          bctx.textAlign = 'center';
+          bctx.fillText('0 MB/s', 260, 96);
+          bctx.fillStyle = '#6c665c';
+          bctx.font = '400 9.5px "IBM Plex Mono", monospace';
+          bctx.fillText('No readbacks', 260, 116);
+          bctx.textAlign = 'left';
+        }
+
+        bctx.fillStyle = '#6c665c';
+        bctx.font = '400 10.5px "IBM Plex Sans", sans-serif';
+        bctx.fillText(
+          readback
+            ? 'Every frame flushes GPU, copies 8.29 MB to JS heap, and uploads 8.29 MB back.'
+            : 'Pixels stay inside GPU VRAM from draw to display scanout — zero CPU traffic.',
+          18,
+          202,
+        );
+      }
+
+      function drawHistogram() {
+        const W = histCanvas.width, H = histCanvas.height;
+        hctx.clearRect(0, 0, W, H);
+        const buckets = [
+          { label: '<10ms', count: 0, color: '#246850' },
+          { label: '10–17ms', count: 0, color: '#1f5673' },
+          { label: '17–25ms', count: 0, color: '#96601a' },
+          { label: '>25ms', count: 0, color: '#b6382b' },
+        ];
+        for (const dt of ring) {
+          if (dt < 10) buckets[0].count++;
+          else if (dt <= 17.5) buckets[1].count++;
+          else if (dt <= 25) buckets[2].count++;
+          else buckets[3].count++;
+        }
+        const maxC = Math.max(1, ring.length);
+        const padX = 24, gap = 16;
+        const bw = (W - padX * 2 - gap * 3) / 4;
+        const baseY = 176, maxH = 136;
+
+        buckets.forEach((b, i) => {
+          const x = padX + i * (bw + gap);
+          const pct = b.count / maxC;
+          const bh = Math.max(2, pct * maxH);
+          hctx.fillStyle = b.color;
+          hctx.fillRect(x, baseY - bh, bw, bh);
+
+          hctx.fillStyle = '#171614';
+          hctx.font = '600 11px "IBM Plex Mono", monospace';
+          hctx.textAlign = 'center';
+          hctx.fillText(`${Math.round(pct * 100)}%`, x + bw / 2, baseY - bh - 6);
+
+          hctx.fillStyle = '#6c665c';
+          hctx.font = '600 10px "IBM Plex Mono", monospace';
+          hctx.fillText(b.label, x + bw / 2, baseY + 18);
+          hctx.textAlign = 'left';
+        });
+
+        hctx.strokeStyle = '#d5cec0';
+        hctx.beginPath(); hctx.moveTo(padX, baseY); hctx.lineTo(W - padX, baseY); hctx.stroke();
+      }
+
       function tick(now) {
-        const dt = now - lastTs;
+        const dt = Math.min(120, now - lastTs);
         lastTs = now;
 
-        // Draw animated 1080p frame on GPU-backed canvas
-        wctx.fillStyle = '#171614';
+        // Draw animated 1080p optical pattern on GPU-backed work canvas
+        wctx.fillStyle = '#151412';
         wctx.fillRect(0, 0, 1920, 1080);
-        wctx.fillStyle = '#1f5673';
-        wctx.fillRect((now * 0.4) % 1600, 320, 320, 420);
+        const cx = ((now * 0.45) % 1620) + 150;
+        wctx.strokeStyle = readback ? '#b6382b' : '#2f82ab';
+        wctx.lineWidth = 24;
+        wctx.beginPath();
+        wctx.arc(cx, 540, 220, 0, Math.PI * 2);
+        wctx.stroke();
+        wctx.strokeStyle = '#d6a45b';
+        wctx.lineWidth = 14;
+        wctx.beginPath();
+        wctx.arc(1920 - cx, 540, 130, 0, Math.PI * 2);
+        wctx.stroke();
 
         if (readback) {
-          // ANTI-PATTERN: synchronous GPU->CPU stall + 8.29 MB RGBA8 copy per frame
           const img = wctx.getImageData(0, 0, 1920, 1080);
           img.data[0] = (img.data[0] + 1) & 255;
           wctx.putImageData(img, 0, 0);
         }
 
         ring.push(dt);
-        if (ring.length > 210) ring.shift();
+        if (ring.length > 180) ring.shift();
         if (dt > 20) drops++;
 
         const sorted = [...ring].sort((a, b) => a - b);
@@ -89,21 +334,38 @@
         const mbPerSec = readback ? (1920 * 1080 * 4 * 2 * fps) / (1024 * 1024) : 0;
 
         document.getElementById('mFps').textContent = fps.toFixed(1);
+        document.getElementById('mFps').className = `v ${fps < 45 ? 'warn' : 'ok'}`;
         document.getElementById('mP99').textContent = `${p50.toFixed(1)} / ${p99.toFixed(1)} ms`;
+        document.getElementById('mP99').className = `v ${p99 > 20 ? 'warn' : 'ok'}`;
         const busEl = document.getElementById('mBus');
         busEl.textContent = `${mbPerSec.toFixed(0)} MB/s`;
         busEl.className = `v ${readback ? 'warn' : 'ok'}`;
-        document.getElementById('mDrops').textContent = String(drops);
+        const dropEl = document.getElementById('mDrops');
+        dropEl.textContent = String(drops);
+        dropEl.className = `v ${drops > 0 ? 'warn' : 'ok'}`;
+        document.getElementById('oscReadout').textContent = `Last: ${dt.toFixed(1)} ms`;
+
+        drawBusDiagram(now, mbPerSec);
+        drawHistogram();
 
         // Draw sparkline
         sctx.clearRect(0, 0, spark.width, spark.height);
-        const y60 = spark.height - (16.67 / 45) * spark.height;
-        sctx.strokeStyle = 'rgba(36, 104, 80, 0.55)';
+        const maxMs = 45;
+        const y60 = spark.height - (16.67 / maxMs) * spark.height;
+        const y120 = spark.height - (8.33 / maxMs) * spark.height;
+
+        sctx.setLineDash([4, 4]);
+        sctx.strokeStyle = 'rgba(36, 104, 80, 0.7)';
         sctx.beginPath(); sctx.moveTo(0, y60); sctx.lineTo(spark.width, y60); sctx.stroke();
+        sctx.strokeStyle = 'rgba(214, 164, 91, 0.45)';
+        sctx.beginPath(); sctx.moveTo(0, y120); sctx.lineTo(spark.width, y120); sctx.stroke();
+        sctx.setLineDash([]);
+
+        const stepX = spark.width / 180;
         for (let i = 0; i < ring.length; i++) {
-          const h = Math.min(spark.height, (ring[i] / 45) * spark.height);
-          sctx.fillStyle = ring[i] > 20 ? '#b6382b' : '#246850';
-          sctx.fillRect(i * 4, spark.height - h, 3, h);
+          const h = Math.min(spark.height, (ring[i] / maxMs) * spark.height);
+          sctx.fillStyle = ring[i] > 20 ? '#b6382b' : ring[i] > 16.7 ? '#d6a45b' : '#246850';
+          sctx.fillRect(i * stepX, spark.height - h, Math.max(2, stepX - 1), h);
         }
         requestAnimationFrame(tick);
       }

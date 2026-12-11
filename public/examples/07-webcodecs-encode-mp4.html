@@ -3,62 +3,224 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>07 · Canvas to +faststart MP4 via WebCodecs — Kinoform Micro-Program</title>
+    <title>07 · Canvas → VideoEncoder → +faststart .mp4 — Kinoform Specimen</title>
     <link rel="stylesheet" href="./shared.css" />
   </head>
   <body>
     <main class="ex-wrap">
       <nav class="ex-nav">
-        <a href="./index.html">← All Micro-Programs</a>
-        <a href="../#story-ch5-delivery">Read Chapter 05 in Monograph →</a>
+        <div class="ex-nav-group">
+          <a href="./index.html">← Specimen Atlas (7)</a>
+          <a class="ex-chapter-badge" href="../#story-ch5-delivery">CHAPTER 05 · SHIPPING VIDEO OUT</a>
+        </div>
+        <div class="ex-nav-group">
+          <a href="./04-readback-tax-bench.html">← 04 Readback Tax</a>
+          <a href="./05-gpu-queryset-ring.html">Next: 05 GPUQuerySet Ring →</a>
+        </div>
       </nav>
 
-      <div class="ex-eyebrow">MICRO-PROGRAM 07 · WEBCODECS VIDEOENCODER + ISO BMFF</div>
-      <h1>Animated Canvas → Hardware VideoEncoder → +faststart .mp4</h1>
+      <div class="ex-eyebrow">SPECIMEN 07 OF 07 · WEBCODECS VIDEOENCODER + TWO-PASS ISO BMFF MUXER</div>
+      <h1>Animated Canvas → Hardware <code>VideoEncoder</code> → <code>+faststart</code> .mp4</h1>
       <p class="ex-lead">
-        Encodes 3 seconds (180 frames @ 60 fps) from a live canvas using WebCodecs <code>VideoEncoder</code> with explicit <code>encodeQueueSize</code> backpressure and deterministic <code>VideoFrame.close()</code>, then muxes a seekable <code>+faststart</code> ISO BMFF <code>.mp4</code> in pure JavaScript with zero dependencies.
+        Complete the round-trip: encode 180 frames (3 seconds @ 60 fps) straight from a live generative canvas using hardware <code>VideoEncoder</code> under explicit <code>encodeQueueSize</code> backpressure, watch every H.264 IDR keyframe spike and P-delta chunk plot live, play the finished <code>.mp4</code> right on this page, and send its bytes back into <strong>Specimen 01</strong> to inspect the exact box tree you just created.
       </p>
 
-      <div class="ex-card">
+      <div class="ex-context-strip">
+        <div>
+          <strong>Where this fits in the narrative:</strong> In <em>Chapter 05 (Encoding, Recording &amp; Shipping Video Back Out)</em>, we compare <code>MediaRecorder</code> against frame-accurate <code>VideoEncoder</code> + ISO BMFF muxing with zero external libraries.
+        </div>
+        <a href="../#story-ch5-delivery">Read Chapter 05 →</a>
+      </div>
+
+      <section class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-card-title">Live Generative Source, H.264 Bitstream Plot &amp; Instant MP4 Playback</span>
+          <span class="ex-card-sub">Tall amber bars = IDR keyframes (#0, #60, #120) · Short cobalt bars = P-delta frames</span>
+        </div>
+
         <div class="ex-toolbar">
-          <button id="btnRecord" class="primary" type="button">Record 3-Second 60fps MP4</button>
-          <a id="dlLink" style="display:none;font-family:var(--mono);font-size:12px;color:var(--cobalt);">Download capture.mp4 ↓</a>
+          <button id="btnRecord" class="primary" type="button">Record 3-Second 60fps +faststart MP4</button>
+          <a id="dlLink" style="display:none;padding:7px 12px;background:var(--emerald);color:#fff;border-radius:2px;text-decoration:none;font-family:var(--mono);font-size:11.5px;">Download .mp4 ↓</a>
+          <a id="inspectLink" href="./01-mp4-box-inspector.html?from=07" style="display:none;padding:7px 12px;background:var(--amber);color:#fff;border-radius:2px;text-decoration:none;font-family:var(--mono);font-size:11.5px;">Inspect This MP4 in Specimen 01 →</a>
         </div>
 
         <div class="ex-metrics">
-          <div class="ex-metric"><span class="k">Codec</span><span class="v accent" id="mCodec">--</span></div>
+          <div class="ex-metric"><span class="k">Hardware Codec</span><span class="v accent" id="mCodec">avc1.42001f</span></div>
           <div class="ex-metric"><span class="k">Encoded Frames</span><span class="v" id="mFrames">0 / 180</span></div>
-          <div class="ex-metric"><span class="k">MP4 Size</span><span class="v ok" id="mBytes">--</span></div>
+          <div class="ex-metric"><span class="k">Peak Queue Size</span><span class="v amber" id="mQueue">0</span></div>
+          <div class="ex-metric"><span class="k">+faststart Size</span><span class="v ok" id="mBytes">--</span></div>
         </div>
 
-        <canvas id="stage" class="ex-stage" width="640" height="360"></canvas>
-        <pre id="log" class="ex-log" style="margin-top:12px;">Click "Record 3-Second 60fps MP4" to generate a real playable +faststart MP4 file.</pre>
+        <div class="ex-stage-grid">
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Live Generative Optical Source (640×360 @ 60 fps)</span>
+              <span id="srcState">PREVIEWING</span>
+            </div>
+            <canvas id="stage" class="ex-stage" width="640" height="360"></canvas>
+          </div>
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Live H.264 Chunk Size Plot (Amber = IDR · Cobalt = Delta)</span>
+              <span id="avgKb">-- KB/f</span>
+            </div>
+            <canvas id="bitstream" class="ex-stage" width="420" height="236"></canvas>
+          </div>
+        </div>
+
+        <div id="playerBox" class="ex-viz-panel" style="display:none;margin-bottom:14px;">
+          <div class="ex-viz-label">
+            <span>Exported +faststart .mp4 — Decoded Back by Native &lt;video&gt; Element</span>
+            <span id="muxSummary">ftyp → moov → mdat</span>
+          </div>
+          <video id="playback" controls loop playsinline style="width:100%;max-height:280px;background:#151412;border-radius:2px;display:block;"></video>
+        </div>
+
+        <pre id="log" class="ex-log">Click "Record 3-Second 60fps +faststart MP4" to run hardware VideoEncoder and build a playable MP4 in pure JavaScript.</pre>
+      </section>
+
+      <section class="ex-explainer">
+        <article class="ex-explain-card">
+          <h2>Why Keyframes Spike 5×–10× Larger Than Deltas</h2>
+          <p>
+            Watch the bitstream plot on the right during recording: frames <code>#0</code>, <code>#60</code>, and <code>#120</code> leap upward as tall amber spikes because we pass <code>{ keyFrame: i % 60 === 0 }</code> (one IDR every 1.0 second). Every frame in between only encodes the <em>motion difference</em> from the previous frame.
+          </p>
+          <p>
+            Our pure-JS muxer writes every frame's exact byte size into <code>stsz</code> and records the 1-based IDR indices <code>[1, 61, 121]</code> into <code>stss</code> so any video player can scrub cleanly.
+          </p>
+        </article>
+
+        <article class="ex-explain-card">
+          <h2>Two-Pass <code>+faststart</code> Assembly in 4 Lines</h2>
+          <p>
+            Remember the dilemma from <a href="./01-mp4-box-inspector.html">Specimen 01</a>: <code>moov</code> needs to sit <em>before</em> <code>mdat</code>, yet <code>stco</code> inside <code>moov</code> must contain the exact byte offset where <code>mdat</code> begins (which depends on <code>moov.byteLength</code>!).
+          </p>
+          <p>
+            The solution is beautifully simple: build <code>moov</code> once with a dummy chunk offset <code>0</code> to measure its exact byte size (<code>dry.byteLength</code>), then rebuild <code>moov</code> with <code>ftyp.byteLength + dry.byteLength + 8</code> and concatenate <code>[ftyp, moov, mdat]</code>!
+          </p>
+        </article>
+      </section>
+
+      <section class="ex-code-section">
+        <div class="ex-code-head">
+          <span>The Load-Bearing Code · AVCC Bitstream Config, Backpressure &amp; Two-Pass Mux</span>
+          <span>18 lines · WebCodecs + ISO BMFF</span>
+        </div>
+        <pre class="ex-code-body"><span class="k">const</span> cfg = {
+  codec: <span class="s">'avc1.42001f'</span>, width: 640, height: 360, bitrate: 3_000_000, framerate: 60,
+  <span class="h">avc: { format: 'avc' }</span>, <span class="c">// ◄ Length-prefixed AVCC NALUs required for MP4 mdat!</span>
+};
+
+<span class="k">for</span> (<span class="k">let</span> i = 0; i &lt; 180; i++) {
+  <span class="h">while (enc.encodeQueueSize &gt; 8)</span> <span class="k">await</span> sleep(4); <span class="c">// ◄ Backpressure prevents OOM</span>
+  <span class="k">const</span> vf = <span class="k">new</span> VideoFrame(canvas, { timestamp: Math.round(i * 1_000_000 / 60) });
+  <span class="k">try</span> { enc.encode(vf, { keyFrame: i % 60 === 0 }); } <span class="h">finally</span> { <span class="h">vf.close()</span>; }
+}
+<span class="k">await</span> enc.flush();
+
+<span class="c">// Two-pass +faststart: measure moov first, then stamp exact mdat offset into stco!</span>
+<span class="k">const</span> dry = buildMoov(0);
+<span class="k">const</span> moov = buildMoov(ftyp.byteLength + dry.byteLength + 8);
+<span class="k">const</span> mp4 = concat([ftyp, moov, mdat]);</pre>
+      </section>
+
+      <div class="ex-pitfall">
+        <strong>Silent Trap · Mixing Up <code>avc</code> vs. <code>annexb</code> Bitstream Formats</strong>
+        H.264 bitstreams come in two framing flavors: <strong>Annex B</strong> (start codes <code>00 00 00 01</code>, used in WebRTC / raw <code>.h264</code>) and <strong>AVCC</strong> (4-byte length-prefixed NALUs + an out-of-band <code>avcC</code> description box, required by MP4 <code>mdat</code>). Always pass <code>avc: { format: 'avc' }</code> when muxing to MP4 and capture <code>meta.decoderConfig.description</code> from the first encoded chunk!
       </div>
+
+      <nav class="ex-next-strip">
+        <a class="ex-next-link" href="./04-readback-tax-bench.html">
+          <span class="dir">← Previous · Ch. 04</span>
+          <span class="lbl">04 · Readback Tax A/B Bench</span>
+        </a>
+        <a class="ex-back-monograph" href="../#story-ch5-delivery">Return to Ch. 05</a>
+        <a class="ex-next-link right" href="./05-gpu-queryset-ring.html">
+          <span class="dir">Next · Chapter 10 →</span>
+          <span class="lbl">05 · Non-Blocking GPUQuerySet Ring</span>
+        </a>
+      </nav>
     </main>
 
     <script type="module">
       const canvas = document.getElementById('stage');
       const ctx = canvas.getContext('2d');
+      const bitCanvas = document.getElementById('bitstream');
+      const bctx = bitCanvas.getContext('2d');
       const logEl = document.getElementById('log');
       const dlLink = document.getElementById('dlLink');
+      const inspectLink = document.getElementById('inspectLink');
 
-      let t = 0;
+      let recording = false;
+      let previewTick = 0;
+
       function drawFrame(idx) {
-        t = idx / 60;
-        ctx.fillStyle = '#171614';
+        const t = idx / 60;
+        ctx.fillStyle = '#151412';
         ctx.fillRect(0, 0, 640, 360);
-        for (let r = 1; r <= 7; r++) {
-          ctx.strokeStyle = r % 2 === 0 ? '#1f5673' : '#c88c3a';
-          ctx.lineWidth = 2.5;
+
+        // Subtle grid
+        ctx.strokeStyle = 'rgba(244,240,232,0.06)';
+        ctx.lineWidth = 1;
+        for (let x = 0; x < 640; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 360); ctx.stroke(); }
+        for (let y = 0; y < 360; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(640, y); ctx.stroke(); }
+
+        // Concentric Fresnel-inspired interference rings
+        for (let r = 1; r <= 8; r++) {
+          ctx.strokeStyle = r % 2 === 0 ? '#2f82ab' : '#d6a45b';
+          ctx.lineWidth = 2.6;
           ctx.beginPath();
-          ctx.arc(320 + Math.cos(t * 2 + r) * 70, 180 + Math.sin(t * 1.5 + r) * 40, r * 20, 0, Math.PI * 2);
+          ctx.arc(320 + Math.cos(t * 2.1 + r * 0.6) * 84, 184 + Math.sin(t * 1.6 + r * 0.8) * 46, r * 18, 0, Math.PI * 2);
           ctx.stroke();
         }
-        ctx.fillStyle = '#f4f0e8';
-        ctx.font = '600 18px monospace';
-        ctx.fillText(`KINOFORM WEBCODECS · FRAME ${String(idx).padStart(3, '0')} · ${t.toFixed(2)}s`, 24, 34);
+        const isKey = idx % 60 === 0;
+        ctx.fillStyle = isKey ? '#d6a45b' : '#246850';
+        ctx.fillRect(22, 18, isKey ? 86 : 74, 24);
+        ctx.fillStyle = '#151412';
+        ctx.font = '700 12px monospace';
+        ctx.fillText(isKey ? 'IDR KEY' : 'P-DELTA', 30, 34);
+
+        ctx.fillStyle = '#faf7f1';
+        ctx.font = '600 17px monospace';
+        ctx.fillText(`KINOFORM WEBCODECS · FRAME ${String(idx).padStart(3, '0')} · ${t.toFixed(2)}s`, 122, 36);
       }
-      drawFrame(0);
+
+      function drawBitstream(samples) {
+        const W = bitCanvas.width, H = bitCanvas.height;
+        bctx.clearRect(0, 0, W, H);
+        if (samples.length === 0) {
+          bctx.fillStyle = '#8c8578';
+          bctx.font = '500 11px "IBM Plex Mono", monospace';
+          bctx.textAlign = 'center';
+          bctx.fillText('Click Record to plot 180 H.264 chunk sizes...', W / 2, H / 2);
+          bctx.textAlign = 'left';
+          return;
+        }
+        const maxB = Math.max(4000, ...samples.map((s) => s.data.byteLength));
+        const bw = (W - 24) / 180;
+        let sum = 0;
+        samples.forEach((s, i) => {
+          sum += s.data.byteLength;
+          const bh = Math.max(3, (s.data.byteLength / maxB) * (H - 42));
+          bctx.fillStyle = s.isKey ? '#d6a45b' : '#2f82ab';
+          bctx.fillRect(12 + i * bw, H - 16 - bh, Math.max(1.5, bw - 0.6), bh);
+        });
+        const avgKb = sum / samples.length / 1024;
+        document.getElementById('avgKb').textContent = `Avg ${avgKb.toFixed(1)} KB/f`;
+        bctx.fillStyle = '#c7bfb0';
+        bctx.font = '600 10px "IBM Plex Mono", monospace';
+        bctx.fillText(`PEAK IDR: ${(maxB / 1024).toFixed(1)} KB  ·  ${samples.length}/180 CHUNKS`, 12, 18);
+      }
+
+      function previewLoop() {
+        if (!recording) {
+          drawFrame(previewTick % 180);
+          previewTick++;
+        }
+        requestAnimationFrame(previewLoop);
+      }
+      drawBitstream([]);
+      requestAnimationFrame(previewLoop);
 
       // Minimal two-pass +faststart ISO BMFF muxer (moov placed BEFORE mdat)
       const str = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -89,9 +251,11 @@
           return box('moov', mvhd, box('trak', tkhd, mdia));
         };
         const dry = buildMoov(0);
-        const moov = buildMoov(ftyp.byteLength + dry.byteLength + 8);
+        const moovOffset = ftyp.byteLength;
+        const mdatPayloadOffset = ftyp.byteLength + dry.byteLength + 8;
+        const moov = buildMoov(mdatPayloadOffset);
         const mdat = box('mdat', ...samples.map((s) => s.data));
-        return cat([ftyp, moov, mdat]);
+        return { bytes: cat([ftyp, moov, mdat]), moovOffset, mdatOffset: ftyp.byteLength + moov.byteLength };
       }
 
       document.getElementById('btnRecord').addEventListener('click', async () => {
@@ -100,9 +264,13 @@
         const sup = await VideoEncoder.isConfigSupported(cfg);
         if (!sup.supported) { logEl.textContent = 'H.264 avc1.42001f VideoEncoder is unsupported here.'; return; }
 
+        recording = true;
+        document.getElementById('srcState').textContent = 'ENCODING 180 FRAMES...';
         document.getElementById('mCodec').textContent = cfg.codec;
         const samples = [];
         let description = null;
+        let peakQueue = 0;
+
         const enc = new VideoEncoder({
           output(chunk, meta) {
             if (!description && meta?.decoderConfig?.description) {
@@ -113,6 +281,7 @@
             chunk.copyTo(data);
             samples.push({ data, isKey: chunk.type === 'key' });
             document.getElementById('mFrames').textContent = `${samples.length} / 180`;
+            if (samples.length % 4 === 0 || samples.length === 180) drawBitstream(samples);
           },
           error(err) { logEl.textContent = `Encoder error: ${err.message}`; },
         });
@@ -122,19 +291,48 @@
           while (enc.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 4));
           drawFrame(i);
           const vf = new VideoFrame(canvas, { timestamp: Math.round(i * (1_000_000 / 60)), duration: 16667 });
-          try { enc.encode(vf, { keyFrame: i % 60 === 0 }); } finally { vf.close(); }
+          try {
+            enc.encode(vf, { keyFrame: i % 60 === 0 });
+            peakQueue = Math.max(peakQueue, enc.encodeQueueSize);
+            document.getElementById('mQueue').textContent = String(peakQueue);
+          } finally {
+            vf.close();
+          }
         }
         await enc.flush();
         enc.close();
+        recording = false;
+        document.getElementById('srcState').textContent = 'COMPLETE';
+        drawBitstream(samples);
 
         if (!description) { logEl.textContent = 'Encoder did not provide avcC description.'; return; }
-        const mp4 = muxMp4(640, 360, description, samples);
+        const { bytes: mp4, moovOffset, mdatOffset } = muxMp4(640, 360, description, samples);
         const blob = new Blob([mp4], { type: 'video/mp4' });
-        dlLink.href = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(blob);
+
+        dlLink.href = url;
         dlLink.download = 'kinoform-micro-capture.mp4';
-        dlLink.style.display = 'inline';
+        dlLink.style.display = 'inline-block';
+
+        // Store base64 in sessionStorage so clicking "Inspect in Specimen 01" opens this exact MP4!
+        try {
+          let bin = '';
+          for (let i = 0; i < mp4.length; i++) bin += String.fromCharCode(mp4[i]);
+          sessionStorage.setItem('kinoform_exported_mp4_b64', btoa(bin));
+          inspectLink.style.display = 'inline-block';
+        } catch {
+          // Ignore quota issues if MP4 is unusually large
+        }
+
+        const playerBox = document.getElementById('playerBox');
+        const playback = document.getElementById('playback');
+        playerBox.style.display = 'block';
+        playback.src = url;
+        void playback.play().catch(() => {});
+
+        document.getElementById('muxSummary').textContent = `ftyp @ 0x0 → moov @ 0x${moovOffset.toString(16)} → mdat @ 0x${mdatOffset.toString(16)}`;
         document.getElementById('mBytes').textContent = `${(mp4.byteLength / 1024).toFixed(1)} KB`;
-        logEl.textContent = `Muxed ${samples.length} frames into ${(mp4.byteLength / 1024).toFixed(1)} KB +faststart MP4 (ftyp -> moov -> mdat). Click "Download capture.mp4" or drop it into Micro-Program 01!`;
+        logEl.textContent = `✓ Muxed ${samples.length} frames (3 IDR keyframes) into ${(mp4.byteLength / 1024).toFixed(1)} KB +faststart MP4.\nLayout: ftyp (0x0) → moov (0x${moovOffset.toString(16)}) → mdat (0x${mdatOffset.toString(16)}).\nPlay it directly above, download it, or click "Inspect This MP4 in Specimen 01 →" to see your real box tree!`;
       });
     </script>
   </body>

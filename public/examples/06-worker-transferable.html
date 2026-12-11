@@ -3,56 +3,159 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>06 · Worker Structured Clone vs. Transferable — Kinoform Micro-Program</title>
+    <title>06 · Worker Structured Clone vs. Zero-Copy Transferable — Kinoform Specimen</title>
     <link rel="stylesheet" href="./shared.css" />
   </head>
   <body>
     <main class="ex-wrap">
       <nav class="ex-nav">
-        <a href="./index.html">← All Micro-Programs</a>
-        <a href="../#story-ch3-threads">Read Chapter 03 in Monograph →</a>
+        <div class="ex-nav-group">
+          <a href="./index.html">← Specimen Atlas (7)</a>
+          <a class="ex-chapter-badge" href="../#story-ch3-threads">CHAPTER 03 · THREADS &amp; WORKERS</a>
+        </div>
+        <div class="ex-nav-group">
+          <a href="./02-webcodecs-decode-lifecycle.html">← 02 Decode GOP</a>
+          <a href="./03-gpu-external-texture.html">Next: 03 GPUExternalTexture →</a>
+        </div>
       </nav>
 
-      <div class="ex-eyebrow">MICRO-PROGRAM 06 · THREAD BOUNDARIES</div>
-      <h1>Structured Clone vs. Zero-Copy Transferable &amp; VideoFrame</h1>
+      <div class="ex-eyebrow">SPECIMEN 06 OF 07 · CROSS-THREAD MEMORY OWNERSHIP</div>
+      <h1>Structured Clone vs. Zero-Copy Transferable &amp; <code>VideoFrame</code></h1>
       <p class="ex-lead">
-        Sends a 16 MB <code>Float32Array</code> (equivalent to one 1080p FP32 neural input tensor) across a Web Worker boundary via structured clone vs. <code>postMessage(msg, [buf])</code> ownership transfer—plus transfers a hardware <code>VideoFrame</code> handle with zero pixel copy.
+        Watch the live 60 fps main-thread pendulum below. Click <strong>Structured Clone</strong> to deep-copy a 16 MB tensor into a Web Worker and watch the pendulum visually hitch as main-thread <code>rAF</code> freezes—then click <strong>Transferable</strong> or <strong>VideoFrame</strong> to move ownership in O(1) time with zero stutter.
       </p>
 
-      <div class="ex-card">
+      <div class="ex-context-strip">
+        <div>
+          <strong>Where this fits in the narrative:</strong> In <em>Chapter 03 (Threads, Workers &amp; Moving Bytes Across Boundaries)</em>, we mapped the four ways bytes cross into a Worker—and why ownership transfer detaches the sender's handle (<code>byteLength === 0</code>).
+        </div>
+        <a href="../#story-ch3-threads">Read Chapter 03 →</a>
+      </div>
+
+      <section class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-card-title">Live Main-Thread Jank Detector &amp; Heap Ownership Visualizer</span>
+          <span class="ex-card-sub">Compare deep copy (32 MB peak RAM + stutter) vs. O(1) pointer move</span>
+        </div>
+
         <div class="ex-toolbar">
-          <button id="btnClone" type="button">1. Send 16 MB via Structured Clone (Copy)</button>
-          <button id="btnTransfer" class="primary" type="button">2. Send 16 MB via Transferable (Zero-Copy)</button>
-          <button id="btnVideoFrame" type="button">3. Transfer VideoFrame Handle</button>
+          <button id="btnClone" class="danger" type="button">1. Send 16 MB Structured Clone (Deep Copy)</button>
+          <button id="btnBurst" class="danger" type="button">Burst 4× 16 MB Clone (Feel the Freeze!)</button>
+          <button id="btnTransfer" class="primary" type="button">2. Send 16 MB Transferable (O(1) Move)</button>
+          <button id="btnVideoFrame" type="button">3. Transfer 720p VideoFrame Handle</button>
         </div>
 
         <div class="ex-metrics">
-          <div class="ex-metric"><span class="k">Clone Post Time</span><span class="v warn" id="mClone">-- ms</span></div>
-          <div class="ex-metric"><span class="k">Transfer Post Time</span><span class="v ok" id="mXfer">-- ms</span></div>
-          <div class="ex-metric"><span class="k">Sender byteLength After</span><span class="v accent" id="mDetached">--</span></div>
-          <div class="ex-metric"><span class="k">VideoFrame Transfer</span><span class="v ok" id="mVf">--</span></div>
+          <div class="ex-metric"><span class="k">Clone Post Block</span><span class="v warn" id="mClone">-- ms</span></div>
+          <div class="ex-metric"><span class="k">Transfer Post Block</span><span class="v ok" id="mXfer">-- ms</span></div>
+          <div class="ex-metric"><span class="k">Sender byteLength</span><span class="v accent" id="mDetached">--</span></div>
+          <div class="ex-metric"><span class="k">Worst Main Jank</span><span class="v ok" id="mJank">-- ms</span></div>
         </div>
 
-        <pre id="log" class="ex-log">Click any button above to measure real cross-thread transfer overhead.</pre>
+        <div class="ex-stage-grid">
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Live Two-Thread Memory Ownership Map</span>
+              <span id="ownerBadge">READY</span>
+            </div>
+            <canvas id="memViz" class="ex-diagram" width="520" height="226"></canvas>
+          </div>
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Main-Thread 60fps Smoothness Pendulum</span>
+              <span id="pendDt">-- ms/f</span>
+            </div>
+            <canvas id="smoothCanvas" class="ex-stage" width="380" height="226"></canvas>
+          </div>
+        </div>
+
+        <pre id="log" class="ex-log">Watch the pendulum glide smoothly, then compare Structured Clone vs. Transferable above.</pre>
+      </section>
+
+      <section class="ex-explainer">
+        <article class="ex-explain-card">
+          <h2>Why Transferables Detach the Sender</h2>
+          <p>
+            JavaScript prevents data races by refusing to let two threads mutate the same <code>ArrayBuffer</code> simultaneously (unless you explicitly opt into <code>SharedArrayBuffer</code> + <code>Atomics</code>).
+          </p>
+          <p>
+            When you pass <code>[buf]</code> in the second argument of <code>worker.postMessage(msg, [buf])</code>, the browser simply hands the underlying OS memory pointer to the Worker and immediately <strong>neuters (detaches)</strong> the sender's buffer so <code>arr.byteLength === 0</code>. Zero bytes are copied—16 MB crosses threads in ~0.04 ms!
+          </p>
+        </article>
+
+        <article class="ex-explain-card">
+          <h2>Transferring Hardware <code>VideoFrame</code>s</h2>
+          <p>
+            <code>VideoFrame</code> is also Transferable—which is how a main thread (or MediaStreamTrackProcessor) hands a live camera or decoded frame to an AI/encoding Worker without copying a single NV12 pixel into CPU RAM.
+          </p>
+          <p>
+            Notice the ownership rule: once transferred via <code>[frame]</code>, the main thread's handle is automatically closed, and <strong>the Worker now owns the obligation to call <code>frame.close()</code></strong> when finished.
+          </p>
+        </article>
+      </section>
+
+      <section class="ex-code-section">
+        <div class="ex-code-head">
+          <span>The Load-Bearing Code · One Extra Argument Changes O(N) Copy Into O(1) Move</span>
+          <span>14 lines · Worker Transferable Contract</span>
+        </div>
+        <pre class="ex-code-body"><span class="c">// ✗ Structured Clone: deep-copies 16 MB on the main thread (blocks rAF!)</span>
+worker.postMessage({ buf: tensor.buffer });
+<span class="c">// tensor.byteLength is STILL 16,777,216 (now 32 MB total across both heaps)</span>
+
+<span class="c">// ✓ Transferable ArrayBuffer: O(1) ownership move (0 bytes copied!)</span>
+worker.postMessage({ buf: tensor.buffer }, <span class="h">[tensor.buffer]</span>);
+<span class="c">// tensor.byteLength is NOW 0 (detached — Worker owns the memory)</span>
+
+<span class="c">// ✓ Transferable VideoFrame: moves hardware VRAM surface handle across threads</span>
+worker.postMessage({ frame }, <span class="h">[frame]</span>);
+<span class="c">// Inside Worker: use frame, then ALWAYS call frame.close()!</span></pre>
+      </section>
+
+      <div class="ex-pitfall">
+        <strong>Silent Trap · Reusing a Transferred Buffer or Forgetting <code>COOP</code>/<code>COEP</code> Rules</strong>
+        Any attempt to read from a transferred <code>TypedArray</code> after <code>postMessage(..., [buf])</code> silently sees length <code>0</code> (avoiding crashes only if you allocate or pool recycled buffers returned from the Worker!). And unlike <code>SharedArrayBuffer</code>, Transferables and WebGPU require <strong>zero special HTTP headers</strong>—they work out-of-the-box on GitHub Pages.
       </div>
+
+      <nav class="ex-next-strip">
+        <a class="ex-next-link" href="./02-webcodecs-decode-lifecycle.html">
+          <span class="dir">← Previous · Ch. 01</span>
+          <span class="lbl">02 · VideoDecoder &amp; GOP Rewind</span>
+        </a>
+        <a class="ex-back-monograph" href="../#story-ch3-threads">Return to Ch. 03</a>
+        <a class="ex-next-link right" href="./03-gpu-external-texture.html">
+          <span class="dir">Next · Chapter 04 →</span>
+          <span class="lbl">03 · GPUExternalTexture Blit</span>
+        </a>
+      </nav>
     </main>
 
     <script type="module">
       const logEl = document.getElementById('log');
+      const memCanvas = document.getElementById('memViz');
+      const mctx = memCanvas.getContext('2d');
+      const smoothCanvas = document.getElementById('smoothCanvas');
+      const sctx = smoothCanvas.getContext('2d');
+
       const lines = [];
-      const log = (s) => { lines.push(s); logEl.textContent = lines.slice(-16).join('\n'); };
+      const log = (s) => { lines.push(s); logEl.textContent = lines.slice(-12).join('\n'); };
+
+      let lastMode = 'idle'; // 'clone' | 'transfer' | 'videoframe'
+      let animPulse = 0;
+      let worstJank = 0;
+      let lastTs = performance.now();
+      const dtHistory = [];
 
       const workerCode = `
         self.onmessage = (e) => {
           const { kind, sentAt, buf, frame } = e.data;
-          const arriveMs = performance.now() - sentAt;
           if (kind === 'videoframe' && frame) {
-            const info = frame.codedWidth + 'x' + frame.codedHeight + ' (format=' + frame.format + ')';
-            frame.close(); // Worker owns the transferred handle and MUST close it!
-            self.postMessage({ kind, arriveMs, info });
+            const info = frame.codedWidth + 'x' + frame.codedHeight + ' (' + (frame.format || 'GPU') + ')';
+            frame.close();
+            self.postMessage({ kind, info });
             return;
           }
-          self.postMessage({ kind, arriveMs, bytes: buf.byteLength });
+          self.postMessage({ kind, bytes: buf.byteLength });
         };
       `;
       const worker = new Worker(URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' })));
@@ -60,31 +163,181 @@
       worker.onmessage = (e) => {
         const { kind, bytes, info } = e.data;
         if (kind === 'videoframe') {
-          document.getElementById('mVf').textContent = info;
           log(`Worker received transferred VideoFrame ${info} and called frame.close().`);
         } else {
-          log(`Worker received ${(bytes / (1024 * 1024)).toFixed(1)} MB (${kind}).`);
+          log(`Worker received ${(bytes / (1024 * 1024)).toFixed(1)} MB via ${kind}.`);
         }
       };
 
-      document.getElementById('btnClone').addEventListener('click', () => {
-        const arr = new Float32Array(4 * 1024 * 1024); // 16 MB
-        const t0 = performance.now();
-        worker.postMessage({ kind: 'clone', sentAt: t0, buf: arr.buffer });
-        const dt = performance.now() - t0;
-        document.getElementById('mClone').textContent = `${dt.toFixed(2)} ms`;
-        document.getElementById('mDetached').textContent = `${(arr.byteLength / (1024 * 1024)).toFixed(1)} MB (copied)`;
-        log(`Structured clone postMessage() blocked main thread for ${dt.toFixed(2)} ms; sender still holds 16.0 MB.`);
-      });
+      function drawMemViz() {
+        const W = memCanvas.width, H = memCanvas.height;
+        mctx.clearRect(0, 0, W, H);
+
+        // Main thread box
+        const isClone = lastMode === 'clone';
+        const isXfer = lastMode === 'transfer' || lastMode === 'videoframe';
+        mctx.fillStyle = isClone ? 'rgba(182,56,43,0.08)' : '#f4f0e8';
+        mctx.fillRect(18, 22, 182, 152);
+        mctx.strokeStyle = isClone ? '#b6382b' : '#1f5673';
+        mctx.lineWidth = 1.5;
+        mctx.strokeRect(18, 22, 182, 152);
+        mctx.fillStyle = '#1f5673';
+        mctx.font = '600 10.5px "IBM Plex Mono", monospace';
+        mctx.fillText('MAIN THREAD HEAP', 30, 44);
+
+        // Sender buffer visual block
+        mctx.fillStyle = isClone ? '#b6382b' : isXfer ? '#ebe5d8' : '#1f5673';
+        mctx.fillRect(30, 62, 158, 52);
+        if (isXfer) {
+          mctx.setLineDash([4, 3]);
+          mctx.strokeStyle = '#6c665c';
+          mctx.strokeRect(30, 62, 158, 52);
+          mctx.setLineDash([]);
+        }
+        mctx.fillStyle = isXfer ? '#6c665c' : '#faf7f1';
+        mctx.font = '600 11px "IBM Plex Mono", monospace';
+        mctx.fillText(isXfer ? '0 B (DETACHED)' : lastMode === 'idle' ? '16.0 MB BUFFER' : '16.0 MB RETAINED', 40, 86);
+        mctx.font = '400 9.5px "IBM Plex Mono", monospace';
+        mctx.fillText(isXfer ? 'Pointer moved out' : isClone ? 'Still allocated here!' : 'Ready to post', 40, 104);
+
+        mctx.fillStyle = '#3a3731';
+        mctx.font = '400 10.5px "IBM Plex Sans", sans-serif';
+        mctx.fillText(isClone ? 'Peak RAM: 32 MB (2×)' : isXfer ? 'Peak RAM: 16 MB (1×)' : 'Click a mode above', 30, 146);
+
+        // Worker thread box
+        mctx.fillStyle = isXfer ? 'rgba(36,104,80,0.09)' : isClone ? 'rgba(182,56,43,0.08)' : '#f4f0e8';
+        mctx.fillRect(320, 22, 182, 152);
+        mctx.strokeStyle = isXfer ? '#246850' : isClone ? '#b6382b' : '#bfb6a4';
+        mctx.lineWidth = 1.5;
+        mctx.strokeRect(320, 22, 182, 152);
+        mctx.fillStyle = isXfer ? '#246850' : '#6c665c';
+        mctx.font = '600 10.5px "IBM Plex Mono", monospace';
+        mctx.fillText('WORKER THREAD HEAP', 332, 44);
+
+        if (lastMode !== 'idle') {
+          mctx.fillStyle = isClone ? '#b6382b' : '#246850';
+          mctx.fillRect(332, 62, 158, 52);
+          mctx.fillStyle = '#faf7f1';
+          mctx.font = '600 11px "IBM Plex Mono", monospace';
+          mctx.fillText(lastMode === 'videoframe' ? 'VRAM HANDLE' : isClone ? '16.0 MB COPY' : '16.0 MB OWNED', 342, 86);
+          mctx.font = '400 9.5px "IBM Plex Mono", monospace';
+          mctx.fillText(lastMode === 'videoframe' ? 'frame.close() called' : isClone ? 'Duplicated bytes!' : 'Zero-copy owner', 342, 104);
+        }
+
+        // Center channel arrow + animated packet
+        const yMid = 88;
+        mctx.strokeStyle = isClone ? '#b6382b' : isXfer ? '#246850' : '#bfb6a4';
+        mctx.lineWidth = 2;
+        mctx.beginPath(); mctx.moveTo(202, yMid); mctx.lineTo(316, yMid); mctx.stroke();
+        mctx.fillStyle = mctx.strokeStyle;
+        mctx.beginPath(); mctx.moveTo(318, yMid); mctx.lineTo(308, yMid - 5); mctx.lineTo(308, yMid + 5); mctx.closePath(); mctx.fill();
+
+        if (animPulse > 0) {
+          const px = 204 + (1 - animPulse) * 92;
+          mctx.fillStyle = isClone ? '#b6382b' : '#246850';
+          mctx.fillRect(px, yMid - 8, 18, 16);
+        }
+
+        mctx.fillStyle = isClone ? '#b6382b' : isXfer ? '#246850' : '#6c665c';
+        mctx.font = '600 9.5px "IBM Plex Mono", monospace';
+        mctx.textAlign = 'center';
+        mctx.fillText(isClone ? 'O(N) COPY' : isXfer ? 'O(1) MOVE' : 'postMessage', 260, yMid - 14);
+        mctx.textAlign = 'left';
+
+        mctx.fillStyle = '#6c665c';
+        mctx.font = '400 11px "IBM Plex Sans", sans-serif';
+        mctx.fillText(
+          isClone
+            ? 'Structured clone serialized 16 MB synchronously on the main thread, hitching the pendulum.'
+            : isXfer
+              ? 'Zero bytes copied — pointer ownership moved to Worker and sender handle detached.'
+              : 'Try Structured Clone vs. Transferable and watch the pendulum on the right.',
+          18,
+          204,
+        );
+      }
+
+      function tick(now) {
+        const dt = now - lastTs;
+        lastTs = now;
+        dtHistory.push(dt);
+        if (dtHistory.length > 110) dtHistory.shift();
+        if (dt > worstJank && dtHistory.length > 5) {
+          worstJank = dt;
+          const el = document.getElementById('mJank');
+          el.textContent = `${worstJank.toFixed(1)} ms`;
+          el.className = `v ${worstJank > 24 ? 'warn' : 'ok'}`;
+        }
+        document.getElementById('pendDt').textContent = `${dt.toFixed(1)} ms/f`;
+        if (animPulse > 0) animPulse = Math.max(0, animPulse - 0.045);
+
+        // Draw pendulum + bottom jank bar
+        const W = smoothCanvas.width, H = smoothCanvas.height;
+        sctx.clearRect(0, 0, W, H);
+        const cx = W / 2 + Math.sin(now * 0.0045) * 130;
+        const cy = 76;
+
+        // Track
+        sctx.strokeStyle = 'rgba(244,240,232,0.16)';
+        sctx.lineWidth = 2;
+        sctx.beginPath(); sctx.moveTo(46, cy); sctx.lineTo(W - 46, cy); sctx.stroke();
+
+        // Glowing orb (turns crimson on frame hitch!)
+        const hitched = dt > 24;
+        sctx.fillStyle = hitched ? '#b6382b' : '#78c2a4';
+        sctx.beginPath(); sctx.arc(cx, cy, 18, 0, Math.PI * 2); sctx.fill();
+        sctx.strokeStyle = '#faf7f1';
+        sctx.lineWidth = 2;
+        sctx.stroke();
+
+        sctx.fillStyle = '#c7bfb0';
+        sctx.font = '600 10px "IBM Plex Mono", monospace';
+        sctx.fillText('MAIN-THREAD rAF JANK STRIP (RED = BLOCKED >24ms):', 14, 136);
+
+        const stepX = (W - 28) / 110;
+        dtHistory.forEach((d, i) => {
+          const bh = Math.min(68, (d / 60) * 68);
+          sctx.fillStyle = d > 24 ? '#b6382b' : '#246850';
+          sctx.fillRect(14 + i * stepX, H - 14 - bh, Math.max(2, stepX - 1), bh);
+        });
+
+        drawMemViz();
+        requestAnimationFrame(tick);
+      }
+
+      function doClone(count = 1) {
+        let totalDt = 0;
+        let lastLen = 0;
+        for (let k = 0; k < count; k++) {
+          const arr = new Float32Array(4 * 1024 * 1024); // 16 MB
+          arr[0] = k;
+          const t0 = performance.now();
+          worker.postMessage({ kind: 'clone', sentAt: t0, buf: arr.buffer });
+          totalDt += performance.now() - t0;
+          lastLen = arr.byteLength;
+        }
+        lastMode = 'clone';
+        animPulse = 1;
+        document.getElementById('ownerBadge').textContent = 'CLONED (2× RAM)';
+        document.getElementById('mClone').textContent = `${totalDt.toFixed(2)} ms`;
+        document.getElementById('mDetached').textContent = `${(lastLen / (1024 * 1024)).toFixed(1)} MB (copied)`;
+        log(`Structured clone (${count}× 16 MB) blocked main thread for ${totalDt.toFixed(2)} ms; sender still holds 16.0 MB.`);
+      }
+
+      document.getElementById('btnClone').addEventListener('click', () => doClone(1));
+      document.getElementById('btnBurst').addEventListener('click', () => doClone(4));
 
       document.getElementById('btnTransfer').addEventListener('click', () => {
         const arr = new Float32Array(4 * 1024 * 1024); // 16 MB
         const t0 = performance.now();
         worker.postMessage({ kind: 'transfer', sentAt: t0, buf: arr.buffer }, [arr.buffer]);
         const dt = performance.now() - t0;
+        lastMode = 'transfer';
+        animPulse = 1;
+        document.getElementById('ownerBadge').textContent = 'TRANSFERRED (0 COPY)';
         document.getElementById('mXfer').textContent = `${dt.toFixed(3)} ms`;
         document.getElementById('mDetached').textContent = `${arr.byteLength} B (detached!)`;
-        log(`Transferable postMessage() moved 16 MB ownership in ${dt.toFixed(3)} ms; sender byteLength is now 0.`);
+        log(`Transferable postMessage() moved 16 MB in ${dt.toFixed(3)} ms; sender byteLength is now 0.`);
       });
 
       document.getElementById('btnVideoFrame').addEventListener('click', () => {
@@ -96,8 +349,15 @@
         const t0 = performance.now();
         worker.postMessage({ kind: 'videoframe', sentAt: t0, frame }, [frame]);
         const dt = performance.now() - t0;
-        log(`Transferred 1280×720 VideoFrame handle in ${dt.toFixed(3)} ms (zero pixel copy; sender handle detached).`);
+        lastMode = 'videoframe';
+        animPulse = 1;
+        document.getElementById('ownerBadge').textContent = 'VIDEOFRAME MOVED';
+        document.getElementById('mXfer').textContent = `${dt.toFixed(3)} ms`;
+        document.getElementById('mDetached').textContent = 'Handle closed (moved)';
+        log(`Transferred 1280×720 VideoFrame handle in ${dt.toFixed(3)} ms (zero pixel copy; Worker owns close()).`);
       });
+
+      requestAnimationFrame(tick);
     </script>
   </body>
 </html>

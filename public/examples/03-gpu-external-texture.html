@@ -3,42 +3,148 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>03 · GPUExternalTexture Single-Turn Blit — Kinoform Micro-Program</title>
+    <title>03 · GPUExternalTexture &amp; Single-Turn Lifetime — Kinoform Specimen</title>
     <link rel="stylesheet" href="./shared.css" />
   </head>
   <body>
     <main class="ex-wrap">
       <nav class="ex-nav">
-        <a href="./index.html">← All Micro-Programs</a>
-        <a href="../#story-ch4-gpu">Read Chapter 04 in Monograph →</a>
+        <div class="ex-nav-group">
+          <a href="./index.html">← Specimen Atlas (7)</a>
+          <a class="ex-chapter-badge" href="../#story-ch4-gpu">CHAPTER 04 · BROWSER TO GPU</a>
+        </div>
+        <div class="ex-nav-group">
+          <a href="./06-worker-transferable.html">← 06 Worker Threads</a>
+          <a href="./04-readback-tax-bench.html">Next: 04 Readback Tax →</a>
+        </div>
       </nav>
 
-      <div class="ex-eyebrow">MICRO-PROGRAM 03 · ZERO-COPY WEBGPU INGEST</div>
-      <h1>GPUExternalTexture &amp; Single-Turn Lifetime</h1>
+      <div class="ex-eyebrow">SPECIMEN 03 OF 07 · ZERO-COPY WEBGPU VIDEO INGEST</div>
+      <h1><code>GPUExternalTexture</code> &amp; Single-Turn Lifetime</h1>
       <p class="ex-lead">
-        Binds a live <code>HTMLVideoElement</code> directly to WebGPU via <code>device.importExternalTexture()</code> and samples YUV→RGB in hardware using WGSL <code>textureSampleBaseClampToEdge()</code>. Toggle "Break Lifetime" to see why caching a <code>GPUExternalTexture</code> across animation frames triggers a WebGPU validation error.
+        Instead of uploading pixels over the CPU bus, <code>device.importExternalTexture()</code> wraps the browser decoder's hardware NV12 surface directly so WGSL can sample BT.709 YUV→RGB in silicon. Drag the optical split curtain below—then intentionally reuse a cached <code>BindGroup</code> to watch WebGPU's single-turn expiry contract fire.
       </p>
 
-      <div class="ex-card">
+      <div class="ex-context-strip">
+        <div>
+          <strong>Where this fits in the narrative:</strong> In <em>Chapter 04 (How the Browser Talks to Your GPU)</em>, we contrast zero-copy <code>texture_external</code> sampling against CPU copies and explain why external handles vanish at the end of the JavaScript turn.
+        </div>
+        <a href="../#story-ch4-gpu">Read Chapter 04 →</a>
+      </div>
+
+      <section class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-card-title">Live WebGPU External Texture Aperture &amp; 1-Turn Event Loop Diagram</span>
+          <span class="ex-card-sub">Left = Hardware YUV→RGB · Right = WGSL Chromatic Edge Shader</span>
+        </div>
+
         <div class="ex-toolbar">
-          <button id="btnStart" class="primary" type="button">Start Live Stream (Canvas Video)</button>
-          <button id="btnWebcam" type="button">Use Webcam</button>
-          <button id="btnBreak" type="button">Test Cached-Handle Expiry</button>
+          <button id="btnStart" class="primary" type="button">Synthetic Optical Stream</button>
+          <button id="btnWebcam" type="button">Use Live Webcam</button>
+          <button id="btnBreak" class="danger" type="button">Trigger Cached-Handle Expiry Bug</button>
+          <label class="ex-slider-wrap">
+            Split Curtain:
+            <input id="splitRange" type="range" min="0" max="100" value="50" />
+            <span id="splitVal">50%</span>
+          </label>
         </div>
 
         <div class="ex-metrics">
-          <div class="ex-metric"><span class="k">Status</span><span class="v accent" id="mStatus">Idle</span></div>
+          <div class="ex-metric"><span class="k">GPU Pipeline</span><span class="v accent" id="mStatus">Starting…</span></div>
           <div class="ex-metric"><span class="k">CPU Pixel Copies</span><span class="v ok">0 MB/s</span></div>
-          <div class="ex-metric"><span class="k">Frames Presented</span><span class="v" id="mCount">0</span></div>
+          <div class="ex-metric"><span class="k">External Imports</span><span class="v" id="mCount">0</span></div>
+          <div class="ex-metric"><span class="k">Validation Scope</span><span class="v ok" id="mScope">Clean</span></div>
         </div>
 
-        <canvas id="gpuCanvas" class="ex-stage" width="640" height="360"></canvas>
-        <pre id="log" class="ex-log" style="margin-top:12px;">Click "Start Live Stream" or "Use Webcam" to run the zero-copy WGSL external texture shader.</pre>
+        <div class="ex-stage-grid">
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Live WebGPU Output (textureSampleBaseClampToEdge)</span>
+              <span>Drag slider to wipe shader</span>
+            </div>
+            <canvas id="gpuCanvas" class="ex-stage" width="640" height="360"></canvas>
+          </div>
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Single-Turn JS Task → GPU Lifetime Contract</span>
+              <span id="turnBadge">FRAME ACTIVE</span>
+            </div>
+            <canvas id="turnDiagram" class="ex-diagram" width="380" height="236"></canvas>
+          </div>
+        </div>
+
+        <pre id="log" class="ex-log">Booting WebGPU adapter and zero-copy external texture stream...</pre>
+      </section>
+
+      <section class="ex-explainer">
+        <article class="ex-explain-card">
+          <h2>Why <code>texture_external</code> Is Special</h2>
+          <p>
+            A regular <code>GPUTexture</code> (<code>texture_2d&lt;f32&gt;</code>) is a single RGBA texture you allocate and own. A decoded video frame, however, usually lives as <strong>two separate planar surfaces (NV12: Y luma + UV chroma)</strong> owned by the browser's media engine.
+          </p>
+          <p>
+            When you declare <code>var uVid: texture_external</code> and sample it with <code>textureSampleBaseClampToEdge()</code>, WebGPU injects the multi-plane YUV→RGB color-matrix conversion automatically inside the shader—no RGBA upload, no extra VRAM copy, and automatic Rec.709/Rec.601 color-space fidelity.
+          </p>
+        </article>
+
+        <article class="ex-explain-card">
+          <h2>The Single-Turn Lifetime Contract</h2>
+          <p>
+            Because the media decoder wants to recycle its NV12 surface for the very next video frame, WebGPU enforces a strict ownership rule: <strong>a <code>GPUExternalTexture</code> imported from an <code>&lt;video&gt;</code> expires automatically as soon as the current JavaScript task returns to the browser event loop.</strong>
+          </p>
+          <p>
+            Click <strong>"Trigger Cached-Handle Expiry Bug"</strong> above: we deliberately reuse a <code>GPUBindGroup</code> saved from the previous <code>requestAnimationFrame</code> tick. WebGPU immediately rejects the draw call inside our validation error scope.
+          </p>
+        </article>
+      </section>
+
+      <section class="ex-code-section">
+        <div class="ex-code-head">
+          <span>The Load-Bearing Code · Per-Frame Import + Hardware YUV→RGB Sample</span>
+          <span>19 lines · WebGPU + WGSL</span>
+        </div>
+        <pre class="ex-code-body"><span class="c">// WGSL: hardware YUV 4:2:0 → linear/sRGB happens inside this intrinsic</span>
+@group(0) @binding(0) <span class="k">var</span> uSamp: sampler;
+@group(0) @binding(1) <span class="k">var</span> uVid: <span class="h">texture_external</span>;
+
+<span class="k">let</span> rgb = <span class="h">textureSampleBaseClampToEdge</span>(uVid, uSamp, uv).rgb;
+
+<span class="c">// JS: MUST import, bind, and submit inside the SAME rAF turn!</span>
+<span class="k">function</span> renderFrame() {
+  <span class="k">const</span> ext = device.<span class="h">importExternalTexture</span>({ source: video }); <span class="c">// ◄ Expires when renderFrame() returns!</span>
+  <span class="k">const</span> bg = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: sampler }, { binding: 1, resource: ext }],
+  });
+  <span class="c">// ... encode render pass with pass.setBindGroup(0, bg) ...</span>
+  device.queue.submit([encoder.finish()]); <span class="c">// ◄ Submitted BEFORE task yields</span>
+}</pre>
+      </section>
+
+      <div class="ex-pitfall">
+        <strong>Silent Trap · Caching <code>GPUBindGroup</code> Across Frames or Awaiting Between Import and Submit</strong>
+        Never store a <code>GPUExternalTexture</code> or its <code>GPUBindGroup</code> on <code>this</code> to "optimize" allocations, and never place an <code>await</code> between <code>importExternalTexture()</code> and <code>device.queue.submit()</code>—an <code>await</code> yields the microtask turn and immediately invalidates the external texture!
       </div>
+
+      <nav class="ex-next-strip">
+        <a class="ex-next-link" href="./06-worker-transferable.html">
+          <span class="dir">← Previous · Ch. 03</span>
+          <span class="lbl">06 · Worker Clone vs. Transferable</span>
+        </a>
+        <a class="ex-back-monograph" href="../#story-ch4-gpu">Return to Ch. 04</a>
+        <a class="ex-next-link right" href="./04-readback-tax-bench.html">
+          <span class="dir">Next in Ch. 04 →</span>
+          <span class="lbl">04 · Readback Tax A/B Bench</span>
+        </a>
+      </nav>
     </main>
 
     <script type="module">
       const logEl = document.getElementById('log');
+      const turnCanvas = document.getElementById('turnDiagram');
+      const tctx = turnCanvas.getContext('2d');
+      let expiredDemoFlash = 0;
+
       const setStatus = (t, cls = 'accent') => {
         const el = document.getElementById('mStatus');
         el.textContent = t;
@@ -48,6 +154,7 @@
       const WGSL = `
         @group(0) @binding(0) var uSamp: sampler;
         @group(0) @binding(1) var uVid: texture_external;
+        @group(0) @binding(2) var<uniform> uParams: vec4<f32>; // x = split, y = time
         struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         @vertex fn vs(@builtin(vertex_index) i: u32) -> VsOut {
           var p = array<vec2<f32>, 3>(vec2(-1.0, -3.0), vec2(-1.0, 1.0), vec2(3.0, 1.0));
@@ -57,19 +164,105 @@
           return o;
         }
         @fragment fn fs(in: VsOut) -> @location(0) vec4<f32> {
-          // Hardware BT.709 YUV->RGB happens transparently inside textureSampleBaseClampToEdge!
-          let c = textureSampleBaseClampToEdge(uVid, uSamp, in.uv).rgb;
-          let split = step(0.5, in.uv.x);
-          let inv = vec3(1.0) - c;
-          return vec4(mix(c, inv, split * 0.85), 1.0);
+          let uv = in.uv;
+          let raw = textureSampleBaseClampToEdge(uVid, uSamp, uv).rgb;
+          // Right side: real-time WGSL optical chromatic edge & interference contours (0 CPU bytes!)
+          let eps = vec2<f32>(0.003, 0.005);
+          let rShift = textureSampleBaseClampToEdge(uVid, uSamp, uv + vec2(eps.x, 0.0)).r;
+          let bShift = textureSampleBaseClampToEdge(uVid, uSamp, uv - vec2(eps.x, 0.0)).b;
+          let gx = length(textureSampleBaseClampToEdge(uVid, uSamp, uv + vec2(eps.x, 0.0)).rgb - textureSampleBaseClampToEdge(uVid, uSamp, uv - vec2(eps.x, 0.0)).rgb);
+          let gy = length(textureSampleBaseClampToEdge(uVid, uSamp, uv + vec2(0.0, eps.y)).rgb - textureSampleBaseClampToEdge(uVid, uSamp, uv - vec2(0.0, eps.y)).rgb);
+          let edge = clamp((gx + gy) * 2.2, 0.0, 1.0);
+          let optical = vec3<f32>(rShift * 0.55 + edge * 0.85, raw.g * 0.65 + edge * 0.65, bShift * 0.9 + edge * 0.4);
+          let split = uParams.x;
+          let line = smoothstep(0.004, 0.0, abs(uv.x - split));
+          let side = step(split, uv.x);
+          return vec4(mix(mix(raw, optical, side), vec3(0.98, 0.96, 0.91), line), 1.0);
         }
       `;
 
-      let device, ctx, pipeline, sampler, video, rafId = 0, cachedBg = null, frames = 0;
+      function drawTurnDiagram(frameNum) {
+        const W = turnCanvas.width, H = turnCanvas.height;
+        tctx.clearRect(0, 0, W, H);
+        const pad = 16;
+
+        // Frame N turn box
+        tctx.fillStyle = 'rgba(31,86,115,0.06)';
+        tctx.fillRect(pad, 14, W - pad * 2, 134);
+        tctx.strokeStyle = '#1f5673';
+        tctx.lineWidth = 1.3;
+        tctx.strokeRect(pad, 14, W - pad * 2, 134);
+
+        tctx.fillStyle = '#1f5673';
+        tctx.font = '600 10px "IBM Plex Mono", monospace';
+        tctx.fillText(`rAF TURN #${frameNum} (ONE SYNCHRONOUS JS TASK)`, pad + 10, 31);
+
+        const steps = [
+          { y: 44, label: '1. importExternalTexture(video)', col: '#246850', tag: 'LIVE' },
+          { y: 74, label: '2. createBindGroup() + draw(3)', col: '#1f5673', tag: 'BOUND' },
+          { y: 104, label: '3. device.queue.submit()', col: '#96601a', tag: 'QUEUED' },
+        ];
+        steps.forEach((s) => {
+          tctx.fillStyle = '#faf7f1';
+          tctx.fillRect(pad + 12, s.y, W - pad * 2 - 24, 24);
+          tctx.strokeStyle = s.col;
+          tctx.lineWidth = 1;
+          tctx.strokeRect(pad + 12, s.y, W - pad * 2 - 24, 24);
+          tctx.fillStyle = '#171614';
+          tctx.font = '500 10.5px "IBM Plex Mono", monospace';
+          tctx.fillText(s.label, pad + 20, s.y + 15);
+          tctx.fillStyle = s.col;
+          tctx.font = '600 9.5px "IBM Plex Mono", monospace';
+          tctx.textAlign = 'right';
+          tctx.fillText(s.tag, W - pad - 18, s.y + 15);
+          tctx.textAlign = 'left';
+        });
+
+        // Expiry wall line
+        tctx.strokeStyle = '#b6382b';
+        tctx.lineWidth = 1.6;
+        tctx.setLineDash([5, 3]);
+        tctx.beginPath();
+        tctx.moveTo(pad, 164);
+        tctx.lineTo(W - pad, 164);
+        tctx.stroke();
+        tctx.setLineDash([]);
+
+        tctx.fillStyle = '#faf7f1';
+        tctx.fillRect(W / 2 - 115, 155, 230, 17);
+        tctx.fillStyle = '#b6382b';
+        tctx.font = '600 9.5px "IBM Plex Mono", monospace';
+        tctx.textAlign = 'center';
+        tctx.fillText('JS TASK RETURNS → HANDLE EXPIRED', W / 2, 167);
+        tctx.textAlign = 'left';
+
+        // Frame N+1 box
+        const isErr = expiredDemoFlash > 0;
+        tctx.fillStyle = isErr ? 'rgba(182,56,43,0.14)' : '#f4f0e8';
+        tctx.fillRect(pad, 180, W - pad * 2, 42);
+        tctx.strokeStyle = isErr ? '#b6382b' : '#bfb6a4';
+        tctx.lineWidth = isErr ? 2 : 1;
+        tctx.strokeRect(pad, 180, W - pad * 2, 42);
+        tctx.fillStyle = isErr ? '#b6382b' : '#3a3731';
+        tctx.font = '600 10px "IBM Plex Mono", monospace';
+        tctx.fillText(
+          isErr ? `✗ rAF #${frameNum + 1}: Reused cached BindGroup → VALIDATION ERROR!` : `rAF TURN #${frameNum + 1}: Must call importExternalTexture() fresh`,
+          pad + 12,
+          205,
+        );
+      }
+
+      let device, ctx, pipeline, sampler, uBuf, video, rafId = 0, cachedBg = null, frames = 0;
+      let splitPos = 0.5;
+      const splitRange = document.getElementById('splitRange');
+      splitRange.addEventListener('input', () => {
+        splitPos = Number(splitRange.value) / 100;
+        document.getElementById('splitVal').textContent = `${splitRange.value}%`;
+      });
 
       async function initGpu() {
         if (device) return;
-        if (!navigator.gpu) throw new Error('WebGPU is not supported in this browser.');
+        if (!navigator.gpu) throw new Error('WebGPU unavailable in this browser.');
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter available.');
         device = await adapter.requestDevice();
@@ -84,16 +277,22 @@
           fragment: { module: mod, entryPoint: 'fs', targets: [{ format: fmt }] },
         });
         sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+        uBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       }
 
-      function renderLoop() {
+      function renderLoop(now) {
         if (!video || video.readyState < 2) { rafId = requestAnimationFrame(renderLoop); return; }
+        device.queue.writeBuffer(uBuf, 0, new Float32Array([splitPos, now * 0.001, 0, 0]));
         const ext = device.importExternalTexture({ source: video });
         const bg = device.createBindGroup({
           layout: pipeline.getBindGroupLayout(0),
-          entries: [{ binding: 0, resource: sampler }, { binding: 1, resource: ext }],
+          entries: [
+            { binding: 0, resource: sampler },
+            { binding: 1, resource: ext },
+            { binding: 2, resource: { buffer: uBuf } },
+          ],
         });
-        cachedBg = bg; // Saved strictly to demonstrate expiry if user clicks "Test Cached-Handle Expiry"
+        cachedBg = bg;
 
         const enc = device.createCommandEncoder();
         const pass = enc.beginRenderPass({
@@ -107,27 +306,49 @@
 
         frames++;
         document.getElementById('mCount').textContent = String(frames);
+        if (expiredDemoFlash > 0) expiredDemoFlash--;
+        if (frames % 3 === 0) drawTurnDiagram(frames);
         rafId = requestAnimationFrame(renderLoop);
       }
 
+      let srcAnimId = 0;
       async function startSyntheticStream() {
         await initGpu();
+        cancelAnimationFrame(srcAnimId);
         const src = document.createElement('canvas');
         src.width = 640; src.height = 360;
         const sctx = src.getContext('2d');
         let t = 0;
         const drawSrc = () => {
-          t += 0.03;
-          sctx.fillStyle = '#141311';
+          t += 0.024;
+          sctx.fillStyle = '#151412';
           sctx.fillRect(0, 0, 640, 360);
-          for (let i = 0; i < 6; i++) {
-            sctx.strokeStyle = i % 2 === 0 ? '#1f5673' : '#d49a4c';
-            sctx.lineWidth = 4;
+          // Archival optical calibration rings + drifting wave bars
+          for (let i = 0; i < 8; i++) {
+            const x = 320 + Math.cos(t * 0.9 + i * 0.78) * 145;
+            const y = 180 + Math.sin(t * 1.2 + i * 0.92) * 86;
+            sctx.strokeStyle = i % 2 === 0 ? '#2f82ab' : '#d6a45b';
+            sctx.lineWidth = 3.5;
             sctx.beginPath();
-            sctx.arc(320 + Math.cos(t + i) * 140, 180 + Math.sin(t * 1.3 + i) * 85, 28 + i * 8, 0, Math.PI * 2);
+            sctx.arc(x, y, 22 + i * 9, 0, Math.PI * 2);
             sctx.stroke();
           }
-          requestAnimationFrame(drawSrc);
+          // Center reticle + color patches
+          sctx.strokeStyle = 'rgba(250,247,241,0.35)';
+          sctx.lineWidth = 1.2;
+          sctx.beginPath();
+          sctx.moveTo(0, 180); sctx.lineTo(640, 180);
+          sctx.moveTo(320, 0); sctx.lineTo(320, 360);
+          sctx.stroke();
+          const swatches = ['#1f5673', '#246850', '#96601a', '#b6382b', '#faf7f1'];
+          swatches.forEach((c, idx) => {
+            sctx.fillStyle = c;
+            sctx.fillRect(24 + idx * 36, 314, 28, 22);
+          });
+          sctx.fillStyle = '#faf7f1';
+          sctx.font = '600 13px monospace';
+          sctx.fillText('ZERO-COPY EXTERNAL TEXTURE TEST CARD · 60 FPS', 24, 30);
+          srcAnimId = requestAnimationFrame(drawSrc);
         };
         drawSrc();
         video = document.createElement('video');
@@ -135,9 +356,9 @@
         video.srcObject = src.captureStream(60);
         await video.play();
         setStatus('Live Zero-Copy', 'ok');
-        logEl.textContent = 'Left half = raw hardware YUV->RGB importExternalTexture(). Right half = WGSL optical invert.';
+        logEl.textContent = 'Running zero-copy GPUExternalTexture at 0 MB/s CPU readback. Drag the Split Curtain slider or click "Trigger Cached-Handle Expiry Bug".';
         cancelAnimationFrame(rafId);
-        renderLoop();
+        renderLoop(performance.now());
       }
 
       document.getElementById('btnStart').addEventListener('click', () => startSyntheticStream().catch((e) => setStatus(e.message, 'warn')));
@@ -151,12 +372,12 @@
           await video.play();
           setStatus('Webcam Zero-Copy', 'ok');
           cancelAnimationFrame(rafId);
-          renderLoop();
+          renderLoop(performance.now());
         } catch (e) { setStatus(e.message, 'warn'); }
       });
+
       document.getElementById('btnBreak').addEventListener('click', async () => {
         if (!device || !cachedBg) { logEl.textContent = 'Start the stream first.'; return; }
-        // Intentionally reuse cachedBg from a PREVIOUS JS turn inside a validation error scope:
         device.pushErrorScope('validation');
         const enc = device.createCommandEncoder();
         const pass = enc.beginRenderPass({
@@ -168,9 +389,21 @@
         pass.end();
         device.queue.submit([enc.finish()]);
         const err = await device.popErrorScope();
-        logEl.textContent = err
-          ? `Expected WebGPU validation error caught:\n${err.message}\n\nFix: importExternalTexture() and createBindGroup() fresh inside the same JS turn before queue.submit()!`
-          : 'No error reported (try again after stream starts).';
+        if (err) {
+          expiredDemoFlash = 140;
+          drawTurnDiagram(frames);
+          const ms = document.getElementById('mScope');
+          ms.textContent = 'Expired Caught!';
+          ms.className = 'v warn';
+          document.getElementById('turnBadge').textContent = 'VALIDATION ERROR CAUGHT';
+          logEl.textContent = `✓ Expected WebGPU validation error caught inside pushErrorScope('validation'):\n${err.message}\n\nFix: always call importExternalTexture() + createBindGroup() fresh inside the same JS turn before queue.submit()!`;
+        }
+      });
+
+      drawTurnDiagram(0);
+      startSyntheticStream().catch((e) => {
+        setStatus('Fallback Info', 'warn');
+        logEl.textContent = `${e.message} (The single-turn diagram & code reference remain readable below.)`;
       });
     </script>
   </body>

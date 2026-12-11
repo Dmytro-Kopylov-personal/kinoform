@@ -3,51 +3,184 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>01 · ISO BMFF MP4 Box Inspector — Kinoform Micro-Program</title>
+    <title>01 · ISO BMFF Byte-Map &amp; +faststart Inspector — Kinoform Specimen</title>
     <link rel="stylesheet" href="./shared.css" />
   </head>
   <body>
     <main class="ex-wrap">
       <nav class="ex-nav">
-        <a href="./index.html">← All Micro-Programs</a>
-        <a href="../#story-ch1">Read Chapter 01 in Monograph →</a>
+        <div class="ex-nav-group">
+          <a href="./index.html">← Specimen Atlas (7)</a>
+          <a class="ex-chapter-badge" href="../#story-ch1">CHAPTER 01 · A FRAME IS NOT AN IMAGE</a>
+        </div>
+        <div class="ex-nav-group">
+          <a href="./02-webcodecs-decode-lifecycle.html">Next: 02 Decode GOP →</a>
+        </div>
       </nav>
 
-      <div class="ex-eyebrow">MICRO-PROGRAM 01 · ISO/IEC 14496-12</div>
-      <h1>Pure-JS ISO BMFF MP4 Box Inspector</h1>
+      <div class="ex-eyebrow">SPECIMEN 01 OF 07 · CONTAINER DEMUXING (ISO/IEC 14496-12)</div>
+      <h1>ISO BMFF Byte-Map &amp; <code>+faststart</code> Inspector</h1>
       <p class="ex-lead">
-        An MP4 file is a tree of big-endian length-prefixed boxes. Drop any local <code>.mp4</code> below—or synthesize a minimal <code>+faststart</code> MP4 in memory—to inspect every box offset, byte size, <code>avcC</code> codec string, and whether <code>moov</code> precedes <code>mdat</code>.
+        Before a browser can decode a single pixel, it must parse a nested tree of big-endian length-prefixed boxes inside the <code>.mp4</code> container. Drop any local MP4—or compare synthetic <code>+faststart</code> vs. <code>EOF moov</code> files below—to click through the proportional byte map and watch how <code>stco</code> points into compressed <code>mdat</code> frames.
       </p>
 
-      <div class="ex-card">
+      <div class="ex-context-strip">
+        <div>
+          <strong>Where this fits in the narrative:</strong> In <em>Chapter 01 (Section 1: Following One File From Byte 0 to t = 4.20 s)</em>, we traced how an MP4 is a shipping crate whose manifest (<code>moov</code>) tells the decoder where every compressed keyframe lives inside <code>mdat</code>.
+        </div>
+        <a href="../#story-ch1">Read Chapter 01 →</a>
+      </div>
+
+      <section class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-card-title">Interactive MP4 Byte-Map &amp; HTTP Seek Visualizer</span>
+          <span class="ex-card-sub">Click any colored box below to inspect its spec role and byte range</span>
+        </div>
+
         <div class="ex-toolbar">
           <input id="fileInput" type="file" accept="video/mp4,.mp4,.m4v,.mov" />
-          <button id="btnSynth" class="primary" type="button">Generate Sample +faststart MP4</button>
-          <button id="btnBad" type="button">Generate Non-Faststart (moov at EOF)</button>
+          <button id="btnSynth" class="primary" type="button">Sample: +faststart (moov first)</button>
+          <button id="btnBad" type="button">Sample: EOF moov (slow web seek)</button>
+          <button id="btnFrom07" type="button" style="display:none;">Load Export from Specimen 07</button>
         </div>
 
         <div class="ex-metrics">
           <div class="ex-metric"><span class="k">File Size</span><span class="v" id="mSize">--</span></div>
-          <div class="ex-metric"><span class="k">Layout</span><span class="v" id="mLayout">--</span></div>
+          <div class="ex-metric"><span class="k">Streaming Layout</span><span class="v" id="mLayout">--</span></div>
           <div class="ex-metric"><span class="k">moov Offset</span><span class="v accent" id="mMoov">--</span></div>
           <div class="ex-metric"><span class="k">mdat Offset</span><span class="v" id="mMdat">--</span></div>
+          <div class="ex-metric"><span class="k">stco Pointer</span><span class="v amber" id="mStco">--</span></div>
         </div>
 
-        <pre id="out" class="ex-log">Drop an .mp4 file or click "Generate Sample +faststart MP4" to inspect its box tree...</pre>
-        <p class="ex-note">
-          Container boxes (<code>moov</code>, <code>trak</code>, <code>mdia</code>, <code>minf</code>, <code>dinf</code>, <code>stbl</code>) are walked recursively using only <code>DataView.getUint32(offset, false)</code>.
-        </p>
+        <div class="ex-viz-panel" style="margin-bottom:14px;">
+          <div class="ex-viz-label">
+            <span>Proportional Container Byte-Map &amp; stco → mdat Offset Arc</span>
+            <span id="hoverReadout">Click a box to inspect</span>
+          </div>
+          <canvas id="byteMap" class="ex-diagram" width="900" height="228"></canvas>
+          <div id="boxDetail" class="ex-note" style="padding:10px 12px;background:var(--paper-plate);border:1px solid var(--rule);border-radius:2px;margin-top:10px;">
+            Click any box above to read its role in ISO/IEC 14496-12.
+          </div>
+        </div>
+
+        <div class="ex-viz-label" style="margin-bottom:6px;">
+          <span>Parsed Recursive Box Tree (DataView big-endian walk)</span>
+          <span id="treeLabel">--</span>
+        </div>
+        <pre id="out" class="ex-log">Loading synthetic +faststart MP4...</pre>
+      </section>
+
+      <section class="ex-explainer">
+        <article class="ex-explain-card">
+          <h2>What You Are Seeing</h2>
+          <p>
+            Every MP4 box starts with an <strong>8-byte big-endian header</strong>: 4 bytes for its total byte length (<code>uint32</code>) followed by a 4-character ASCII FourCC tag (like <code>ftyp</code>, <code>moov</code>, or <code>mdat</code>). Container boxes simply pack child boxes back-to-back inside their payload.
+          </p>
+          <ol class="ex-steps">
+            <li><strong><code>ftyp</code> (File Type):</strong> declares the brand (<code>isom</code>, <code>mp41</code>) so the demuxer knows which box versions to expect.</li>
+            <li><strong><code>moov</code> (Movie Manifest):</strong> holds track metadata, the <code>avcC</code> codec header (SPS/PPS parameters), <code>stss</code> (which frames are IDR keyframes), <code>stsz</code> (each frame's compressed byte size), and <code>stco</code> (byte offsets into <code>mdat</code>).</li>
+            <li><strong><code>mdat</code> (Media Data):</strong> raw concatenated compressed bitstreams—completely unplayable without <code>moov</code>!</li>
+          </ol>
+        </article>
+
+        <article class="ex-explain-card">
+          <h2>Why <code>+faststart</code> Matters on the Web</h2>
+          <p>
+            When a naive muxer writes a video sequentially, it doesn't know how many frames exist until recording ends—so it dumps <code>mdat</code> first and appends <code>moov</code> at the very end of the file (<strong>EOF moov</strong>).
+          </p>
+          <p>
+            When a browser opens an EOF-<code>moov</code> URL over HTTP, its initial range request only sees opaque <code>mdat</code> bytes. It must issue a <strong>second HTTP Range request</strong> to the end of the file to download <code>moov</code>, parse <code>stco</code>, and issue a <strong>third seek</strong> back to the start of <code>mdat</code>. Moving <code>moov</code> ahead of <code>mdat</code> (and shifting every <code>stco</code> offset forward by <code>moov.byteLength</code>) lets playback begin on the very first HTTP fetch.
+          </p>
+        </article>
+      </section>
+
+      <section class="ex-code-section">
+        <div class="ex-code-head">
+          <span>The Load-Bearing Code · Zero-Dependency ISO BMFF Box Walker</span>
+          <span>18 lines · DataView (Big-Endian)</span>
+        </div>
+        <pre class="ex-code-body"><span class="k">const</span> CONTAINERS = <span class="k">new</span> Set([<span class="s">'moov'</span>, <span class="s">'trak'</span>, <span class="s">'mdia'</span>, <span class="s">'minf'</span>, <span class="s">'dinf'</span>, <span class="s">'stbl'</span>]);
+
+<span class="k">function</span> walkBoxes(bytes, start, end, depth = 0) {
+  <span class="k">const</span> dv = <span class="k">new</span> DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  <span class="k">for</span> (<span class="k">let</span> pos = start; pos + 8 &lt;= end; ) {
+    <span class="k">let</span> size = dv.getUint32(pos, <span class="h">false</span>); <span class="c">// ◄ MP4 integers are ALWAYS big-endian (false)</span>
+    <span class="k">const</span> type = String.fromCharCode(...bytes.subarray(pos + 4, pos + 8));
+    <span class="k">let</span> hdr = 8;
+    <span class="k">if</span> (size === 1) { <span class="c">// ◄ 64-bit largesize box (used for &gt;4 GB mdat)</span>
+      size = dv.getUint32(pos + 8, <span class="h">false</span>) * 2 ** 32 + dv.getUint32(pos + 12, <span class="h">false</span>);
+      hdr = 16;
+    } <span class="k">else if</span> (size === 0) size = end - pos; <span class="c">// ◄ Box extends to EOF</span>
+
+    <span class="k">if</span> (size &lt; hdr || pos + size &gt; end) <span class="k">break</span>;
+    <span class="k">if</span> (CONTAINERS.has(type)) walkBoxes(bytes, pos + hdr, pos + size, depth + 1);
+    pos += size;
+  }
+}</pre>
+      </section>
+
+      <div class="ex-pitfall">
+        <strong>Silent Trap · Shifting <code>moov</code> Without Patching <code>stco</code> / <code>co64</code></strong>
+        You cannot simply copy <code>moov</code> in front of <code>mdat</code>: every byte offset inside <code>stco</code> (or 64-bit <code>co64</code>) is measured from byte <code>0</code> of the file. Moving <code>moov</code> forward shifts <code>mdat</code> by <code>moov.byteLength</code>, so a proper <code>+faststart</code> muxer either runs a two-pass dry-measure (see <a href="./07-webcodecs-encode-mp4.html">Specimen 07</a>) or adds <code>moov.byteLength</code> to every chunk offset.
       </div>
+
+      <nav class="ex-next-strip">
+        <a class="ex-next-link" href="./index.html">
+          <span class="dir">← Back to Atlas</span>
+          <span class="lbl">All 7 Visual Specimens</span>
+        </a>
+        <a class="ex-back-monograph" href="../#story-ch1">Return to Ch. 01</a>
+        <a class="ex-next-link right" href="./02-webcodecs-decode-lifecycle.html">
+          <span class="dir">Next in Ch. 01 →</span>
+          <span class="lbl">02 · VideoDecoder &amp; GOP Rewind</span>
+        </a>
+      </nav>
     </main>
 
     <script type="module">
       const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'dinf', 'stbl', 'edts', 'moof', 'traf']);
+      const BOX_DOCS = {
+        ftyp: 'File Type Box — Identifies MP4 compatibility brands (isom, avc1, mp41) at byte 0.',
+        moov: 'Movie Box — Root metadata container holding track tables, codec headers, timestamps, and byte-offset index.',
+        trak: 'Track Box — Describes one media stream (video or audio) independently.',
+        mdia: 'Media Box — Holds the track timescale (mdhd), media handler (hdlr: "vide"/"soun"), and sample tables.',
+        hdlr: 'Handler Reference — Declares whether this track is video ("vide") or audio ("soun").',
+        minf: 'Media Information — Wraps data references (dinf) and the Sample Table (stbl).',
+        stbl: 'Sample Table — The heart of seeking: maps frame indices to byte sizes (stsz), keyframes (stss), and file offsets (stco).',
+        stsd: 'Sample Description — Lists codec entries (avc1, hvc1, vp09, av01) and decoder configuration records.',
+        avc1: 'H.264 Visual Sample Entry — Fixed 78-byte video header followed by the nested avcC box.',
+        avcC: 'AVC Decoder Configuration — Contains raw SPS/PPS parameter sets passed as VideoDecoderConfig.description.',
+        stss: 'Sync Sample Table — 1-based list of IDR keyframe indices where random-access decoding can begin safely.',
+        stsz: 'Sample Size Table — Compressed byte length of every individual access unit (frame) in the track.',
+        stco: 'Chunk Offset Table — 32-bit absolute byte offsets from byte 0 pointing straight into the mdat payload.',
+        co64: '64-Bit Chunk Offset Table — Same as stco, used when media files exceed 4 GiB.',
+        mdat: 'Media Data Box — Contiguous compressed video/audio bitstream payloads (H.264 NALUs, Opus packets, etc.).',
+        mvhd: 'Movie Header — Global timescale, duration, and playback rate.',
+        tkhd: 'Track Header — Track ID, display dimensions (width × height), and transform matrix.',
+        mdhd: 'Media Header — Track-specific clock ticks per second (commonly 90,000 Hz for H.264).',
+        stts: 'Time-to-Sample Table — Run-length encoded frame durations (PTS delta per sample).',
+        stsc: 'Sample-to-Chunk Table — Maps how many consecutive samples live in each chunk listed by stco.',
+      };
+
+      const BOX_COLORS = {
+        ftyp: '#96601a',
+        moov: '#246850',
+        mdat: '#1f5673',
+        free: '#6c665c',
+        moof: '#664478',
+      };
+
+      const mapCanvas = document.getElementById('byteMap');
+      const mctx = mapCanvas.getContext('2d');
+      let hitRegions = [];
+      let selectedBox = null;
+      let lastParsed = null;
 
       function fourcc(bytes, off) {
         return String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
       }
 
-      function walkBoxes(bytes, start, end, depth, lines, topOffsets) {
+      function walkBoxes(bytes, start, end, depth, lines, topBoxes, leafList, meta) {
         const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         let pos = start;
         while (pos + 8 <= end) {
@@ -61,57 +194,248 @@
             size = end - pos;
           }
           if (size < hdr || pos + size > end) break;
-          if (depth === 0 && !(type in topOffsets)) topOffsets[type] = pos;
 
           let extra = '';
           if (type === 'ftyp' && size >= 12) extra = `  major="${fourcc(bytes, pos + 8)}"`;
           if (type === 'hdlr' && size >= 20) extra = `  handler="${fourcc(bytes, pos + 16)}"`;
           if (type === 'stss' && size >= 16) extra = `  idr_keyframes=${dv.getUint32(pos + 12, false)}`;
           if (type === 'stsz' && size >= 20) extra = `  samples=${dv.getUint32(pos + 16, false)}`;
-          if (type === 'stco' && size >= 20) extra = `  chunks=${dv.getUint32(pos + 12, false)}, first_offset=0x${dv.getUint32(pos + 16, false).toString(16)}`;
+          if (type === 'stco' && size >= 20) {
+            const firstOff = dv.getUint32(pos + 16, false);
+            meta.stcoOffset = firstOff;
+            extra = `  chunks=${dv.getUint32(pos + 12, false)}, first_offset=0x${firstOff.toString(16)}`;
+          }
           if (type === 'avcC' && size >= 12) {
             const hex = (n) => n.toString(16).padStart(2, '0');
-            extra = `  codec="avc1.${hex(bytes[pos + 9])}${hex(bytes[pos + 10])}${hex(bytes[pos + 11])}"`;
+            meta.codec = `avc1.${hex(bytes[pos + 9])}${hex(bytes[pos + 10])}${hex(bytes[pos + 11])}`;
+            extra = `  codec="${meta.codec}"`;
+          }
+
+          const node = { type, pos, size, depth, extra };
+          if (depth === 0) {
+            topBoxes.push(node);
+            if (!(type in meta.topOffsets)) meta.topOffsets[type] = pos;
+          }
+          if (['stsd', 'avcC', 'stss', 'stsz', 'stco', 'hdlr', 'stts'].includes(type)) {
+            leafList.push(node);
           }
 
           const indent = '  '.repeat(depth);
           lines.push(`${indent}${type.padEnd(4)}  @ 0x${pos.toString(16).padStart(6, '0')}  (${size.toLocaleString()} B)${extra}`);
 
           if (CONTAINERS.has(type)) {
-            walkBoxes(bytes, pos + hdr, pos + size, depth + 1, lines, topOffsets);
+            walkBoxes(bytes, pos + hdr, pos + size, depth + 1, lines, topBoxes, leafList, meta);
           } else if (type === 'stsd' && pos + 16 < pos + size) {
-            // Walk sample entry inside stsd (8B header + 4B fullbox + 4B entryCount)
-            const entryStart = pos + 16;
-            const entryEnd = pos + size;
-            walkBoxes(bytes, entryStart, entryEnd, depth + 1, lines, topOffsets);
+            walkBoxes(bytes, pos + 16, pos + size, depth + 1, lines, topBoxes, leafList, meta);
           } else if ((type === 'avc1' || type === 'hvc1' || type === 'vp09' || type === 'av01') && pos + 86 < pos + size) {
-            // VisualSampleEntry fixed header is 78 bytes after the 8-byte box header
-            walkBoxes(bytes, pos + 86, pos + size, depth + 1, lines, topOffsets);
+            walkBoxes(bytes, pos + 86, pos + size, depth + 1, lines, topBoxes, leafList, meta);
           }
           pos += size;
         }
       }
 
+      function drawByteMap(parsed) {
+        const { totalBytes, topBoxes, leafList, meta } = parsed;
+        const W = mapCanvas.width, H = mapCanvas.height;
+        mctx.clearRect(0, 0, W, H);
+        hitRegions = [];
+
+        const padX = 24, barW = W - padX * 2;
+        const topY = 30, topH = 44;
+
+        // Top byte ruler
+        mctx.fillStyle = '#6c665c';
+        mctx.font = '600 10px "IBM Plex Mono", monospace';
+        mctx.fillText('BYTE 0', padX, 18);
+        mctx.textAlign = 'right';
+        mctx.fillText(`EOF (${totalBytes.toLocaleString()} B)`, padX + barW, 18);
+        mctx.textAlign = 'left';
+
+        // Proportional top-level widths with guaranteed min width so headers stay readable/clickable
+        const minW = 76;
+        const rawW = topBoxes.map((b) => Math.max(minW, (b.size / Math.max(1, totalBytes)) * barW));
+        const sumW = rawW.reduce((a, b) => a + b, 0) || 1;
+        const scale = barW / sumW;
+
+        let cx = padX;
+        let moovRect = null, mdatRect = null;
+        for (let i = 0; i < topBoxes.length; i++) {
+          const b = topBoxes[i];
+          const w = Math.max(52, rawW[i] * scale);
+          const color = BOX_COLORS[b.type] || '#4b4740';
+          const isSel = selectedBox && selectedBox.pos === b.pos && selectedBox.type === b.type;
+
+          mctx.fillStyle = color;
+          mctx.fillRect(cx, topY, w - 3, topH);
+          if (isSel) {
+            mctx.strokeStyle = '#171614';
+            mctx.lineWidth = 2.5;
+            mctx.strokeRect(cx + 1, topY + 1, w - 5, topH - 2);
+          }
+
+          mctx.fillStyle = '#faf7f1';
+          mctx.font = '600 12px "IBM Plex Mono", monospace';
+          mctx.fillText(b.type, cx + 10, topY + 19);
+          mctx.font = '400 10px "IBM Plex Mono", monospace';
+          mctx.fillStyle = 'rgba(250,247,241,0.85)';
+          if (w > 88) {
+            mctx.fillText(`0x${b.pos.toString(16)} · ${b.size.toLocaleString()}B`, cx + 10, topY + 35);
+          }
+
+          const rect = { x: cx, y: topY, w: w - 3, h: topH, box: b };
+          hitRegions.push(rect);
+          if (b.type === 'moov') moovRect = rect;
+          if (b.type === 'mdat') mdatRect = rect;
+          cx += w;
+        }
+
+        // Row 2: Zoomed moov substructure (key sample-table leaves)
+        const subY = 104, subH = 34;
+        mctx.fillStyle = '#6c665c';
+        mctx.font = '600 9.5px "IBM Plex Mono", monospace';
+        mctx.fillText('INSIDE moov → trak → mdia → stbl (CLICK ANY LEAF BOX):', padX, subY - 9);
+
+        const leaves = leafList.slice(0, 7);
+        let stcoRect = null;
+        if (leaves.length > 0) {
+          const gap = 8;
+          const lw = (barW - gap * (leaves.length - 1)) / leaves.length;
+          leaves.forEach((leaf, idx) => {
+            const lx = padX + idx * (lw + gap);
+            const isSel = selectedBox && selectedBox.pos === leaf.pos && selectedBox.type === leaf.type;
+            const isStco = leaf.type === 'stco';
+            mctx.fillStyle = isStco ? 'rgba(150,96,26,0.16)' : '#f4f0e8';
+            mctx.fillRect(lx, subY, lw, subH);
+            mctx.strokeStyle = isSel ? '#171614' : isStco ? '#96601a' : '#bfb6a4';
+            mctx.lineWidth = isSel ? 2.2 : 1.2;
+            mctx.strokeRect(lx, subY, lw, subH);
+
+            mctx.fillStyle = isStco ? '#96601a' : '#171614';
+            mctx.font = '600 11px "IBM Plex Mono", monospace';
+            mctx.fillText(leaf.type, lx + 8, subY + 15);
+            mctx.fillStyle = '#6c665c';
+            mctx.font = '400 9.5px "IBM Plex Mono", monospace';
+            mctx.fillText(`0x${leaf.pos.toString(16)} (${leaf.size}B)`, lx + 8, subY + 28);
+
+            const r = { x: lx, y: subY, w: lw, h: subH, box: leaf };
+            hitRegions.push(r);
+            if (isStco) stcoRect = r;
+          });
+        }
+
+        // Draw stco -> mdat pointer arrow!
+        if (stcoRect && mdatRect && meta.stcoOffset !== undefined) {
+          const x1 = stcoRect.x + stcoRect.w / 2;
+          const y1 = stcoRect.y;
+          const x2 = mdatRect.x + 22;
+          const y2 = mdatRect.y + mdatRect.h + 2;
+          mctx.strokeStyle = '#96601a';
+          mctx.lineWidth = 2;
+          mctx.beginPath();
+          mctx.moveTo(x1, y1);
+          mctx.bezierCurveTo(x1, y1 - 24, x2, y2 + 24, x2, y2);
+          mctx.stroke();
+
+          // Arrowhead
+          mctx.fillStyle = '#96601a';
+          mctx.beginPath();
+          mctx.moveTo(x2, y2);
+          mctx.lineTo(x2 - 5, y2 + 8);
+          mctx.lineTo(x2 + 5, y2 + 8);
+          mctx.closePath();
+          mctx.fill();
+
+          const labelX = (x1 + x2) / 2;
+          const labelY = topY + topH + 16;
+          const txt = `stco → 0x${meta.stcoOffset.toString(16)} (mdat payload)`;
+          mctx.font = '600 10px "IBM Plex Mono", monospace';
+          const tw = mctx.measureText(txt).width + 12;
+          mctx.fillStyle = '#faf7f1';
+          mctx.fillRect(labelX - tw / 2, labelY - 11, tw, 15);
+          mctx.strokeStyle = 'rgba(150,96,26,0.5)';
+          mctx.lineWidth = 1;
+          mctx.strokeRect(labelX - tw / 2, labelY - 11, tw, 15);
+          mctx.fillStyle = '#96601a';
+          mctx.textAlign = 'center';
+          mctx.fillText(txt, labelX, labelY);
+          mctx.textAlign = 'left';
+        }
+
+        // Row 3: HTTP Streaming Startup Verdict Strip
+        const stripY = 160, stripH = 50;
+        const fast = meta.topOffsets.moov !== undefined && meta.topOffsets.mdat !== undefined && meta.topOffsets.moov < meta.topOffsets.mdat;
+        mctx.fillStyle = fast ? 'rgba(36,104,80,0.09)' : 'rgba(182,56,43,0.09)';
+        mctx.fillRect(padX, stripY, barW, stripH);
+        mctx.strokeStyle = fast ? '#246850' : '#b6382b';
+        mctx.lineWidth = 1.2;
+        mctx.strokeRect(padX, stripY, barW, stripH);
+
+        mctx.fillStyle = fast ? '#246850' : '#b6382b';
+        mctx.font = '600 11px "IBM Plex Mono", monospace';
+        mctx.fillText(
+          fast
+            ? '✓ HTTP STREAMING PATH (+faststart): 1 ROUND-TRIP — Browser reads ftyp + moov immediately and decodes Frame #0.'
+            : '✗ HTTP STREAMING PATH (EOF moov): 3 ROUND-TRIPS — Browser hits opaque mdat, seeks to EOF for moov, then seeks back to mdat!',
+          padX + 12,
+          stripY + 21,
+        );
+        mctx.fillStyle = '#3a3731';
+        mctx.font = '400 11px "IBM Plex Sans", sans-serif';
+        mctx.fillText(
+          fast
+            ? `moov sits at 0x${meta.topOffsets.moov?.toString(16)} before mdat (0x${meta.topOffsets.mdat?.toString(16)}); stco points forward to 0x${(meta.stcoOffset ?? 0).toString(16)}.`
+            : `moov is stranded at EOF (0x${meta.topOffsets.moov?.toString(16)}) after mdat (0x${meta.topOffsets.mdat?.toString(16)}). Fix with ffmpeg -movflags +faststart or a two-pass muxer.`,
+          padX + 12,
+          stripY + 40,
+        );
+      }
+
+      function showBoxDetail(box) {
+        selectedBox = box;
+        if (lastParsed) drawByteMap(lastParsed);
+        const doc = BOX_DOCS[box.type] || 'ISO/IEC 14496-12 box.';
+        document.getElementById('hoverReadout').textContent = `Selected: ${box.type} @ 0x${box.pos.toString(16)}`;
+        document.getElementById('boxDetail').innerHTML =
+          `<strong><code>${box.type}</code></strong> · Offset <code>0x${box.pos.toString(16)}</code> · Size <code>${box.size.toLocaleString()} bytes</code>${box.extra ? ` · <code>${box.extra.trim()}</code>` : ''}<br/>${doc}`;
+      }
+
+      mapCanvas.addEventListener('click', (ev) => {
+        const r = mapCanvas.getBoundingClientRect();
+        const x = (ev.clientX - r.left) * (mapCanvas.width / r.width);
+        const y = (ev.clientY - r.top) * (mapCanvas.height / r.height);
+        const hit = hitRegions.find((h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+        if (hit) showBoxDetail(hit.box);
+      });
+
       function inspect(buffer, label) {
         const bytes = new Uint8Array(buffer);
-        const lines = [`# ${label}`, ''];
-        const topOffsets = {};
-        walkBoxes(bytes, 0, bytes.byteLength, 0, lines, topOffsets);
+        const lines = [`# ${label} (${bytes.byteLength.toLocaleString()} bytes)`, ''];
+        const topBoxes = [];
+        const leafList = [];
+        const meta = { topOffsets: {} };
+        walkBoxes(bytes, 0, bytes.byteLength, 0, lines, topBoxes, leafList, meta);
 
+        document.getElementById('treeLabel').textContent = label;
         document.getElementById('mSize').textContent = `${bytes.byteLength.toLocaleString()} B`;
-        document.getElementById('mMoov').textContent = topOffsets.moov !== undefined ? `0x${topOffsets.moov.toString(16)}` : 'Missing';
-        document.getElementById('mMdat').textContent = topOffsets.mdat !== undefined ? `0x${topOffsets.mdat.toString(16)}` : 'Missing';
+        document.getElementById('mMoov').textContent = meta.topOffsets.moov !== undefined ? `0x${meta.topOffsets.moov.toString(16)}` : 'Missing';
+        document.getElementById('mMdat').textContent = meta.topOffsets.mdat !== undefined ? `0x${meta.topOffsets.mdat.toString(16)}` : 'Missing';
+        document.getElementById('mStco').textContent = meta.stcoOffset !== undefined ? `0x${meta.stcoOffset.toString(16)}` : '--';
 
         const layoutEl = document.getElementById('mLayout');
-        if (topOffsets.moov !== undefined && topOffsets.mdat !== undefined) {
-          const fast = topOffsets.moov < topOffsets.mdat;
-          layoutEl.textContent = fast ? '+faststart (moov first)' : 'EOF moov (extra seek)';
+        if (meta.topOffsets.moov !== undefined && meta.topOffsets.mdat !== undefined) {
+          const fast = meta.topOffsets.moov < meta.topOffsets.mdat;
+          layoutEl.textContent = fast ? '+faststart (1 RTT)' : 'EOF moov (3 RTT)';
           layoutEl.className = `v ${fast ? 'ok' : 'warn'}`;
         } else {
           layoutEl.textContent = 'Incomplete';
           layoutEl.className = 'v warn';
         }
         document.getElementById('out').textContent = lines.join('\n');
+
+        lastParsed = { totalBytes: bytes.byteLength, topBoxes, leafList, meta };
+        selectedBox = leafList.find((b) => b.type === 'stco') || topBoxes[1] || topBoxes[0] || null;
+        drawByteMap(lastParsed);
+        if (selectedBox) showBoxDetail(selectedBox);
       }
 
       function makeBox(type, payload) {
@@ -168,7 +492,27 @@
       });
       document.getElementById('btnSynth').addEventListener('click', () => inspect(synthesizeMp4(true), 'synthetic-faststart.mp4'));
       document.getElementById('btnBad').addEventListener('click', () => inspect(synthesizeMp4(false), 'synthetic-eof-moov.mp4'));
-      inspect(synthesizeMp4(true), 'synthetic-faststart.mp4');
+
+      // Check if user just exported a real MP4 from Specimen 07!
+      const savedB64 = sessionStorage.getItem('kinoform_exported_mp4_b64');
+      if (savedB64) {
+        const btn07 = document.getElementById('btnFrom07');
+        btn07.style.display = 'inline-block';
+        const loadSaved = () => {
+          const bin = atob(savedB64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          inspect(arr.buffer, 'kinoform-specimen-07-export.mp4');
+        };
+        btn07.addEventListener('click', loadSaved);
+        if (new URLSearchParams(location.search).get('from') === '07') {
+          loadSaved();
+        } else {
+          inspect(synthesizeMp4(true), 'synthetic-faststart.mp4');
+        }
+      } else {
+        inspect(synthesizeMp4(true), 'synthetic-faststart.mp4');
+      }
     </script>
   </body>
 </html>

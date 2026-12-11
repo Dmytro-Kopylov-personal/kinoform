@@ -3,70 +3,281 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kinoform Micro-Programs — Minimal Runnable Browser Video & WebGPU APIs</title>
+    <title>Kinoform Micro-Program Atlas — Visual Browser Video &amp; WebGPU Specimens</title>
     <link rel="stylesheet" href="./shared.css" />
   </head>
   <body>
     <main class="ex-wrap">
       <nav class="ex-nav">
-        <a href="../">← Back to Kinoform Monograph &amp; Workbench</a>
-        <span>7 ZERO-BUILD MICRO-PROGRAMS</span>
+        <a href="../">← Back to Kinoform Monograph</a>
+        <div class="ex-nav-group">
+          <a href="../#reference">12-Stage Reference</a>
+          <a href="../#workbench">Shader Workbench</a>
+        </div>
       </nav>
 
-      <div class="ex-eyebrow">API FIELD SPECIMENS · SINGLE-FILE VANILLA JS</div>
-      <h1>Kinoform Micro-Programs</h1>
+      <div class="ex-eyebrow">COMPANION SPECIMEN ATLAS · FOLLOW THE MONOGRAPH CHAPTER BY CHAPTER</div>
+      <h1>Seven Visual Micro-Programs, One Video Pipeline</h1>
       <p class="ex-lead">
-        Each page below isolates one load-bearing browser video or WebGPU primitive from Kinoform in ~100–160 lines of zero-build HTML/JS. View source directly in your browser or copy-paste into your own prototype.
+        These are not random code snippets. Each page below isolates <strong>one load-bearing hardware mechanism</strong> from the Kinoform monograph—following a single frame from raw MP4 container bytes on disk, through WebCodecs silicon, across Worker thread boundaries, onto zero-copy WebGPU shaders, back out to an exported <code>.mp4</code>, and under hardware GPU timestamp profiling.
       </p>
 
+      <!-- Visual Narrative Pipeline Spine -->
+      <section class="ex-spine-card" aria-label="End-to-end narrative map of all 7 micro-programs">
+        <div class="ex-card-head" style="margin-bottom:10px;padding-bottom:8px;">
+          <span class="ex-card-title">How the 7 Specimens Connect to the Main Narrative</span>
+          <span class="ex-card-sub">Click any stage below to launch its isolated interactive bench</span>
+        </div>
+
+        <svg class="ex-spine-svg" viewBox="0 0 920 146" role="img" aria-label="Pipeline diagram connecting Specimens 01 through 07 to Chapters 01 through 10">
+          <defs>
+            <marker id="sp-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#6c665c" />
+            </marker>
+          </defs>
+
+          <!-- Flow Spine Arrows -->
+          <line x1="126" y1="68" x2="146" y2="68" stroke="#6c665c" stroke-width="1.5" marker-end="url(#sp-arr)" />
+          <line x1="256" y1="68" x2="276" y2="68" stroke="#6c665c" stroke-width="1.5" marker-end="url(#sp-arr)" />
+          <line x1="386" y1="68" x2="406" y2="68" stroke="#6c665c" stroke-width="1.5" marker-end="url(#sp-arr)" />
+          <line x1="516" y1="68" x2="536" y2="68" stroke="#6c665c" stroke-width="1.5" marker-end="url(#sp-arr)" />
+          <line x1="646" y1="68" x2="666" y2="68" stroke="#6c665c" stroke-width="1.5" marker-end="url(#sp-arr)" />
+          <line x1="776" y1="68" x2="796" y2="68" stroke="#6c665c" stroke-width="1.5" marker-end="url(#sp-arr)" />
+
+          <!-- Loop-back dashed line from Specimen 07 MP4 Export back to Specimen 01 Inspector -->
+          <path d="M722 104 L722 132 L68 132 L68 106" fill="none" stroke="#96601a" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#sp-arr)" />
+          <rect x="295" y="122" width="212" height="18" rx="2" fill="#faf7f1" />
+          <text x="401" y="135" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#96601a" font-weight="600">ROUND-TRIP: INSPECT EXPORTED .MP4 IN 01</text>
+
+          <!-- Node 1: Ch 01 -> 01 -->
+          <a href="./01-mp4-box-inspector.html" class="ex-spine-node">
+            <rect x="12" y="28" width="114" height="76" rx="3" fill="#f4f0e8" stroke="#96601a" stroke-width="1.3" />
+            <text x="20" y="45" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600" fill="#96601a">CH. 01 · #01</text>
+            <text x="20" y="64" font-family="Newsreader, serif" font-size="13.5" font-weight="600" fill="#171614">MP4 Boxes</text>
+            <text x="20" y="80" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#6c665c">ftyp·moov·mdat</text>
+            <text x="20" y="94" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#1f5673">+faststart map</text>
+          </a>
+
+          <!-- Node 2: Ch 01 -> 02 -->
+          <a href="./02-webcodecs-decode-lifecycle.html" class="ex-spine-node">
+            <rect x="148" y="28" width="108" height="76" rx="3" fill="#f4f0e8" stroke="#96601a" stroke-width="1.3" />
+            <text x="156" y="45" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600" fill="#96601a">CH. 01 · #02</text>
+            <text x="156" y="64" font-family="Newsreader, serif" font-size="13.5" font-weight="600" fill="#171614">Decode GOP</text>
+            <text x="156" y="80" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#6c665c">VideoDecoder</text>
+            <text x="156" y="94" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#1f5673">frame.close()</text>
+          </a>
+
+          <!-- Node 3: Ch 03 -> 06 -->
+          <a href="./06-worker-transferable.html" class="ex-spine-node">
+            <rect x="278" y="28" width="108" height="76" rx="3" fill="#f4f0e8" stroke="#664478" stroke-width="1.3" />
+            <text x="286" y="45" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600" fill="#664478">CH. 03 · #06</text>
+            <text x="286" y="64" font-family="Newsreader, serif" font-size="13.5" font-weight="600" fill="#171614">Threads</text>
+            <text x="286" y="80" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#6c665c">Clone vs Move</text>
+            <text x="286" y="94" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#1f5673">Transferables</text>
+          </a>
+
+          <!-- Node 4: Ch 04 -> 03 -->
+          <a href="./03-gpu-external-texture.html" class="ex-spine-node">
+            <rect x="408" y="28" width="108" height="76" rx="3" fill="#f4f0e8" stroke="#1f5673" stroke-width="1.3" />
+            <text x="416" y="45" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600" fill="#1f5673">CH. 04 · #03</text>
+            <text x="416" y="64" font-family="Newsreader, serif" font-size="13.5" font-weight="600" fill="#171614">GPU Ingest</text>
+            <text x="416" y="80" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#6c665c">ExternalTex</text>
+            <text x="416" y="94" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#1f5673">1-turn life</text>
+          </a>
+
+          <!-- Node 5: Ch 04 -> 04 -->
+          <a href="./04-readback-tax-bench.html" class="ex-spine-node">
+            <rect x="538" y="28" width="108" height="76" rx="3" fill="#f4f0e8" stroke="#b6382b" stroke-width="1.3" />
+            <text x="546" y="45" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600" fill="#b6382b">CH. 04 · #04</text>
+            <text x="546" y="64" font-family="Newsreader, serif" font-size="13.5" font-weight="600" fill="#171614">Readback Tax</text>
+            <text x="546" y="80" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#6c665c">VRAM vs CPU</text>
+            <text x="546" y="94" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#b6382b">p99 stall A/B</text>
+          </a>
+
+          <!-- Node 6: Ch 05 -> 07 -->
+          <a href="./07-webcodecs-encode-mp4.html" class="ex-spine-node">
+            <rect x="668" y="28" width="108" height="76" rx="3" fill="#f4f0e8" stroke="#246850" stroke-width="1.3" />
+            <text x="676" y="45" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600" fill="#246850">CH. 05 · #07</text>
+            <text x="676" y="64" font-family="Newsreader, serif" font-size="13.5" font-weight="600" fill="#171614">MP4 Export</text>
+            <text x="676" y="80" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#6c665c">VideoEncoder</text>
+            <text x="676" y="94" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#246850">2-pass muxer</text>
+          </a>
+
+          <!-- Node 7: Ch 10 -> 05 -->
+          <a href="./05-gpu-queryset-ring.html" class="ex-spine-node">
+            <rect x="798" y="28" width="110" height="76" rx="3" fill="#f4f0e8" stroke="#171614" stroke-width="1.3" />
+            <text x="806" y="45" font-family="IBM Plex Mono, monospace" font-size="9" font-weight="600" fill="#171614">CH. 10 · #05</text>
+            <text x="806" y="64" font-family="Newsreader, serif" font-size="13.5" font-weight="600" fill="#171614">GPU Timers</text>
+            <text x="806" y="80" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#6c665c">QuerySet Ring</text>
+            <text x="806" y="94" font-family="IBM Plex Mono, monospace" font-size="8.5" fill="#246850">256 B stride</text>
+          </a>
+        </svg>
+      </section>
+
+      <!-- Narrative-Ordered Cards with Custom Visual Previews -->
       <div class="ex-grid">
+        <!-- 1. Ch 01: MP4 Box Inspector -->
         <a class="ex-tile" href="./01-mp4-box-inspector.html">
-          <span class="num">01 · CONTAINER DEMUX</span>
-          <span class="title">ISO BMFF Box Tree &amp; +faststart Inspector</span>
-          <span class="desc">Drop any .mp4 (or synthesize one in-browser) to walk ftyp, moov, trak, stbl, avcC, stss, and mdat offsets using raw DataView.</span>
-          <span class="apis">DataView · ISO/IEC 14496-12 · +faststart</span>
+          <div class="ex-tile-top">
+            <span class="num">SPECIMEN 01 · CONTAINER DEMUX</span>
+            <span class="ch-pill">CHAPTER 01</span>
+          </div>
+          <svg class="ex-tile-thumb" viewBox="0 0 280 76" aria-hidden="true">
+            <rect x="12" y="16" width="32" height="24" rx="2" fill="#96601a" />
+            <text x="28" y="32" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#faf7f1">ftyp</text>
+            <rect x="48" y="16" width="78" height="24" rx="2" fill="#246850" />
+            <text x="87" y="32" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#faf7f1">moov · stco</text>
+            <rect x="130" y="16" width="138" height="24" rx="2" fill="#1f5673" />
+            <text x="199" y="32" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#faf7f1">mdat (compressed NALUs)</text>
+            <path d="M104 42 C104 60, 140 60, 140 43" fill="none" stroke="#d6a45b" stroke-width="1.5" />
+            <text x="140" y="67" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#c7bfb0">stco byte pointer → mdat payload (+faststart)</text>
+          </svg>
+          <span class="title">ISO BMFF Byte-Map &amp; +faststart Inspector</span>
+          <span class="desc">Visualize any <code>.mp4</code> as a clickable proportional byte map. Watch <code>stco</code> chunk pointers jump into <code>mdat</code> and compare 1-fetch <code>+faststart</code> against EOF <code>moov</code> seek stalls.</span>
+          <span class="apis">DataView · ISO/IEC 14496-12 · moov/mdat · avcC</span>
         </a>
 
+        <!-- 2. Ch 01: WebCodecs Decode Lifecycle -->
         <a class="ex-tile" href="./02-webcodecs-decode-lifecycle.html">
-          <span class="num">02 · HARDWARE CODEC</span>
-          <span class="title">VideoDecoder &amp; VideoFrame.close() Lifecycle</span>
-          <span class="desc">Round-trip encode + decode with isConfigSupported(), decodeQueueSize backpressure, microsecond PTS, and deterministic frame closing.</span>
-          <span class="apis">VideoDecoder · EncodedVideoChunk · VideoFrame</span>
+          <div class="ex-tile-top">
+            <span class="num">SPECIMEN 02 · HARDWARE CODEC</span>
+            <span class="ch-pill">CHAPTER 01</span>
+          </div>
+          <svg class="ex-tile-thumb" viewBox="0 0 280 76" aria-hidden="true">
+            <rect x="14" y="16" width="22" height="24" rx="2" fill="#c88c3a" />
+            <text x="25" y="31" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#151412" font-weight="700">I0</text>
+            <rect x="40" y="21" width="16" height="19" rx="1" fill="#2c4452" />
+            <rect x="60" y="21" width="16" height="19" rx="1" fill="#2c4452" />
+            <rect x="80" y="21" width="16" height="19" rx="1" fill="#2c4452" />
+            <rect x="100" y="16" width="22" height="24" rx="2" fill="#c88c3a" />
+            <text x="111" y="31" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#151412" font-weight="700">I15</text>
+            <rect x="126" y="21" width="16" height="19" rx="1" fill="#1f5673" />
+            <rect x="146" y="21" width="16" height="19" rx="1" fill="#1f5673" />
+            <rect x="166" y="21" width="16" height="19" rx="1" fill="#1f5673" />
+            <rect x="186" y="16" width="22" height="24" rx="2" fill="#246850" stroke="#78c2a4" stroke-width="1.5" />
+            <text x="197" y="31" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#fff">P19</text>
+            <path d="M197 44 C197 60, 111 60, 111 43" fill="none" stroke="#78c2a4" stroke-width="1.4" stroke-dasharray="3 2" />
+            <text x="154" y="68" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#c7bfb0">Seeking to P19 rewinds to IDR #15 + closes frames</text>
+          </svg>
+          <span class="title">GOP Rewind, VideoDecoder &amp; VideoFrame.close()</span>
+          <span class="desc">Click any frame on a live 30-frame GOP timeline to watch hardware IDR rewind, monitor the VRAM surface pool, and deliberately trigger a <code>VideoFrame</code> leak to see why <code>.close()</code> is mandatory.</span>
+          <span class="apis">VideoDecoder · GOP IDR Seek · VRAM Pool Accounting</span>
         </a>
 
+        <!-- 3. Ch 03: Worker Transferables -->
+        <a class="ex-tile" href="./06-worker-transferable.html">
+          <div class="ex-tile-top">
+            <span class="num">SPECIMEN 06 · THREAD BOUNDARY</span>
+            <span class="ch-pill">CHAPTER 03</span>
+          </div>
+          <svg class="ex-tile-thumb" viewBox="0 0 280 76" aria-hidden="true">
+            <rect x="14" y="16" width="84" height="36" rx="2" fill="#21201d" stroke="#7bb4d1" />
+            <text x="56" y="31" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#7bb4d1">MAIN THREAD</text>
+            <text x="56" y="45" text-anchor="middle" font-family="IBM Plex Mono" font-size="8" fill="#8c8578">0 B (detached)</text>
+            <rect x="182" y="16" width="84" height="36" rx="2" fill="#21201d" stroke="#78c2a4" />
+            <text x="224" y="31" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#78c2a4">WORKER</text>
+            <text x="224" y="45" text-anchor="middle" font-family="IBM Plex Mono" font-size="8" fill="#e8e2d5">16.0 MB owned</text>
+            <line x1="102" y1="34" x2="176" y2="34" stroke="#78c2a4" stroke-width="2" />
+            <text x="140" y="27" text-anchor="middle" font-family="IBM Plex Mono" font-size="8" fill="#d6a45b">O(1) move</text>
+            <text x="140" y="67" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#c7bfb0">Live 60fps smoothness orb vs. 16 MB clone freeze</text>
+          </svg>
+          <span class="title">Structured Clone vs. Zero-Copy Transferable</span>
+          <span class="desc">Watch a live 60 fps main-thread pendulum freeze during a 16 MB structured clone, then compare it to instant O(1) <code>ArrayBuffer</code> detachment and zero-copy <code>VideoFrame</code> ownership handoff.</span>
+          <span class="apis">Worker · Transferable · ArrayBuffer Detach · VideoFrame</span>
+        </a>
+
+        <!-- 4. Ch 04: GPUExternalTexture -->
         <a class="ex-tile" href="./03-gpu-external-texture.html">
-          <span class="num">03 · ZERO-COPY GPU</span>
-          <span class="title">GPUExternalTexture Single-Turn Blit</span>
-          <span class="desc">Import a live video stream directly into WGSL with textureSampleBaseClampToEdge(), plus a toggle showing why caching breaks across rAF.</span>
+          <div class="ex-tile-top">
+            <span class="num">SPECIMEN 03 · ZERO-COPY GPU</span>
+            <span class="ch-pill">CHAPTER 04</span>
+          </div>
+          <svg class="ex-tile-thumb" viewBox="0 0 280 76" aria-hidden="true">
+            <rect x="14" y="12" width="126" height="44" fill="#1f5673" opacity="0.55" />
+            <rect x="140" y="12" width="126" height="44" fill="#96601a" opacity="0.45" />
+            <line x1="140" y1="10" x2="140" y2="58" stroke="#faf7f1" stroke-width="1.5" />
+            <circle cx="140" cy="34" r="14" fill="none" stroke="#faf7f1" stroke-width="1.5" />
+            <text x="76" y="38" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#e8e2d5">RAW YUV→RGB</text>
+            <text x="204" y="38" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#faf7f1">WGSL PHASE</text>
+            <text x="140" y="69" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#c7bfb0">1 JS turn lifetime · expires at end of rAF task</text>
+          </svg>
+          <span class="title">GPUExternalTexture &amp; Single-Turn Lifetime</span>
+          <span class="desc">Drag a live optical split curtain over hardware YUV→RGB sampling via <code>importExternalTexture()</code>, then intentionally reuse a cached <code>BindGroup</code> to trigger and inspect the WebGPU expiry error.</span>
           <span class="apis">importExternalTexture · texture_external · WGSL</span>
         </a>
 
+        <!-- 5. Ch 04: Readback Tax Bench -->
         <a class="ex-tile" href="./04-readback-tax-bench.html">
-          <span class="num">04 · MEMORY BUS</span>
-          <span class="title">Readback Tax A/B: Zero-Copy vs. getImageData()</span>
-          <span class="desc">Measure live p50 / p99 frame time and MB/s heap traffic comparing GPU-resident sampling against synchronous Canvas2D readback.</span>
-          <span class="apis">WebGPU vs. Canvas2D getImageData · p99 Jitter</span>
+          <div class="ex-tile-top">
+            <span class="num">SPECIMEN 04 · MEMORY BUS</span>
+            <span class="ch-pill">CHAPTER 04</span>
+          </div>
+          <svg class="ex-tile-thumb" viewBox="0 0 280 76" aria-hidden="true">
+            <line x1="12" y1="36" x2="268" y2="36" stroke="#246850" stroke-dasharray="3 2" />
+            <rect x="20" y="42" width="8" height="14" fill="#246850" />
+            <rect x="32" y="40" width="8" height="16" fill="#246850" />
+            <rect x="44" y="41" width="8" height="15" fill="#246850" />
+            <rect x="56" y="42" width="8" height="14" fill="#246850" />
+            <rect x="68" y="40" width="8" height="16" fill="#246850" />
+            <rect x="150" y="14" width="8" height="42" fill="#b6382b" />
+            <rect x="162" y="18" width="8" height="38" fill="#b6382b" />
+            <rect x="174" y="12" width="8" height="44" fill="#b6382b" />
+            <rect x="186" y="20" width="8" height="36" fill="#b6382b" />
+            <rect x="198" y="15" width="8" height="41" fill="#b6382b" />
+            <text x="140" y="69" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#c7bfb0">GPU-only 0 MB/s vs. 1080p getImageData() stalls</text>
+          </svg>
+          <span class="title">Readback Tax A/B: VRAM vs. getImageData()</span>
+          <span class="desc">Watch the VRAM ↔ CPU bus diagram light up crimson at hundreds of MB/s when synchronous 1080p <code>getImageData()</code> flushes the pipeline, spiking live <code>p99</code> frame time past the 16.67 ms wall.</span>
+          <span class="apis">Zero-Copy vs. getImageData() · Bus Traffic · p99</span>
         </a>
 
-        <a class="ex-tile" href="./05-gpu-queryset-ring.html">
-          <span class="num">05 · HARDWARE TIMING</span>
-          <span class="title">Non-Blocking 3-Slot GPUQuerySet Ring</span>
-          <span class="desc">Copy-pasteable timestamp-query ring buffer with 256-byte resolveQuerySet alignment timing a live WGSL compute shader with zero stalls.</span>
-          <span class="apis">GPUQuerySet · resolveQuerySet · MAP_READ Ring</span>
-        </a>
-
-        <a class="ex-tile" href="./06-worker-transferable.html">
-          <span class="num">06 · WORKER BOUNDARY</span>
-          <span class="title">Structured Clone vs. Zero-Copy Transferable</span>
-          <span class="desc">Compare postMessage copy latency against Transferable ArrayBuffer detachment and VideoFrame ownership transfer into a Worker.</span>
-          <span class="apis">Worker · Transferable · VideoFrame.clone()</span>
-        </a>
-
+        <!-- 6. Ch 05: WebCodecs Encode to MP4 -->
         <a class="ex-tile" href="./07-webcodecs-encode-mp4.html">
-          <span class="num">07 · HARDWARE EXPORT</span>
-          <span class="title">Canvas → VideoEncoder → +faststart .mp4</span>
-          <span class="desc">Record an animated canvas via hardware VideoEncoder under queue backpressure and mux a seekable ISO BMFF .mp4 file with zero dependencies.</span>
-          <span class="apis">VideoEncoder · avcC · Two-Pass ISO BMFF Muxer</span>
+          <div class="ex-tile-top">
+            <span class="num">SPECIMEN 07 · HARDWARE EXPORT</span>
+            <span class="ch-pill">CHAPTER 05</span>
+          </div>
+          <svg class="ex-tile-thumb" viewBox="0 0 280 76" aria-hidden="true">
+            <rect x="20" y="14" width="7" height="40" fill="#d6a45b" />
+            <rect x="31" y="36" width="5" height="18" fill="#1f5673" />
+            <rect x="39" y="38" width="5" height="16" fill="#1f5673" />
+            <rect x="47" y="34" width="5" height="20" fill="#1f5673" />
+            <rect x="55" y="37" width="5" height="17" fill="#1f5673" />
+            <rect x="63" y="35" width="5" height="19" fill="#1f5673" />
+            <rect x="73" y="14" width="7" height="40" fill="#d6a45b" />
+            <rect x="84" y="37" width="5" height="17" fill="#1f5673" />
+            <rect x="92" y="35" width="5" height="19" fill="#1f5673" />
+            <rect x="100" y="39" width="5" height="15" fill="#1f5673" />
+            <rect x="128" y="20" width="136" height="28" rx="2" fill="#21201d" stroke="#78c2a4" />
+            <text x="196" y="38" text-anchor="middle" font-family="IBM Plex Mono" font-size="9" fill="#78c2a4">ftyp → moov → mdat</text>
+            <text x="140" y="69" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#c7bfb0">H.264 IDR/Delta bitrate plot + instant .mp4 playback</text>
+          </svg>
+          <span class="title">Canvas → Hardware VideoEncoder → +faststart .mp4</span>
+          <span class="desc">Encode 180 live generative frames with H.264 IDR/Delta chunk size plotting, preview the resulting playable <code>.mp4</code> inline, and send its bytes straight back into Specimen 01 to verify its box tree.</span>
+          <span class="apis">VideoEncoder · encodeQueueSize · Two-Pass ISO BMFF</span>
+        </a>
+
+        <!-- 7. Ch 10: GPUQuerySet Ring -->
+        <a class="ex-tile" href="./05-gpu-queryset-ring.html">
+          <div class="ex-tile-top">
+            <span class="num">SPECIMEN 05 · HARDWARE TIMING</span>
+            <span class="ch-pill">CHAPTER 10</span>
+          </div>
+          <svg class="ex-tile-thumb" viewBox="0 0 280 76" aria-hidden="true">
+            <rect x="18" y="16" width="72" height="32" rx="2" fill="#1f5673" />
+            <text x="54" y="30" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#fff">SLOT 0</text>
+            <text x="54" y="42" text-anchor="middle" font-family="IBM Plex Mono" font-size="7.5" fill="#cfe4f0">GPU WRITE</text>
+            <rect x="104" y="16" width="72" height="32" rx="2" fill="#96601a" />
+            <text x="140" y="30" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#fff">SLOT 1</text>
+            <text x="140" y="42" text-anchor="middle" font-family="IBM Plex Mono" font-size="7.5" fill="#f7e2c1">RESOLVE 256B</text>
+            <rect x="190" y="16" width="72" height="32" rx="2" fill="#246850" />
+            <text x="226" y="30" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#fff">SLOT 2</text>
+            <text x="226" y="42" text-anchor="middle" font-family="IBM Plex Mono" font-size="7.5" fill="#cdeee1">MAP_READ</text>
+            <text x="140" y="68" text-anchor="middle" font-family="IBM Plex Mono" font-size="8.5" fill="#c7bfb0">3-slot non-blocking ring · zero rAF stalls</text>
+          </svg>
+          <span class="title">Non-Blocking 3-Slot GPUQuerySet Ring</span>
+          <span class="desc">See all three ring slots rotate live through GPU Write → 256-byte aligned Resolve → Async <code>MAP_READ</code> while a live oscilloscope plots real compute-pass microseconds across workloads.</span>
+          <span class="apis">GPUQuerySet · resolveQuerySet · 256 B Alignment</span>
         </a>
       </div>
     </main>

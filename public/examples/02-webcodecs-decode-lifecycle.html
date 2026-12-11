@@ -3,53 +3,301 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>02 · WebCodecs VideoDecoder Lifecycle — Kinoform Micro-Program</title>
+    <title>02 · GOP Rewind, VideoDecoder &amp; VideoFrame.close() — Kinoform Specimen</title>
     <link rel="stylesheet" href="./shared.css" />
   </head>
   <body>
     <main class="ex-wrap">
       <nav class="ex-nav">
-        <a href="./index.html">← All Micro-Programs</a>
-        <a href="../#reference">Open 12-Stage Reference →</a>
+        <div class="ex-nav-group">
+          <a href="./index.html">← Specimen Atlas (7)</a>
+          <a class="ex-chapter-badge" href="../#story-ch1">CHAPTER 01 · DECODERS &amp; GOP SEEK</a>
+        </div>
+        <div class="ex-nav-group">
+          <a href="./01-mp4-box-inspector.html">← 01 MP4 Boxes</a>
+          <a href="./06-worker-transferable.html">Next: 06 Worker Threads →</a>
+        </div>
       </nav>
 
-      <div class="ex-eyebrow">MICRO-PROGRAM 02 · WEBCODECS LIFECYCLE</div>
-      <h1>VideoDecoder, Backpressure &amp; VideoFrame.close()</h1>
+      <div class="ex-eyebrow">SPECIMEN 02 OF 07 · WEBCODECS LIFECYCLE &amp; VRAM SURFACES</div>
+      <h1>GOP Rewind, <code>VideoDecoder</code> &amp; <code>VideoFrame.close()</code></h1>
       <p class="ex-lead">
-        Synthesizes 30 compressed H.264/VP9 <code>EncodedVideoChunk</code> access units in-browser, probes hardware support via <code>VideoDecoder.isConfigSupported()</code>, and decodes them with explicit <code>frame.close()</code> accounting so you can inspect coded vs. display dimensions and microsecond PTS.
+        Once an MP4 demuxer hands you compressed <code>EncodedVideoChunk</code> access units, you cannot jump straight to frame <code>#22</code>: you must rewind to the nearest prior <strong>IDR keyframe</strong>, decode forward through every delta frame, and call <code>frame.close()</code> on every single output so you don't exhaust the hardware decoder's VRAM surface pool.
       </p>
 
-      <div class="ex-card">
+      <div class="ex-context-strip">
+        <div>
+          <strong>Where this fits in the narrative:</strong> In <em>Chapter 01 (Sections 1 &amp; 3)</em>, we saw why seeking to <code>t = 4.20 s</code> rewinds to IDR frame <code>#90</code> and why an unclosed <code>VideoFrame</code> pins a hardware NV12 surface in VRAM.
+        </div>
+        <a href="../#story-ch1">Read Chapter 01 →</a>
+      </div>
+
+      <section class="ex-card">
+        <div class="ex-card-head">
+          <span class="ex-card-title">Interactive 30-Frame GOP Timeline &amp; Hardware VRAM Surface Pool</span>
+          <span class="ex-card-sub">Click any frame block below to watch hardware IDR rewind + surface reclamation</span>
+        </div>
+
         <div class="ex-toolbar">
-          <button id="btnRun" class="primary" type="button">Run 30-Frame Encode → Decode Cycle</button>
-          <button id="btnStep" type="button" disabled>Decode Next Frame (+1)</button>
+          <button id="btnRun" class="primary" type="button">Re-Encode 30-Frame Stream (2 GOPs)</button>
+          <button id="btnStep" type="button" disabled>Step Next Frame (+1)</button>
+          <button id="btnLeak" class="danger" type="button" disabled>Simulate Leak (Skip frame.close())</button>
+          <button id="btnFlushLeak" type="button" style="display:none;">Close Leaked Frames</button>
         </div>
 
         <div class="ex-metrics">
-          <div class="ex-metric"><span class="k">Codec</span><span class="v accent" id="mCodec">--</span></div>
+          <div class="ex-metric"><span class="k">Hardware Codec</span><span class="v accent" id="mCodec">--</span></div>
+          <div class="ex-metric"><span class="k">Seek Path</span><span class="v amber" id="mPath">--</span></div>
           <div class="ex-metric"><span class="k">Decoded / Closed</span><span class="v ok" id="mFrames">0 / 0</span></div>
-          <div class="ex-metric"><span class="k">Max Decode Queue</span><span class="v" id="mQueue">0</span></div>
+          <div class="ex-metric"><span class="k">Pinned VRAM Surfaces</span><span class="v ok" id="mLeaked">0 / 8</span></div>
           <div class="ex-metric"><span class="k">Coded vs Display</span><span class="v" id="mDims">--</span></div>
         </div>
 
-        <canvas id="preview" class="ex-stage" width="640" height="360"></canvas>
-        <pre id="log" class="ex-log" style="margin-top:12px;">Click "Run 30-Frame Encode → Decode Cycle" to exercise WebCodecs.</pre>
+        <!-- Interactive GOP Timeline Strip -->
+        <div class="ex-viz-panel" style="margin-bottom:14px;">
+          <div class="ex-viz-label">
+            <span>30-Frame Closed-GOP Strip (Amber = IDR Keyframe · Cobalt = P-Delta · Emerald = Target)</span>
+            <span id="gopHint">Click any frame #0–#29 to seek</span>
+          </div>
+          <canvas id="gopTimeline" class="ex-diagram" width="900" height="106" style="cursor:pointer;"></canvas>
+        </div>
+
+        <!-- Live Decoded Output + VRAM Pool Side-by-Side -->
+        <div class="ex-stage-grid">
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Decoded VideoFrame Output</span>
+              <span id="frameMeta">PTS -- us</span>
+            </div>
+            <canvas id="preview" class="ex-stage" width="640" height="360"></canvas>
+          </div>
+          <div class="ex-viz-panel">
+            <div class="ex-viz-label">
+              <span>Hardware Decoder VRAM Surface Pool (8 Slots)</span>
+              <span id="poolState">HEALTHY</span>
+            </div>
+            <canvas id="vramPool" class="ex-diagram" width="380" height="236"></canvas>
+          </div>
+        </div>
+
+        <pre id="log" class="ex-log">Initializing WebCodecs 30-frame encode → decode specimen...</pre>
+      </section>
+
+      <section class="ex-explainer">
+        <article class="ex-explain-card">
+          <h2>Why Random Access Always Rewinds</h2>
+          <p>
+            Video codecs achieve 50×–200× compression by storing most frames as <strong>motion vectors + pixel residuals (P/B delta frames)</strong> referencing earlier frames. Only an <strong>IDR keyframe</strong> (shown tall and amber at <code>#0</code> and <code>#15</code> above) is self-contained.
+          </p>
+          <p>
+            Click frame <strong>#24</strong> on the strip above: the browser cannot ask the hardware silicon for <code>#24</code> directly. It rewinds to <strong>IDR #15</strong>, feeds 10 compressed chunks (<code>#15..#24</code>) into <code>VideoDecoder.decode()</code>, immediately calls <code>frame.close()</code> on warm-up frames <code>#15..#23</code>, and paints only <code>#24</code>.
+          </p>
+        </article>
+
+        <article class="ex-explain-card">
+          <h2>Why <code>VideoFrame</code> Is Not a Normal JS Object</h2>
+          <p>
+            A <code>VideoFrame</code> is a thin JavaScript handle wrapping a <strong>GPU-resident NV12 hardware surface</strong> (e.g. macOS <code>IOSurface</code> or Windows <code>D3D11Texture2D</code>). Hardware decoders only allocate a tiny fixed ring of surfaces (often 6–16 frames).
+          </p>
+          <p>
+            JavaScript's garbage collector has no idea that a tiny 64-byte JS wrapper holds a 3.1 MB VRAM surface hostage. Click <strong>"Simulate Leak"</strong> above to see unclosed surfaces pin slots red—in a real app, once every slot is pinned, <code>VideoDecoder</code> silently stops emitting frames forever!
+          </p>
+        </article>
+      </section>
+
+      <section class="ex-code-section">
+        <div class="ex-code-head">
+          <span>The Load-Bearing Code · Deterministic IDR Seek &amp; try/finally Surface Release</span>
+          <span>20 lines · W3C WebCodecs</span>
+        </div>
+        <pre class="ex-code-body"><span class="c">// 1. Rewind to nearest prior IDR keyframe (Chapter 01 seek rule)</span>
+<span class="k">let</span> idr = targetIdx;
+<span class="k">while</span> (idr &gt; 0 &amp;&amp; chunks[idr].type !== <span class="s">'key'</span>) idr--;
+
+<span class="k">const</span> decoder = <span class="k">new</span> VideoDecoder({
+  output(frame) {
+    <span class="h">try</span> {
+      <span class="k">if</span> (frame.timestamp === chunks[targetIdx].timestamp) {
+        ctx.drawImage(frame, 0, 0); <span class="c">// ◄ Paint only the exact target PTS</span>
+      }
+    } <span class="h">finally</span> {
+      <span class="h">frame.close()</span>; <span class="c">// ◄ ALWAYS release NV12 hardware surface, even on discarded warm-up frames!</span>
+    }
+  },
+  error(err) { console.error(err); },
+});
+decoder.configure(decoderConfig);
+<span class="k">for</span> (<span class="k">let</span> i = idr; i &lt;= targetIdx; i++) {
+  decoder.decode(<span class="k">new</span> EncodedVideoChunk(chunks[i]));
+}
+<span class="k">await</span> decoder.flush();</pre>
+      </section>
+
+      <div class="ex-pitfall">
+        <strong>Silent Trap · Ignoring <code>decodeQueueSize</code> Backpressure &amp; <code>codedWidth</code> vs <code>displayWidth</code></strong>
+        Feeding hundreds of chunks into <code>decoder.decode()</code> without checking <code>decoder.decodeQueueSize</code> balloons RAM and latency. Also note that hardware codecs pad video dimensions to 16-pixel macroblocks (e.g. <code>1920×1088</code> coded for <code>1920×1080</code> display)—always check <code>frame.displayWidth</code> / <code>frame.visibleRect</code> when cropping or sizing textures.
       </div>
+
+      <nav class="ex-next-strip">
+        <a class="ex-next-link" href="./01-mp4-box-inspector.html">
+          <span class="dir">← Previous in Ch. 01</span>
+          <span class="lbl">01 · ISO BMFF MP4 Byte-Map</span>
+        </a>
+        <a class="ex-back-monograph" href="../#story-ch1">Return to Ch. 01</a>
+        <a class="ex-next-link right" href="./06-worker-transferable.html">
+          <span class="dir">Next · Chapter 03 →</span>
+          <span class="lbl">06 · Worker Clone vs. Transferable</span>
+        </a>
+      </nav>
     </main>
 
     <script type="module">
       const canvas = document.getElementById('preview');
       const ctx = canvas.getContext('2d');
+      const gopCanvas = document.getElementById('gopTimeline');
+      const gctx = gopCanvas.getContext('2d');
+      const poolCanvas = document.getElementById('vramPool');
+      const pctx = poolCanvas.getContext('2d');
       const logEl = document.getElementById('log');
-      const lines = [];
-      const log = (s) => { lines.push(s); logEl.textContent = lines.slice(-18).join('\n'); };
 
+      const lines = [];
+      const log = (s) => { lines.push(s); logEl.textContent = lines.slice(-14).join('\n'); };
+
+      const POOL_SIZE = 8;
       let encodedChunks = [];
       let decoderConfig = null;
-      let stepIdx = 0;
+      let stepIdx = 22; // Start on a Delta frame inside GOP #2 so IDR rewind is immediately visible!
+      let activeIdr = 15;
       let totalDecoded = 0;
       let totalClosed = 0;
-      let maxQueue = 0;
+      let leakMode = false;
+      const leakedFrames = [];
+      let blockRects = [];
+
+      function drawGopTimeline() {
+        const W = gopCanvas.width, H = gopCanvas.height;
+        gctx.clearRect(0, 0, W, H);
+        blockRects = [];
+
+        const count = 30;
+        const padX = 18, gap = 4;
+        const bw = (W - padX * 2 - gap * (count - 1)) / count;
+
+        // Rewind arc from target back to IDR
+        if (stepIdx > activeIdr) {
+          const xIdr = padX + activeIdr * (bw + gap) + bw / 2;
+          const xTgt = padX + stepIdx * (bw + gap) + bw / 2;
+          gctx.strokeStyle = '#246850';
+          gctx.lineWidth = 1.8;
+          gctx.setLineDash([4, 3]);
+          gctx.beginPath();
+          gctx.moveTo(xTgt, 30);
+          gctx.quadraticCurveTo((xIdr + xTgt) / 2, 4, xIdr, 26);
+          gctx.stroke();
+          gctx.setLineDash([]);
+
+          const txt = `REWIND TO IDR #${activeIdr} → DECODE ${stepIdx - activeIdr + 1} FRAMES`;
+          gctx.font = '600 9.5px "IBM Plex Mono", monospace';
+          const tw = gctx.measureText(txt).width + 10;
+          const mx = (xIdr + xTgt) / 2;
+          gctx.fillStyle = '#faf7f1';
+          gctx.fillRect(mx - tw / 2, 5, tw, 15);
+          gctx.fillStyle = '#246850';
+          gctx.textAlign = 'center';
+          gctx.fillText(txt, mx, 16);
+          gctx.textAlign = 'left';
+        }
+
+        for (let i = 0; i < count; i++) {
+          const isKey = i === 0 || i === 15;
+          const inPath = i >= activeIdr && i <= stepIdx;
+          const isTarget = i === stepIdx;
+          const x = padX + i * (bw + gap);
+          const h = isKey ? 48 : 34;
+          const y = 80 - h;
+
+          let fill = isKey ? '#c88c3a' : '#d5cec0';
+          if (inPath && !isKey) fill = '#1f5673';
+          if (isTarget) fill = '#246850';
+
+          gctx.fillStyle = fill;
+          gctx.fillRect(x, y, bw, h);
+          if (isTarget) {
+            gctx.strokeStyle = '#171614';
+            gctx.lineWidth = 2;
+            gctx.strokeRect(x, y, bw, h);
+          }
+
+          gctx.fillStyle = isKey || inPath || isTarget ? '#faf7f1' : '#3a3731';
+          gctx.font = '600 9px "IBM Plex Mono", monospace';
+          gctx.textAlign = 'center';
+          gctx.fillText(isKey ? 'I' : 'P', x + bw / 2, y + 14);
+          gctx.fillStyle = '#6c665c';
+          gctx.font = '400 8.5px "IBM Plex Mono", monospace';
+          gctx.fillText(String(i), x + bw / 2, 95);
+          gctx.textAlign = 'left';
+
+          blockRects.push({ x, y: 24, w: bw, h: 74, idx: i });
+        }
+      }
+
+      function drawVramPool(flashActive = false) {
+        const W = poolCanvas.width, H = poolCanvas.height;
+        pctx.clearRect(0, 0, W, H);
+        const cols = 4, rows = 2, pad = 16, gap = 10;
+        const cw = (W - pad * 2 - gap * (cols - 1)) / cols;
+        const ch = 68;
+
+        for (let i = 0; i < POOL_SIZE; i++) {
+          const col = i % cols, row = Math.floor(i / cols);
+          const x = pad + col * (cw + gap);
+          const y = 22 + row * (ch + gap);
+          const pinned = i < leakedFrames.length;
+          const transient = !pinned && flashActive && i === leakedFrames.length;
+
+          pctx.fillStyle = pinned ? 'rgba(182,56,43,0.16)' : transient ? 'rgba(31,86,115,0.16)' : 'rgba(36,104,80,0.09)';
+          pctx.fillRect(x, y, cw, ch);
+          pctx.strokeStyle = pinned ? '#b6382b' : transient ? '#1f5673' : '#246850';
+          pctx.lineWidth = pinned ? 2 : 1.2;
+          pctx.strokeRect(x, y, cw, ch);
+
+          pctx.fillStyle = '#6c665c';
+          pctx.font = '600 9px "IBM Plex Mono", monospace';
+          pctx.fillText(`NV12 SLOT ${i}`, x + 8, y + 18);
+
+          pctx.fillStyle = pinned ? '#b6382b' : transient ? '#1f5673' : '#246850';
+          pctx.font = '600 10.5px "IBM Plex Mono", monospace';
+          pctx.fillText(pinned ? 'PINNED!' : transient ? 'DECODING' : 'FREE', x + 8, y + 40);
+
+          pctx.fillStyle = '#6c665c';
+          pctx.font = '400 8.5px "IBM Plex Mono", monospace';
+          pctx.fillText(pinned ? 'unclosed' : 'closed ✓', x + 8, y + 56);
+        }
+
+        const capY = 182;
+        const ratio = leakedFrames.length / POOL_SIZE;
+        pctx.fillStyle = '#3a3731';
+        pctx.font = '400 11px "IBM Plex Sans", sans-serif';
+        pctx.fillText(
+          leakedFrames.length === 0
+            ? 'All 8 NV12 surfaces returned immediately via finally { frame.close() }.'
+            : `${leakedFrames.length} of ${POOL_SIZE} hardware surfaces leaked! At 8/8, decoder stalls permanently.`,
+          pad,
+          capY,
+        );
+
+        // Pool pressure bar
+        pctx.fillStyle = '#ebe5d8';
+        pctx.fillRect(pad, capY + 12, W - pad * 2, 12);
+        pctx.fillStyle = ratio > 0.5 ? '#b6382b' : ratio > 0 ? '#96601a' : '#246850';
+        pctx.fillRect(pad, capY + 12, (W - pad * 2) * ratio, 12);
+
+        const mLeaked = document.getElementById('mLeaked');
+        mLeaked.textContent = `${leakedFrames.length} / ${POOL_SIZE}`;
+        mLeaked.className = `v ${leakedFrames.length === 0 ? 'ok' : 'warn'}`;
+        document.getElementById('poolState').textContent = leakedFrames.length === 0 ? 'HEALTHY' : `LEAKING (${leakedFrames.length}/${POOL_SIZE})`;
+        document.getElementById('btnFlushLeak').style.display = leakedFrames.length > 0 ? 'inline-block' : 'none';
+      }
 
       async function pickCodec() {
         for (const codec of ['avc1.42001f', 'vp09.00.31.08', 'vp8']) {
@@ -60,10 +308,43 @@
         throw new Error('No supported VideoEncoder codec in this browser.');
       }
 
+      function drawSyntheticSource(sctx, i) {
+        sctx.fillStyle = '#151412';
+        sctx.fillRect(0, 0, 640, 360);
+        // Subtle technical reticle grid
+        sctx.strokeStyle = 'rgba(244,240,232,0.08)';
+        sctx.lineWidth = 1;
+        for (let gx = 0; gx < 640; gx += 40) { sctx.beginPath(); sctx.moveTo(gx, 0); sctx.lineTo(gx, 360); sctx.stroke(); }
+        for (let gy = 0; gy < 360; gy += 40) { sctx.beginPath(); sctx.moveTo(0, gy); sctx.lineTo(640, gy); sctx.stroke(); }
+        // Concentric moving optical waves
+        const x = 96 + i * 15.5;
+        const y = 185 + Math.sin(i * 0.42) * 62;
+        for (let r = 1; r <= 4; r++) {
+          sctx.strokeStyle = r % 2 === 0 ? '#1f5673' : '#d6a45b';
+          sctx.lineWidth = 2.5;
+          sctx.beginPath();
+          sctx.arc(x, y, r * 18, 0, Math.PI * 2);
+          sctx.stroke();
+        }
+        const isKey = i === 0 || i === 15;
+        sctx.fillStyle = isKey ? '#d6a45b' : '#78c2a4';
+        sctx.fillRect(28, 24, isKey ? 124 : 138, 28);
+        sctx.fillStyle = '#151412';
+        sctx.font = '700 14px monospace';
+        sctx.fillText(isKey ? 'IDR KEYFRAME' : 'P-DELTA FRAME', 38, 43);
+
+        sctx.fillStyle = '#faf7f1';
+        sctx.font = '600 22px monospace';
+        sctx.fillText(`FRAME #${String(i).padStart(2, '0')}  ·  PTS ${(i * 33.33).toFixed(1)} ms`, 182, 45);
+      }
+
       async function runCycle() {
         lines.length = 0;
+        drawGopTimeline();
+        drawVramPool();
         if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') {
-          log('WebCodecs API (VideoEncoder/VideoDecoder) is unavailable in this browser.');
+          log('WebCodecs API unavailable in this browser — interactive GOP diagram remains active.');
+          drawSyntheticSource(ctx, stepIdx);
           return;
         }
 
@@ -88,56 +369,55 @@
         encoder.configure(encCfg);
 
         for (let i = 0; i < 30; i++) {
-          sctx.fillStyle = '#171614';
-          sctx.fillRect(0, 0, 640, 360);
-          sctx.strokeStyle = '#1f5673';
-          sctx.lineWidth = 3;
-          sctx.beginPath();
-          sctx.arc(100 + i * 15, 180 + Math.sin(i * 0.35) * 60, 44, 0, Math.PI * 2);
-          sctx.stroke();
-          sctx.fillStyle = '#f4f0e8';
-          sctx.font = '600 26px monospace';
-          sctx.fillText(`FRAME #${String(i).padStart(2, '0')} · ${i === 0 || i % 15 === 0 ? 'IDR' : 'DELTA'}`, 36, 56);
-
+          drawSyntheticSource(sctx, i);
           const vf = new VideoFrame(srcCanvas, { timestamp: i * 33_333, duration: 33_333 });
-          try {
-            encoder.encode(vf, { keyFrame: i % 15 === 0 });
-          } finally {
-            vf.close(); // Deterministic surface release!
-          }
+          try { encoder.encode(vf, { keyFrame: i % 15 === 0 }); } finally { vf.close(); }
         }
         await encoder.flush();
         encoder.close();
-        log(`2. Encoded ${encodedChunks.length} chunks (${encodedChunks.filter((c) => c.type === 'key').length} IDR keyframes).`);
+        log(`2. Encoded 30 access units into 2 Closed GOPs (IDR #0 and IDR #15).`);
 
-        const decCfg = decoderConfig ?? { codec: encCfg.codec, codedWidth: 640, codedHeight: 360 };
-        const decSupport = await VideoDecoder.isConfigSupported(decCfg);
-        log(`3. VideoDecoder.isConfigSupported("${decCfg.codec}") -> ${decSupport.supported}`);
-        stepIdx = 0;
         document.getElementById('btnStep').disabled = false;
-        await decodeUpTo(0);
+        document.getElementById('btnLeak').disabled = false;
+        await decodeUpTo(stepIdx);
       }
 
       async function decodeUpTo(targetIdx) {
-        if (!decoderConfig || encodedChunks.length === 0) return;
-        // Rewind to nearest prior IDR keyframe (Chapter 01 seek rule!)
+        stepIdx = targetIdx;
         let idr = targetIdx;
-        while (idr > 0 && encodedChunks[idr].type !== 'key') idr--;
+        while (idr > 0 && (encodedChunks[idr]?.type ?? (idr % 15 === 0 ? 'key' : 'delta')) !== 'key') idr--;
+        activeIdr = idr;
+        document.getElementById('mPath').textContent = `IDR #${idr} → #${targetIdx} (${targetIdx - idr + 1} decodes)`;
+        drawGopTimeline();
 
+        if (!decoderConfig || encodedChunks.length === 0) {
+          drawSyntheticSource(ctx, targetIdx);
+          return;
+        }
+
+        drawVramPool(true);
         const targetPts = encodedChunks[targetIdx].timestamp;
         const decoder = new VideoDecoder({
           output(frame) {
             totalDecoded++;
+            let keptForLeakDemo = false;
             try {
-              document.getElementById('mDims').textContent =
-                `${frame.codedWidth}×${frame.codedHeight} / ${frame.displayWidth}×${frame.displayHeight}`;
+              document.getElementById('mDims').textContent = `${frame.codedWidth}×${frame.codedHeight} / ${frame.displayWidth}×${frame.displayHeight}`;
               if (frame.timestamp === targetPts) {
                 ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-                log(`   Rendered frame #${targetIdx} (IDR rewind from #${idr}) · PTS=${frame.timestamp} us · format=${frame.format}`);
+                document.getElementById('frameMeta').textContent = `PTS ${frame.timestamp.toLocaleString()} us · ${frame.format || 'NV12'}`;
+                log(`Seek #${targetIdx}: rewound to IDR #${idr}, decoded ${targetIdx - idr + 1} frames, painted PTS=${frame.timestamp} us.`);
+                if (leakMode && leakedFrames.length < 6) {
+                  leakedFrames.push(frame); // Deliberate bounded leak demo (max 6 so browser stays safe)
+                  keptForLeakDemo = true;
+                  log(`  ⚠ LEAK DEMO: Skipped frame.close()! ${leakedFrames.length}/8 hardware slots now pinned.`);
+                }
               }
             } finally {
-              frame.close(); // Always close in finally!
-              totalClosed++;
+              if (!keptForLeakDemo) {
+                frame.close();
+                totalClosed++;
+              }
               document.getElementById('mFrames').textContent = `${totalDecoded} / ${totalClosed}`;
             }
           },
@@ -145,20 +425,38 @@
         });
         decoder.configure(decoderConfig);
         for (let i = idr; i <= targetIdx; i++) {
-          const c = encodedChunks[i];
-          decoder.decode(new EncodedVideoChunk(c));
-          maxQueue = Math.max(maxQueue, decoder.decodeQueueSize);
-          document.getElementById('mQueue').textContent = String(maxQueue);
+          decoder.decode(new EncodedVideoChunk(encodedChunks[i]));
         }
         await decoder.flush();
         decoder.close();
+        drawVramPool(false);
       }
 
-      document.getElementById('btnRun').addEventListener('click', () => void runCycle());
-      document.getElementById('btnStep').addEventListener('click', () => {
-        stepIdx = (stepIdx + 1) % Math.max(1, encodedChunks.length);
-        void decodeUpTo(stepIdx);
+      gopCanvas.addEventListener('click', (ev) => {
+        const r = gopCanvas.getBoundingClientRect();
+        const x = (ev.clientX - r.left) * (gopCanvas.width / r.width);
+        const hit = blockRects.find((b) => x >= b.x && x <= b.x + b.w);
+        if (hit) void decodeUpTo(hit.idx);
       });
+
+      document.getElementById('btnRun').addEventListener('click', () => void runCycle());
+      document.getElementById('btnStep').addEventListener('click', () => void decodeUpTo((stepIdx + 1) % 30));
+      document.getElementById('btnLeak').addEventListener('click', (ev) => {
+        leakMode = !leakMode;
+        ev.currentTarget.classList.toggle('active', leakMode);
+        ev.currentTarget.textContent = leakMode ? 'Leak Demo ACTIVE (Click frames to pin VRAM!)' : 'Simulate Leak (Skip frame.close())';
+      });
+      document.getElementById('btnFlushLeak').addEventListener('click', () => {
+        while (leakedFrames.length > 0) {
+          leakedFrames.pop().close();
+          totalClosed++;
+        }
+        document.getElementById('mFrames').textContent = `${totalDecoded} / ${totalClosed}`;
+        log('Closed all leaked VideoFrames — hardware VRAM pool fully recovered.');
+        drawVramPool(false);
+      });
+
+      void runCycle();
     </script>
   </body>
 </html>
