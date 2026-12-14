@@ -40,6 +40,7 @@
 
         <div class="ex-toolbar">
           <button id="btnStart" class="primary" type="button">Start Live GPU Profiler</button>
+          <button id="btnStepViz" type="button">Step Diagram (+1 Slot)</button>
           <label class="ex-slider-wrap">
             WGSL Compute Workload:
             <select id="selWork">
@@ -158,7 +159,12 @@ device.queue.submit([enc.finish()]);
 
       const RING = 3, STRIDE = 256;
       const samplesUs = [];
-      let slotStates = ['GPU WRITE', 'IN FLIGHT', 'MAP_READ'];
+      const slotReads = [0, 0, 0];
+      const slotLastUs = [0, 0, 0];
+      let vizPhase = 0;
+      let vizManual = false;
+      let lastVizTick = performance.now();
+      let lastTextTick = 0;
 
       const WGSL = `
         @group(0) @binding(0) var<storage, read_write> data: array<f32>;
@@ -175,38 +181,53 @@ device.queue.submit([enc.finish()]);
         }
       `;
 
-      function drawRing(activeSlot) {
+      function getSlotRole(slotIndex, phase) {
+        if (slotIndex === phase) return 'GPU WRITE';
+        if (slotIndex === (phase + 2) % RING) return 'IN FLIGHT';
+        return 'MAP_READ';
+      }
+
+      function drawRing(phase) {
         const W = ringCanvas.width, H = ringCanvas.height;
         rctx.clearRect(0, 0, W, H);
         const pad = 16, gap = 12;
-        const sw = (W - pad * 2 - gap * 2) / 3;
+        const sw = Math.floor((W - pad * 2 - gap * 2) / 3);
 
-        const stateColor = {
-          'GPU WRITE': '#1f5673',
-          'IN FLIGHT': '#96601a',
-          'MAP_READ': '#246850',
-          'IDLE': '#6c665c',
+        const roleStyle = {
+          'GPU WRITE': { col: '#1f5673', bg: 'rgba(31,86,115,0.11)', sub: 'Recording pass' },
+          'IN FLIGHT': { col: '#96601a', bg: 'rgba(150,96,26,0.09)', sub: 'GPU resolving' },
+          'MAP_READ':  { col: '#246850', bg: 'rgba(36,104,80,0.09)', sub: 'Async CPU read' },
         };
 
         for (let i = 0; i < 3; i++) {
           const x = pad + i * (sw + gap);
-          const st = slotStates[i];
-          const col = stateColor[st] || '#6c665c';
-          rctx.fillStyle = i === activeSlot ? 'rgba(31,86,115,0.10)' : '#f4f0e8';
-          rctx.fillRect(x, 18, sw, 90);
-          rctx.strokeStyle = col;
-          rctx.lineWidth = i === activeSlot ? 2.2 : 1.2;
-          rctx.strokeRect(x, 18, sw, 90);
+          const role = getSlotRole(i, phase);
+          const st = roleStyle[role];
+          const isWrite = i === phase;
 
-          rctx.fillStyle = col;
+          rctx.fillStyle = st.bg;
+          rctx.fillRect(x, 16, sw, 94);
+          rctx.strokeStyle = st.col;
+          rctx.lineWidth = isWrite ? 2 : 1.25;
+          rctx.strokeRect(x + 0.5, 16.5, sw - 1, 93);
+
+          rctx.fillStyle = st.col;
           rctx.font = '600 10.5px "IBM Plex Mono", monospace';
-          rctx.fillText(`SLOT ${i}`, x + 10, 38);
-          rctx.font = '600 11px "IBM Plex Mono", monospace';
-          rctx.fillText(st, x + 10, 62);
+          rctx.fillText(`SLOT ${i}`, x + 10, 35);
+
+          rctx.font = '600 11.5px "IBM Plex Mono", monospace';
+          rctx.fillText(role, x + 10, 54);
+
+          rctx.fillStyle = '#3a3731';
+          rctx.font = '400 9.5px "IBM Plex Mono", monospace';
+          rctx.fillText(`q[${i * 2},${i * 2 + 1}] · 0x${(i * 256).toString(16).padStart(3, '0')}`, x + 10, 74);
+
           rctx.fillStyle = '#6c665c';
           rctx.font = '400 9.5px "IBM Plex Mono", monospace';
-          rctx.fillText(`queries [${i * 2}, ${i * 2 + 1}]`, x + 10, 82);
-          rctx.fillText(`offset 0x${(i * 256).toString(16).padStart(3, '0')}`, x + 10, 98);
+          const statText = slotReads[i] > 0
+            ? `${slotLastUs[i].toFixed(0)} µs · #${slotReads[i]}`
+            : st.sub;
+          rctx.fillText(statText, x + 10, 94);
         }
 
         // 256-byte Resolve Buffer Memory Alignment Ruler
@@ -216,31 +237,34 @@ device.queue.submit([enc.finish()]);
         rctx.fillText('resolveBuf MEMORY LAYOUT (768 BYTES TOTAL · 256 B SPEC ALIGNMENT):', pad, ry - 8);
 
         const totalW = W - pad * 2;
-        const slotW = totalW / 3;
+        const slotW = Math.floor(totalW / 3);
         for (let i = 0; i < 3; i++) {
           const x = pad + i * slotW;
+          const role = getSlotRole(i, phase);
+          const col = roleStyle[role].col;
+
           // 16B active timestamp pair
-          rctx.fillStyle = i === activeSlot ? '#1f5673' : '#246850';
-          rctx.fillRect(x, ry, 28, 30);
+          rctx.fillStyle = col;
+          rctx.fillRect(x, ry, 30, 30);
           // 240B alignment padding
           rctx.fillStyle = '#ebe5d8';
-          rctx.fillRect(x + 28, ry, slotW - 32, 30);
+          rctx.fillRect(x + 30, ry, slotW - 34, 30);
           rctx.strokeStyle = '#bfb6a4';
           rctx.lineWidth = 1;
-          rctx.strokeRect(x, ry, slotW - 4, 30);
+          rctx.strokeRect(x + 0.5, ry + 0.5, slotW - 5, 29);
 
           rctx.fillStyle = '#faf7f1';
           rctx.font = '600 8.5px "IBM Plex Mono", monospace';
-          rctx.fillText('16B', x + 4, ry + 19);
+          rctx.fillText('16B', x + 5, ry + 19);
           rctx.fillStyle = '#6c665c';
           rctx.font = '400 9px "IBM Plex Mono", monospace';
-          rctx.fillText('240 B pad', x + 36, ry + 19);
+          rctx.fillText('240 B pad', x + 38, ry + 19);
           rctx.fillText(`0x${(i * 256).toString(16).padStart(3, '0')}`, x, ry + 45);
         }
 
         rctx.fillStyle = '#3a3731';
         rctx.font = '400 11px "IBM Plex Sans", sans-serif';
-        rctx.fillText('Only 16 bytes (begin + end u64) are copied to MAP_READ; zero frame stalls.', pad, 214);
+        rctx.fillText('Diagram paced smoothly (1 step / 0.7s) while hardware timestamps run at full VSync.', pad, 214);
       }
 
       function drawScope() {
@@ -314,11 +338,11 @@ device.queue.submit([enc.finish()]);
         document.getElementById('mSup').className = `v ${hasTs ? 'ok' : 'warn'}`;
         if (!adapter || !hasTs) {
           logEl.textContent = 'Adapter does not expose "timestamp-query" (Chrome/Edge 113+ required). Ring diagram animates conceptually without fabricating GPU timings.';
-          let demoTick = 0;
           setInterval(() => {
-            demoTick = (demoTick + 1) % 3;
-            slotStates = [0, 1, 2].map((i) => (i === demoTick ? 'GPU WRITE' : i === (demoTick + 2) % 3 ? 'MAP_READ' : 'IN FLIGHT'));
-            drawRing(demoTick);
+            if (vizManual) return;
+            vizPhase = (vizPhase + 1) % RING;
+            document.getElementById('ringTick').textContent = `SLOT ${vizPhase} WRITING (0x${(vizPhase * 256).toString(16).padStart(3, '0')})`;
+            drawRing(vizPhase);
           }, 900);
           return;
         }
@@ -346,7 +370,7 @@ device.queue.submit([enc.finish()]);
         document.getElementById('btnStart').disabled = true;
         logEl.textContent = 'Live 3-slot non-blocking GPUQuerySet ring active! Switch the WGSL Compute Workload dropdown to see hardware microseconds jump live.';
 
-        function frame() {
+        function frame(now) {
           const mult = Number(document.getElementById('selWork').value);
           device.queue.writeBuffer(uBuf, 0, new Uint32Array([mult, 0, 0, 0]));
 
@@ -368,27 +392,39 @@ device.queue.submit([enc.finish()]);
           }
           device.queue.submit([enc.finish()]);
 
+          // Advance the visual ring diagram calmly (every 700 ms) so slots never shimmer at 60-120 Hz
+          if (!vizManual && now - lastVizTick >= 700) {
+            lastVizTick = now;
+            vizPhase = (vizPhase + 1) % RING;
+            document.getElementById('ringTick').textContent = `SLOT ${vizPhase} WRITING (0x${(vizPhase * 256).toString(16).padStart(3, '0')})`;
+            drawRing(vizPhase);
+          }
+
           if (slot >= 0) {
             inFlight[slot] = true;
-            slotStates[slot] = 'GPU WRITE';
-            document.getElementById('ringTick').textContent = `SLOT ${slot} WRITING (0x${(slot * 256).toString(16).padStart(3, '0')})`;
-            drawRing(slot);
             const b = readBufs[slot];
             b.mapAsync(GPUMapMode.READ)
               .then(() => {
-                slotStates[slot] = 'MAP_READ';
                 const raw = new BigUint64Array(b.getMappedRange());
                 const deltaUs = Math.max(0, Number(raw[1] - raw[0]) / 1000);
                 b.unmap();
                 inFlight[slot] = false;
                 reads++;
+                slotReads[slot]++;
+                slotLastUs[slot] = deltaUs;
                 const ms = deltaUs / 1000;
                 emaMs = emaMs === null ? ms : emaMs * 0.85 + ms * 0.15;
                 samplesUs.push(deltaUs);
                 if (samplesUs.length > 90) samplesUs.shift();
-                document.getElementById('mGpu').textContent = `${emaMs.toFixed(3)} ms`;
-                document.getElementById('mRaw').textContent = `${deltaUs.toFixed(0)} µs`;
-                document.getElementById('mReads').textContent = String(reads);
+
+                const tNow = performance.now();
+                if (tNow - lastTextTick >= 140) {
+                  lastTextTick = tNow;
+                  document.getElementById('mGpu').textContent = `${emaMs.toFixed(3)} ms`;
+                  document.getElementById('mRaw').textContent = `${deltaUs.toFixed(0)} µs`;
+                  document.getElementById('mReads').textContent = String(reads);
+                  if (vizManual) drawRing(vizPhase);
+                }
                 drawScope();
               })
               .catch(() => { inFlight[slot] = false; });
@@ -399,6 +435,12 @@ device.queue.submit([enc.finish()]);
       }
 
       document.getElementById('btnStart').addEventListener('click', () => void startProfiler());
+      document.getElementById('btnStepViz').addEventListener('click', () => {
+        vizManual = true;
+        vizPhase = (vizPhase + 1) % RING;
+        document.getElementById('ringTick').textContent = `MANUAL · SLOT ${vizPhase} WRITING (0x${(vizPhase * 256).toString(16).padStart(3, '0')})`;
+        drawRing(vizPhase);
+      });
       void startProfiler();
     </script>
   </body>
