@@ -1115,7 +1115,7 @@ decoder.configure(avccConfig);
 
 // Rewind via stss to nearest Closed-GOP IDR (#90) and decode forward in DTS wire order
 const idrIdx = findPrevSyncSample(stss, 126); // -> 90 (t = 3.00 s)
-for (let i = idrIdx; i <= 126; i++) {
+for (let i = idrIdx; i <= 127; i++) {         // Includes P #127 (DTS precedes B #126)
   decoder.decode(sliceSampleFromMdat(mdat, stbl, i));
 }
 await decoder.flush(); // Drains DPB reorder buffer so B #126 is guaranteed emitted!`,
@@ -1622,18 +1622,19 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h1 class="story-title">How Video Actually Works Inside a Web Browser</h1>
 
           <p class="story-lead">
-            From compressed MP4 bytes, YUV planes, A/V clocks, Web Workers, and WebGPU command queues —
-            to a live 120 fps multi-model vision engine running on your own GPU.
+            Tracing one frame from compressed MP4 bytes, YUV planes, hardware clocks, Web Workers, and WebGPU command queues —
+            to a live 120 fps vision pipeline running on your own GPU.
           </p>
 
           <div class="story-prose" style="margin-top: 24px;">
             <p>
-              Most web developers treat <code>&lt;video&gt;</code> as a black box: point it at a URL, press play, and move on.
-              The moment you try to scrub frame-accurately, process live camera pixels, export video, or run real-time computer vision, everything freezes to 14 fps, audio drifts, and tabs stall silently without throwing an error.
+              For ordinary playback, <code>&lt;video&gt;</code> conceals an intricate machine behind a single tag: point it at a URL, press play, and the browser handles the rest out of sight.
+              The moment you try to scrub to an exact frame, feed live camera pixels into a shader, export an edited movie, or run local computer vision at display rate, that abstraction breaks open — frames stall, audio drifts out of step, and GPU memory fills without raising a JavaScript error.
             </p>
             <p>
-              This guide is split into two parts. <strong>Part I (Chapters 01–05)</strong> is completely general — everything you need to understand how modern browsers decode, synchronize, move, compute, and re-encode video.
-              <strong>Part II (Chapters 06–10)</strong> applies those exact principles inside <strong>Kinoform</strong>, with live WebGPU demos running on your hardware right inside the page.
+              Nothing happening inside the tab is mysterious; it is a physical pipeline of container tables, hardware decoder pools, quartz clocks, thread boundaries, and GPU queues.
+              <strong>Part I (Chapters 01–05)</strong> maps that universal machinery in full, following a single frame journey from its first byte on disk back out to an encoded file or network wire.
+              <strong>Part II (Chapters 06–10)</strong> wires those same primitives into <strong>Kinoform</strong>, running live WebGPU shaders and neural models directly on your hardware inside this page.
             </p>
           </div>
         </header>
@@ -1642,7 +1643,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <span class="story-act-kicker">PART I · BROWSER FOUNDATIONS</span>
           <h2 class="story-act-title">The Browser Video Machine</h2>
           <p class="story-act-desc">
-            Universal architecture shared by every modern browser tab — containers, hardware surfaces, clocks, threads, GPU queues, and outbound encoding.
+            Before pixels reach a screen — or leave the browser again — every frame moves through five physical stages inside the tab: the container and hardware surface, the presentation clocks, the thread boundary, the GPU command queue, and the outbound encoder. Follow one frame along that path, starting at byte zero.
           </p>
         </div>
 
@@ -1655,30 +1656,29 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            The single most useful mental model for browser video is also the most counterintuitive:
-            a video file is <strong>not</strong> a stack of PNGs waiting for JavaScript to read, and even a decoded frame is <strong>not</strong> an array of RGB pixels.
+            A video file is <strong>not</strong> a stack of finished images waiting for JavaScript to read, and even a freshly decoded frame is <strong>not</strong> an array of red, green, and blue pixels.
           </p>
 
           <p>
-            Do the arithmetic once and you will see why. A single 1080p RGBA image is
-            <code>1920 × 1080 × 4 = 8.29 MB</code>. At <code>60 fps</code>, uncompressed video requires
-            <strong>498 MB/s</strong> (~4 Gbps) — one minute would consume <strong>30 GB</strong> of disk and saturate a gigabit network four times over.
-            To make video playable at all, every browser routes it through a strict chain of representations — and almost every painful video bug happens when you mistake one layer for another.
+            One piece of arithmetic explains why. A single uncompressed 1080p RGBA image occupies
+            <code>1920 × 1080 × 4 = 8.29 MB</code>. At <code>60 fps</code>, raw pixels demand
+            <strong>498 MB/s</strong> (~4 Gbps) — one minute would fill <strong>30 GB</strong> of disk and saturate a gigabit link four times over.
+            Video becomes tractable only because the browser moves each frame through a strict chain of compressed, subsampled, and GPU-resident representations. Most browser video failures happen right where code mistakes one layer for another.
           </p>
 
           <h3 class="story-h3">1. Following One File From Byte 0 to <code>t = 4.20 s</code></h3>
 
           <p>
-            To see how a video file actually works without drowning in acronyms, trace one concrete moment: you open a 10-second, 30 fps <code>clip.mp4</code> (<code>14.8 MB</code>) in a browser, press Play, and drag the scrubber straight to <strong><code>t = 4.20 s</code></strong> (frame <code>#126</code>).
+            To watch those layers work together in sequence, follow one concrete moment: you open a 10-second, 30 fps, <code>14.8 MB</code> file named <code>clip.mp4</code> in a browser, press Play, and drag the scrubber straight to <strong><code>t = 4.20 s</code></strong>, which lands on frame <code>#126</code>.
           </p>
 
           <p>
             <strong>Step 1 — Byte 0 and the O(1) skip.</strong>
-            An MP4 file (<code>ISO BMFF</code>) is not a stream of images; it is a recursive tree of self-describing <strong>boxes (“atoms”)</strong>. Every single box starts with an <strong>8-byte big-endian header</strong>: a 4-byte unsigned <code>size</code> followed by a 4-byte ASCII <code>FourCC</code> name. When the browser reads bytes <code>0..7</code> of <code>clip.mp4</code>, it sees <code>size = 32</code>, <code>type = 'ftyp'</code> — a tiny header declaring the shipping-crate brand. At byte <code>32</code>, the next 8 bytes announce <code>type = 'mdat'</code> with <code>size = 14,800,000</code> (if a payload exceeds 4 GiB, <code>size === 1</code> signals an extra 8-byte <code>uint64 largesize</code>). That <code>mdat</code> box holds 99.8% of the file’s compressed video and audio packets, yet the browser cannot decode a single byte of it without an index. Because the box header declares its own length up front, the parser skips all 14.8 MB in <strong>one pointer jump</strong> (<code>pos += size</code>) to land on byte <code>14,800,032</code>: the <strong><code>moov</code></strong> table of contents.
+            An MP4 file built to the <code>ISO BMFF</code> specification is a recursive tree of self-describing <strong>boxes</strong>, historically called atoms. Every box opens with an <strong>8-byte big-endian header</strong>: a 4-byte unsigned <code>size</code> followed by a 4-byte ASCII <code>FourCC</code> name. Reading bytes <code>0..7</code> of <code>clip.mp4</code> reveals <code>size = 32</code> and <code>type = 'ftyp'</code>, a small placard declaring the container brand. At byte <code>32</code>, the next 8 bytes announce <code>type = 'mdat'</code> with <code>size = 14,800,000</code>. That <code>mdat</code> box holds 99.8% of the file’s compressed video and audio packets, yet the browser cannot decode a single byte of it without an index. Because the box header states its own length up front, the parser skips all 14.8 MB in a single <code>O(1)</code> addition — <code>pos += size</code> — and lands straight on byte <code>14,800,032</code>: the <strong><code>moov</code></strong> table of contents.
           </p>
 
           <p>
-            That single jump explains two real-world browser mysteries immediately. First, because encoders do not know every frame’s final byte length until encoding finishes, most default to writing <code>moov</code> at the <em>end</em> of the file — forcing browsers to pause and issue an extra HTTP Range request to the tail before decoding frame 1. Remuxing with <code>-movflags +faststart</code> moves <code>moov</code> ahead of <code>mdat</code> (shifting every byte offset inside it forward by <code>sizeof(moov)</code>) so playback starts on the very first HTTP response. Second, live streaming (MSE / HLS / DASH) and crash-safe recorders cannot wait for a global index at all, so they use <strong>fragmented MP4 (<code>fMP4</code>)</strong>: a tiny <code>init moov</code> followed by self-contained <code>moof</code> + <code>mdat</code> chapters.
+            That single jump explains two familiar playback behaviors right away. First, because an encoder does not know every frame’s final byte length until the pass finishes, most encoders write <code>moov</code> at the <em>end</em> of the file, forcing the browser to pause and fire a second HTTP Range request to the tail before decoding frame 1. Remuxing with <code>-movflags +faststart</code> moves <code>moov</code> ahead of <code>mdat</code> and shifts every chunk offset inside <code>moov</code>’s <code>stco</code>/<code>co64</code> tables forward by <code>sizeof(moov)</code>, so playback begins on the initial HTTP response. Second, live streaming formats such as MSE, HLS, and DASH — along with crash-safe recorders — cannot wait for a global index at all, so they emit <strong>fragmented MP4 (<code>fMP4</code>)</strong>: a compact <code>init moov</code> followed by self-contained <code>moof</code> and <code>mdat</code> chapters.
           </p>
 
           <figure class="story-diagram-card">
@@ -1692,7 +1692,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <!-- BAND 1: Literal 8-Byte Hex Ruler -->
               <text x="18" y="20" class="dg-eyebrow" fill="#1f5673">PLATE 1.1 · LITERAL 8-BYTE BOX HEADER (AT BYTE 32) &amp; THE O(1) SKIP</text>
 
-              <!-- Bytes 0..3: Big-endian uint32 size = 0x00E1D4C0 (14,800,000) -->
+              <!-- Bytes 0..3: Big-endian uint32 size = 0x00E1D480 (14,800,000) -->
               <rect x="18" y="34" width="44" height="34" rx="2" fill="rgba(150,96,26,0.12)" stroke="#96601a" />
               <text x="40" y="55" text-anchor="middle" class="dg-title" fill="#96601a">00</text>
               <rect x="66" y="34" width="44" height="34" rx="2" fill="rgba(150,96,26,0.12)" stroke="#96601a" />
@@ -1700,7 +1700,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <rect x="114" y="34" width="44" height="34" rx="2" fill="rgba(150,96,26,0.12)" stroke="#96601a" />
               <text x="136" y="55" text-anchor="middle" class="dg-title" fill="#96601a">D4</text>
               <rect x="162" y="34" width="44" height="34" rx="2" fill="rgba(150,96,26,0.12)" stroke="#96601a" />
-              <text x="184" y="55" text-anchor="middle" class="dg-title" fill="#96601a">C0</text>
+              <text x="184" y="55" text-anchor="middle" class="dg-title" fill="#96601a">80</text>
 
               <!-- Bytes 4..7: ASCII FourCC 'm''d''a''t' -->
               <rect x="218" y="34" width="44" height="34" rx="2" fill="rgba(102,68,120,0.12)" stroke="#664478" />
@@ -1766,7 +1766,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <text x="716" y="276" class="dg-sub" fill="#96601a">MSE / HLS / live</text>
             </svg>
             <figcaption>
-              Reading bytes <code>32..39</code> reveals <code>0x00E1D4C0</code> (14.8 MB) and <code>'mdat'</code> — letting the parser skip the entire video payload in one addition to locate <code>moov</code>.
+              Reading bytes <code>32..39</code> reveals <code>0x00E1D480</code> (14.8 MB) and <code>'mdat'</code> — letting the parser skip the entire video payload in one addition to locate <code>moov</code>.
             </figcaption>
           </figure>
 
@@ -1774,12 +1774,15 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <p>
             <strong>Step 2 — Inside <code>moov</code>: checking the silicon and resolving <code>t = 4.20 s</code>.</strong>
-            Once the browser loads those 18 KB of <code>moov</code>, it opens a nested tree of child boxes: a global movie header (<code>mvhd</code>) plus one <code>trak</code> box per interleaved stream (here, a 48 kHz AAC audio track and our 30 fps video track). Drilling down the video track (<code>trak → mdia → minf → stbl</code>) lands on the <strong>Sample Table</strong>, where four compact tables answer every question needed to decode <code>t = 4.20 s</code>:
+            Once the browser fetches those 18 KB of <code>moov</code>, it walks a nested tree of child boxes: a global movie header, <code>mvhd</code>, followed by one <code>trak</code> box per interleaved stream — here, a 48 kHz AAC audio track and our 30 fps video track. Drilling down the video path through <code>trak → mdia → minf → stbl</code> reaches the <strong>Sample Table</strong>, where compact lookup tables answer every question needed to decode <code>t = 4.20 s</code>.
           </p>
 
           <p>
-            First, <strong><code>stsd → avc1 → avcC</code></strong> settles the #1 confusion in browser video: <strong>container ≠ codec</strong>. The <code>.mp4</code> envelope knows nothing about pixels — it could just as easily wrap H.264 (<code>avc1</code>), HEVC (<code>hvc1</code>), AV1 (<code>av01</code>), or VP9 (<code>vp09</code>). That is why <code>canPlayType('video/mp4')</code> lies. Inside <code>stsd</code> sits the exact <strong>codec profile, level, and bit-depth string</strong> that OS hardware silicon actually checks (<code>avc1.640028</code> is 8-bit H.264 High Profile Level 4.0 and decodes in hardware almost everywhere; 10-bit <code>avc1.6E0028</code> is rejected by many hardware decoders), alongside the <code>avcC</code> setup headers — <strong><code>SPS</code></strong> (dimensions, <code>4:2:0</code> chroma, bit depth, reference-frame limit) and <strong><code>PPS</code></strong> (entropy/quantization rules) — required to configure the decoder chip before frame 1.
-            Next, <strong><code>stts</code> + <code>ctts</code></strong> convert our scrub time <code>t = 4.20 s</code> into <strong>frame <code>#126</code></strong>. Then <strong><code>stss</code></strong> (the sync table) reveals that frame <code>#126</code> is <em>not</em> an independent keyframe — the nearest preceding sync point is <strong><code>IDR #90</code></strong> (<code>t = 3.00 s</code>). Finally, <strong><code>stsc</code> + <code>stsz</code> + <code>stco</code></strong> (or 64-bit <code>co64</code>) turn frames <code>#90..#126</code> into exact <code>(byteOffset, byteLength)</code> slices inside <code>mdat</code>.
+            First, <strong><code>stsd → avc1 → avcC</code></strong> draws the bright line between a container and the codec inside it. The <code>.mp4</code> envelope knows nothing about pixel compression — it can wrap H.264 (<code>avc1</code>), HEVC (<code>hvc1</code>), AV1 (<code>av01</code>), or VP9 (<code>vp09</code>) interchangeably, which is why probing only <code>canPlayType('video/mp4')</code> tells you almost nothing. Inside <code>stsd</code> sits the exact <strong>codec profile, level, and bit-depth string</strong> that OS hardware silicon inspects: <code>avc1.640028</code> names 8-bit H.264 High Profile Level 4.0 and decodes in hardware nearly everywhere, whereas 10-bit <code>avc1.6E0028</code> is turned away by many hardware decoders. Alongside that tag, the <code>avcC</code> box holds the out-of-band setup headers required to configure the decoder chip before frame 1: the <strong><code>SPS</code></strong>, which declares frame dimensions, <code>4:2:0</code> chroma subsampling, bit depth, and the reference-frame limit, and the <strong><code>PPS</code></strong>, which configures entropy coding and quantization rules.
+          </p>
+
+          <p>
+            With the decoder configured, the timing and byte tables resolve our scrub target. First, <strong><code>stts</code></strong> and <strong><code>ctts</code></strong> map <code>t = 4.20 s</code> onto <strong>frame <code>#126</code></strong>. Next, the sync table <strong><code>stss</code></strong> reveals that frame <code>#126</code> cannot stand alone — the nearest preceding keyframe is <strong><code>IDR #90</code></strong> at <code>t = 3.00 s</code>. Finally, <strong><code>stsc</code></strong>, <strong><code>stsz</code></strong>, and <strong><code>stco</code></strong> (or 64-bit <code>co64</code>) turn frames <code>#90..#126</code> into exact <code>(byteOffset, byteLength)</code> slices inside <code>mdat</code>.
           </p>
 
           <figure class="story-diagram-card">
@@ -1871,7 +1874,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <p>
             <strong>Step 3 — Handing packets to silicon (<code>AVCC</code> vs. <code>Annex B</code>).</strong>
-            Now the demuxer slices compressed <strong>NAL units</strong> out of <code>mdat</code> (100×–300× smaller than raw pixels) and hands them to <code>VideoDecoder</code>. Right across this boundary sits the #1 WebCodecs integration bug. Because MP4 already has a <code>moov</code> box to store <code>SPS</code> and <code>PPS</code> once, MP4 strips those headers out of the video payload and prefixes each NAL in <code>mdat</code> with a 4-byte length (<strong>AVCC format</strong>) — meaning you <em>must</em> pass <code>avcC</code> via <code>VideoDecoderConfig.description</code>. Raw streams and live WebRTC have no <code>moov</code> crate at all, so they delimit NALs with <code>0x00000001</code> start codes and repeat <code>SPS/PPS</code> inline before every keyframe (<strong>Annex B format</strong>), requiring you to <em>omit</em> <code>description</code>. Feed one format with the other’s config and the decoder fails silently or throws <code>EncodingError</code>.
+            Now the demuxer slices compressed <strong>NAL units</strong> out of <code>mdat</code> — 100× to 300× smaller than raw pixels — and hands them to <code>VideoDecoder</code>. A sharp wire-format split sits directly across this boundary. Because MP4 already keeps <code>SPS</code> and <code>PPS</code> inside <code>moov</code>, it strips them from the video payload and prefixes each NAL in <code>mdat</code> with a 4-byte length in <strong>AVCC format</strong>, so you <em>must</em> supply <code>avcC</code> via <code>VideoDecoderConfig.description</code>. Raw bitstreams and live WebRTC feeds have no <code>moov</code> crate at all; instead, they delimit NALs with <code>0x00000001</code> start codes and repeat <code>SPS</code> and <code>PPS</code> inline before every keyframe in <strong>Annex B format</strong>, requiring you to <em>omit</em> <code>description</code>. Pair AVCC bytes with an Annex B configuration — or the reverse — and the decoder rejects the stream with <code>EncodingError</code> or halts without emitting frames.
           </p>
 
           <figure class="story-diagram-card">
@@ -1952,12 +1955,12 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </figure>
 
           <p>
-            <strong>Step 4 — Why <code>t = 4.20 s</code> triggers 36 hidden decodes (GOP, <code>IDR</code> &amp; <code>DTS ≠ PTS</code>).</strong>
-            Look back at the right column of Plate 1.2: frame <code>#126</code> is a tiny <code>7 KB</code> <strong>B-frame</strong> — it stores only bi-directional motion residuals referencing both past frames and future frame <code>P #127</code>. The hardware decoder cannot conjure frame <code>#126</code> out of thin air. It jumps back to <strong><code>IDR #90</code></strong> — an <strong>Instantaneous Decoder Refresh</strong> keyframe, the only frame guaranteed to flush the hardware <strong>Decoded Picture Buffer (DPB)</strong> so nothing after it reaches backwards across the cut (unlike an open-GOP plain <code>I</code>-frame, where trailing B-frames still depend on frames before the cut). Starting at <code>IDR #90</code>, the silicon silently decodes 36 ancestor frames in <strong>wire/decode order (DTS)</strong> — decoding <code>P #127</code> <em>before</em> <code>B #125</code> and <code>B #126</code>, which costs <code>33–133 ms</code> of DPB reorder delay (the exact reason WebRTC and cloud gaming strip B-frames so <code>DTS == PTS</code>) — discarding frames <code>#90..#125</code> until frame <code>#126</code> finally emerges.
+            <strong>Step 4 — Why <code>t = 4.20 s</code> triggers 37 hidden decodes (GOP, <code>IDR</code> &amp; <code>DTS ≠ PTS</code>).</strong>
+            Look back at the right column of Plate 1.2: frame <code>#126</code> is a <code>7 KB</code> <strong>B-frame</strong> storing only bi-directional motion residuals that reference both earlier frames and future frame <code>P #127</code>, so the decoder cannot reconstruct it in isolation. Instead, hardware rewinds to <strong><code>IDR #90</code></strong> — an <strong>Instantaneous Decoder Refresh</strong> keyframe and the only boundary guaranteed to flush the <strong>Decoded Picture Buffer (DPB)</strong> so nothing after it reaches back across the cut. An open-GOP plain <code>I</code>-frame provides no such wall, leaving trailing B-frames free to reference frames from the previous GOP. Starting at <code>IDR #90</code>, the silicon decodes 37 preceding frames in wire decode order (<strong>DTS</strong>) — <code>#90..#124</code>, <code>P #127</code>, and <code>B #125</code> — discarding them before frame <code>#126</code> emerges. Because <code>P #127</code> must decode <em>before</em> <code>B #125</code> and <code>B #126</code> reach presentation time (<strong>PTS</strong>), B-frame reordering adds <code>33–133 ms</code> of DPB latency — the reason WebRTC and cloud gaming strip B-frames so that <code>DTS == PTS</code>.
           </p>
 
           <figure class="story-diagram-card">
-            <svg class="story-svg-diagram" viewBox="0 0 840 228" role="img" aria-label="Side-by-side seek timeline comparing a Closed-GOP IDR DPB flush wall with 36 hidden decodes against an Open-GOP plain I-frame where B91 reaches backwards to P89">
+            <svg class="story-svg-diagram" viewBox="0 0 840 228" role="img" aria-label="Side-by-side seek timeline comparing a Closed-GOP IDR DPB flush wall with 37 hidden wire-order decodes against an Open-GOP plain I-frame where B91 reaches backwards to P89">
               <defs>
                 <marker id="kf-arr-ch1-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                   <path d="M0 1 L9 5 L0 9 Z" fill="#246850" />
@@ -2008,7 +2011,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               <path d="M144 150 Q210 176, 270 152" class="dg-wire" stroke="#246850" marker-end="url(#kf-arr-ch1-g)" />
               <path d="M350 150 Q316 174, 282 152" class="dg-wire" stroke="#1f5673" stroke-dasharray="3 2" marker-end="url(#kf-arr-ch1-b)" />
 
-              <text x="32" y="200" class="dg-sub">✓ 0 refs cross IDR wall — decode #90..#125, emit B₁₂₆.</text>
+              <text x="32" y="200" class="dg-sub">✓ 0 refs cross IDR wall — decode #90..#125 &amp; P₁₂₇, emit B₁₂₆.</text>
 
               <!-- Right Card: Open-GOP Plain I-Frame -->
               <rect x="428" y="34" width="394" height="182" rx="2" class="dg-box" stroke="#b6382b" />
@@ -2072,47 +2075,36 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">2. Decoded Video Isn’t RGB — It’s YUV 4:2:0 (NV12)</h3>
 
           <p>
-            At last, after decoding frames <code>#90</code> through <code>#125</code> in wire order and discarding them, hardware silicon (Apple VideoToolbox, Windows Media Foundation, or Linux VAAPI) hands back frame <code>#126</code> for <code>t = 4.20 s</code>. You might think we have finally reached an array of RGB pixels — we still haven’t. The decoder writes planar or semi-planar <strong>YUV 4:2:0</strong> (usually <code>NV12</code>):
+            At last, after decoding and discarding frames <code>#90</code> through <code>#125</code> plus <code>P #127</code> in wire order, hardware silicon — Apple VideoToolbox, Windows Media Foundation, or Linux VAAPI — hands back frame <code>#126</code> for <code>t = 4.20 s</code>. Even now, we have not reached an array of RGB pixels. The decoder writes <strong>YUV 4:2:0</strong>, usually in semi-planar <code>NV12</code> layout, built directly around a quirk of the human retina. Because our eyes pack far more luminance receptors than color receptors, the frame keeps a full <code>1920×1080</code> monochrome brightness plane, <strong>Y (Luma)</strong>, at <code>2.07 MB</code>, while sampling its two color-difference planes, <strong>U and V (Chroma)</strong>, at half width and half height — <code>960×540</code> each, or <code>1.04 MB</code> combined.
           </p>
 
-          <ul class="story-list">
-            <li>
-              <strong>Y (Luma) at 100% resolution:</strong> a full <code>1920×1080</code> monochrome brightness plane (<code>2.07 MB</code>).
-            </li>
-            <li>
-              <strong>U &amp; V (Chroma) at 25% samples:</strong> two half-width, half-height color-difference planes at <code>960×540</code> (<code>1.04 MB</code> combined).
-            </li>
-          </ul>
-
           <p>
-            Human vision has far more brightness receptors than color receptors, so quartering chroma resolution looks virtually identical while shrinking every frame from <code>4.0 B/px</code> (<code>8.29 MB</code>) to <code>1.5 B/px</code> (<code>3.11 MB</code>) — <strong>62% less GPU memory</strong> before a single shader runs.
-            Video also tags its color matrix (<code>BT.709</code> for HD, <code>BT.601</code> for SD, <code>BT.2020</code> for HDR) and value range: broadcast and web video normally use <strong>TV Limited Range (16–235)</strong> — a legacy of analog headroom/footroom — rather than <strong>Full Range (0–255)</strong>. Read a limited-range buffer with a naive full-range formula and true black washes out into muddy gray.
-            Click through the interactive GOP decode chain (Tab 1) and NV12 plane decomposition (Tab 2) below:
+            To human vision, quartering chroma resolution looks virtually indistinguishable from full RGB while shrinking every frame from <code>4.0 B/px</code> (<code>8.29 MB</code>) down to <code>1.5 B/px</code> (<code>3.11 MB</code>) — <strong>62% less GPU memory</strong> before a single shader executes. Every stream also tags its color matrix — <code>BT.709</code> for HD, <code>BT.601</code> for SD, or <code>BT.2020</code> for HDR — along with its value range. Broadcast and web video normally encode in <strong>TV Limited Range (16–235)</strong>, an artifact of analog signal headroom and footroom, rather than <strong>Full Range (0–255)</strong>; read a limited-range buffer with a full-range formula and true black washes into muddy gray. Inspect the GOP decode chain in Tab 1 and the NV12 plane decomposition in Tab 2 below:
           </p>
 
           <div data-sim-host="frame-anatomy"></div>
 
-          <h3 class="story-h3">3. Where a VideoFrame Actually Lives — and Two Silent Traps</h3>
+          <h3 class="story-h3">3. Where a VideoFrame Actually Lives — and Two Hardware Traps</h3>
 
           <p>
-            When the hardware decoder finishes a frame, that <code>NV12</code> image stays parked inside an <strong>OS-managed GPU surface</strong> (<code>IOSurface</code> on macOS, <code>D3D11Texture2D</code> on Windows, <code>DMA-BUF</code> on Linux).
+            When the hardware decoder finishes a frame, that <code>NV12</code> image stays parked inside an <strong>OS-managed GPU surface</strong>: an <code>IOSurface</code> on macOS, a <code>D3D11Texture2D</code> on Windows, or a <code>DMA-BUF</code> on Linux.
             JavaScript receives a <code>VideoFrame</code> — a ~100-byte wrapper handle pointing at that surface, <em>not</em> a <code>Uint8Array</code> on the JS heap.
           </p>
 
           <div class="story-callout">
             <p>
-              <strong>Trap 1 — The silent tab freeze (<code>videoFrame.close()</code>).</strong>
-              Hardware decoders own a small fixed pool of OS memory surfaces (often only 8–20 frames deep). Because V8’s garbage collector only sees the tiny 100-byte JS wrapper — not the 3 MB GPU surface pinned behind it — GC feels zero memory pressure. Forget to call <code>videoFrame.close()</code> explicitly and the pool fills up; the browser quietly stops delivering frames without throwing an exception.
+              <strong>Trap 1 — Pool exhaustion (<code>videoFrame.close()</code>).</strong>
+              Hardware decoders own a small, fixed pool of OS memory surfaces, often only 8–20 frames deep. Because V8’s garbage collector sees only the tiny ~100-byte JS wrapper rather than the 3 MB GPU surface pinned behind it, GC feels zero memory pressure. Fail to call <code>videoFrame.close()</code> explicitly and the pool fills; once every slot is held, the browser stops delivering frames without throwing an exception.
             </p>
             <p>
               <strong>Trap 2 — The 500 MB/s host readback detour &amp; expiring handles.</strong>
-              Calling <code>ctx2d.drawImage()</code> + <code>getImageData()</code> forces the GPU to convert <code>NV12 → RGBA</code>, drain its command queue, and copy <strong>8.29 MB per 1080p frame</strong> (<code>~498 MB/s</code> at 60 fps) into JS RAM — crossing PCIe on discrete GPUs, or forcing a pipeline stall plus a tiled-YUV-to-linear-RGBA copy into the JS heap even on Apple Silicon unified memory (UMA).
-              Instead, WebGPU’s <code>device.importExternalTexture()</code> binds the <code>NV12</code> surface directly in the GPU sampler — running BT.709 YUV→RGB conversion in hardware with zero copies. The catch: for <code>&lt;video&gt;</code> sources that handle <strong>expires at the end of the current JavaScript task</strong> (and for <code>VideoFrame</code> sources as soon as <code>frame.close()</code> runs), so you copy (“blit”) it once in a GPU shader (WGSL) into a persistent <code>GPUTexture</code>.
+              Calling <code>ctx2d.drawImage()</code> followed by <code>getImageData()</code> forces the GPU to convert <code>NV12 → RGBA</code>, drain its command queue, and copy <strong>8.29 MB per 1080p frame</strong> — roughly <code>~498 MB/s</code> at 60 fps — into JS RAM, crossing PCIe on discrete GPUs or forcing a pipeline stall plus a tiled-YUV-to-linear-RGBA copy into the JS heap even on Apple Silicon unified memory (UMA).
+              WebGPU’s <code>device.importExternalTexture()</code> avoids that copy by binding the <code>NV12</code> surface directly to a GPU sampler and executing BT.709 YUV→RGB conversion in hardware. That external handle is transient, however: for <code>&lt;video&gt;</code> sources it expires at the end of the current JavaScript task, and for <code>VideoFrame</code> sources it expires as soon as <code>frame.close()</code> runs, so multi-pass pipelines copy (“blit”) it into a persistent <code>GPUTexture</code> first.
             </p>
           </div>
 
           <p>
-            Toggle the three modes below to watch what actually happens inside the browser’s decoder pool and GPU/CPU bus under each approach:
+            Toggle the three modes below to watch what happens inside the browser’s decoder pool and GPU/CPU bus under each approach:
           </p>
 
           <div data-sim-host="frame-pipe"></div>
@@ -2120,10 +2112,10 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">4. Five Browser APIs, One Pipeline Underneath</h3>
 
           <p>
-            Web video feels fragmented because browsers expose five different APIs that all look vaguely related — yet each taps a completely different stage of the pipeline above.
-            One detail catches almost everyone on day one: <strong>do not drive video ingest or ML inference blindly from <code>requestAnimationFrame()</code></strong>.
-            A 120 Hz display playing a 30 fps webcam or MP4 runs <code>rAF</code> four times per unique video frame, wasting 75% of your compute on identical pixels.
-            Gate <em>new-frame ingest &amp; ML dispatch</em> on <code>video.requestVideoFrameCallback()</code> (or a <code>VideoFrame</code> stream) while reserving <code>rAF</code> for continuous 120 Hz visual rendering and shader animation.
+            Web video feels fragmented because browsers expose five distinct APIs that look deceptively similar, yet each taps a completely different stage of the pipeline above.
+            One cadence mismatch demands special care from the start: <strong>do not drive video ingest or ML inference directly from <code>requestAnimationFrame()</code></strong>.
+            A 120 Hz display playing a 30 fps webcam or MP4 runs <code>rAF</code> four times per unique video frame, repeating 75% of your compute on identical pixels.
+            Gate <em>new-frame ingest &amp; ML dispatch</em> on <code>video.requestVideoFrameCallback()</code> or a <code>VideoFrame</code> stream, while reserving <code>rAF</code> for continuous 120 Hz visual rendering and shader motion.
           </p>
 
           <div class="story-table-wrap">
@@ -2178,7 +2170,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </div>
 
           <p>
-            Below are the three idiomatic browser patterns you will reach for in production — Chapter 04 unpacks WebGPU objects (<code>CommandEncoder</code>, <code>BindGroup</code>), so for now focus on the 3-step lifetime: <strong>import → submit → close</strong> (and note <code>meta.mediaTime</code> is in seconds while <code>VideoFrame.timestamp</code> is in microseconds):
+            Below are the three idiomatic browser patterns used in production. Chapter 04 unpacks WebGPU’s <code>CommandEncoder</code> and <code>BindGroup</code> objects; for now, watch the three-step lifetime — <strong>import → submit → close</strong> — and note that <code>meta.mediaTime</code> is measured in seconds whereas <code>VideoFrame.timestamp</code> is measured in microseconds:
           </p>
 
           ${ch1CodeHtml}
@@ -2199,6 +2191,10 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               data-action="open-reference"
             >Inspect full 12-stage browser API reference →</a>
           </div>
+
+          <p>
+            At this point in the pipeline, we hold a live <code>NV12</code> frame in GPU memory stamped with a presentation timestamp, <code>PTS</code>. Knowing <em>what</em> a frame is, however, still leaves the harder question open: <em>when</em> should it hit the glass?
+          </p>
         </section>
 
         <!-- ===============================================================
@@ -2210,38 +2206,40 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            Once you know what a frame is, the next surprise is <strong>time</strong>.
-            Newcomers assume video playback is just <code>setInterval(drawNextFrame, 33)</code>.
-            In reality, every browser tab runs at least <strong>three independent hardware clocks</strong> that never tick at the exact same rate:
+            If playback worked by calling <code>setInterval(drawNextFrame, 33)</code>, frames would march across the glass in lockstep by themselves. Every browser tab, however, runs at least <strong>three independent hardware clocks</strong>, and none of them ticks from the same oscillator.
           </p>
 
-          <ul class="story-list">
-            <li>
-              <strong>The Display VSync Clock (60 Hz / 120 Hz):</strong> driven by your monitor’s refresh crystal. Notice the immediate mismatch: cinema video runs at <code>24 fps</code> (or <code>23.976</code>), which does <em>not</em> divide evenly into <code>60 Hz</code> — forcing a <code>3:2</code> hold pattern (alternating 50 ms and 33 ms per frame, creating subtle motion judder) unless you are on a <code>120 Hz</code> display (exact <code>5-VSync</code> lock, <code>41.7 ms/frame</code>).
-            </li>
-            <li>
-              <strong>The Media Presentation Clock (<code>VideoFrame.timestamp</code>):</strong> microsecond timestamps stamped by the camera or muxer. Phone cameras and screen recorders routinely produce <strong>Variable Frame Rate (VFR)</strong> video where consecutive frames are 28 ms, 34 ms, and 41 ms apart — fixed-step math immediately drifts out of sync.
-            </li>
-            <li>
-              <strong>The Audio Hardware Crystal (<code>AudioContext.currentTime</code>):</strong> driven by your sound card’s DAC sample counter (typically <code>48,000 Hz</code>). Its quartz crystal drifts slightly relative to the CPU’s <code>performance.now()</code> over long sessions.
-            </li>
-          </ul>
+          <p>
+            First comes the <strong>Display VSync Clock</strong>, driven by the monitor’s refresh crystal at <code>60 Hz</code> or <code>120 Hz</code>. Cinema footage runs at <code>24 fps</code> — or <code>23.976</code> — which does not divide evenly into a <code>60 Hz</code> refresh grid, forcing the panel to hold alternating frames for three refreshes (<code>50 ms</code>) and two refreshes (<code>33 ms</code>) in a <code>3:2</code> cadence that produces subtle motion judder. Only on a <code>120 Hz</code> panel does <code>24 fps</code> land evenly on a clean <code>5-VSync</code> lock of <code>41.7 ms/frame</code>.
+          </p>
+
+          <p>
+            Second comes the <strong>Media Presentation Clock</strong> stored as microsecond <code>VideoFrame.timestamp</code> values by the camera or muxer. Phone cameras and screen recorders routinely switch into <strong>Variable Frame Rate (VFR)</strong> cadence when exposure or CPU load fluctuates, spacing consecutive frames <code>28 ms</code>, <code>34 ms</code>, and <code>41 ms</code> apart. Any fixed-step loop drifts away from those timestamps almost immediately.
+          </p>
+
+          <p>
+            Third comes the <strong>Audio Hardware Crystal</strong> exposed through <code>AudioContext.currentTime</code> and paced by the sound card’s DAC sample counter, typically at <code>48,000 Hz</code>. Over a long playback session, that physical quartz oscillator drifts slightly against the CPU’s <code>performance.now()</code> timer, separating speech from lip movement if the two clocks are left uncoupled.
+          </p>
 
           <h3 class="story-h3">Why Audio Is Always the Master Clock</h3>
 
           <p>
-            Human hearing detects a <strong>10 ms audio pop or click</strong> instantly, whereas human vision barely notices if a video frame is held for one extra VSync or quietly skipped.
-            Every serious media player — Chrome’s native pipeline, VLC, and custom WebCodecs editors — therefore treats <strong>audio hardware time as ground truth</strong> and adapts <em>video</em> to follow it: if video is early, hold the current texture; if video is late beyond ~45 ms, skip straight to the next frame and call <code>frame.close()</code>.
+            Human hearing catches a <strong>10 ms audio pop or click</strong> instantly, whereas human vision barely registers a video frame held for one extra VSync or skipped altogether.
+            Every serious media engine — Chrome’s native pipeline, VLC, and custom WebCodecs editors — therefore treats <strong>audio hardware time as ground truth</strong> and steers video to follow it: if a decoded frame arrives early, hold the current texture on screen; if it falls behind by more than ~45 ms, skip straight to the current frame and call <code>frame.close()</code> on the stale ones.
           </p>
 
           <p>
-            Perceptual research (<strong>ITU-R BT.1359</strong>) also reveals a surprising asymmetry: measured relative to the video frame (negative = audio early, positive = audio late), humans tolerate audio arriving up to <strong>+125 ms late</strong> (our brains expect sound to travel slower than light in the real world), yet notice audio arriving just <strong>−45 ms early</strong>.
-            On live networks (WebRTC / HLS), browsers add a small adaptive <strong>jitter buffer</strong> (typically 40–120 ms) to absorb packet arrival variance so playback stays smooth instead of stuttering on every Wi-Fi hiccup.
+            Broadcast standards such as <strong>ITU-R BT.1359</strong> document an even subtler perceptual asymmetry. Measured relative to the picture, listeners barely notice sound arriving up to <strong>+125 ms late</strong> — a delay our brains expect because sound travels far slower than light in physical space — yet detect audio arriving just <strong>−45 ms early</strong>.
+            Across live networks like WebRTC and HLS, browsers insert an adaptive <strong>jitter buffer</strong> of 40–120 ms ahead of the DAC to absorb packet arrival variance so Wi-Fi hiccups translate into small latency shifts rather than audible glitches.
           </p>
 
           <div data-sim-host="av-clock"></div>
 
           ${chAvCodeHtml}
+
+          <p>
+            Even with every hardware clock reconciled to the microsecond, a frame still has to reach the glass on schedule — and on the browser’s main thread, your clock-synced render loop shares its <code>8.33 ms</code> window with everything else on the page.
+          </p>
         </section>
 
         <!-- ===============================================================
@@ -2253,42 +2251,38 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            One architectural constraint governs every high-frame-rate web app:
+            One physical constraint governs every high-frame-rate web application:
             <strong>the browser’s main thread is one single queue shared by everything the user can feel</strong> — JavaScript execution, DOM mutations, CSS layout, paint, scroll input, and <code>requestAnimationFrame</code>.
           </p>
 
           <p>
-            On a 60 Hz display, all of that work must finish inside <strong>16.67 ms</strong>. On a 120 Hz ProMotion display, the entire budget is <strong>8.33 ms</strong>.
-            Miss that deadline even once every four frames and your average FPS may still look decent while your <strong>p99 tail latency</strong> spikes to 40+ ms — which feels visibly choppy to human eyes.
-            That is why real-time video apps always track <strong>p95 / p99 frame time</strong>, never just average FPS.
+            On a 60 Hz display, all of that work must finish inside <strong>16.67 ms</strong>. On a 120 Hz ProMotion display, the entire budget shrinks to <strong>8.33 ms</strong>.
+            Miss that deadline even once every four frames and average FPS can still look respectable while <strong>p99 tail latency</strong> spikes past 40 ms — producing the uneven stutter human eyes catch immediately.
+            Real-time video applications therefore track <strong>p95 / p99 frame time</strong>, never just average FPS.
           </p>
 
           <h3 class="story-h3">Web Workers — and the Four Ways Data Crosses Threads</h3>
 
           <p>
-            A <strong>Web Worker</strong> gives you a completely separate OS thread with its own JavaScript event loop (no DOM access, so it can never block UI rendering or scroll).
-            The catch is moving megabytes of video data between threads without stalling the main thread anyway. Browsers provide four mechanisms with radically different costs:
+            A <strong>Web Worker</strong> moves heavy work onto a separate OS thread with its own JavaScript event loop and no DOM access, keeping layout and scroll responsive. Moving megabytes of pixel data across that thread boundary, however, carries starkly different costs depending on how you cross it. Calling plain <code>postMessage(data)</code> triggers <strong>Structured Clone</strong>, which serializes and deep-copies every byte onto the Worker’s heap — fine for tiny JSON control messages, but copying <code>8.29 MB</code> per 1080p frame quickly recreates the same stall on the sending thread.
           </p>
 
-          <ul class="story-list">
-            <li>
-              <strong>1. Structured Clone (<code>postMessage(data)</code>):</strong> serializes and deep-copies every byte into the Worker’s heap. Fine for small JSON control messages; disastrous for multi-megabyte raw video frames.
-            </li>
-            <li>
-              <strong>2. Transferables (<code>postMessage(msg, [handle])</code>):</strong> passes ownership in <strong>O(1) time with zero bytes copied</strong>. Works for <code>ArrayBuffer</code>, <code>ImageBitmap</code>, <code>VideoFrame</code>, and <code>OffscreenCanvas</code>. The sender’s handle immediately detaches (<code>byteLength === 0</code>) so two threads cannot race on the same memory.
-            </li>
-            <li>
-              <strong>3. <code>SharedArrayBuffer</code> + WASM Threads (<code>COOP</code> / <code>COEP</code>):</strong> true lock-free shared memory (via <code>Atomics</code>) required by multi-threaded WebAssembly (like FFmpeg.wasm or multi-threaded CPU ML fallbacks). Because of CPU Spectre side-channel mitigations, browsers <strong>block <code>SharedArrayBuffer</code></strong> unless the server sends two cross-origin isolation headers: <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code>. Default static hosts (like GitHub Pages) run with <code>crossOriginIsolated === false</code> — a huge reason WebGPU is so valuable, because <strong>WebGPU does not require COOP/COEP</strong>.
-            </li>
-            <li>
-              <strong>4. <code>OffscreenCanvas</code> &amp; Worker-Owned Rendering:</strong> calling <code>canvas.transferControlToOffscreen()</code> hands an entire canvas straight to a Worker, letting the Worker own its own WebGL or WebGPU render loop completely off the main thread.
-            </li>
-          </ul>
+          <p>
+            <strong>Transferables</strong> via <code>postMessage(msg, [handle])</code> avoid copying altogether by handing ownership across threads in <strong>O(1) time</strong>. That transfer list accepts <code>ArrayBuffer</code>, <code>ImageBitmap</code>, <code>VideoFrame</code>, and <code>OffscreenCanvas</code>; the instant the call completes, the sender’s handle detaches — an <code>ArrayBuffer</code> drops to <code>byteLength === 0</code> — so two threads can never race on the same memory.
+          </p>
+
+          <p>
+            Multi-threaded WebAssembly modules, such as FFmpeg.wasm or multi-threaded CPU ML fallbacks, require true shared memory via <code>SharedArrayBuffer</code> and <code>Atomics</code>. Because of Spectre side-channel mitigations, browsers block <code>SharedArrayBuffer</code> unless the server sends two cross-origin isolation headers: <code>Cross-Origin-Opener-Policy: same-origin</code> and <code>Cross-Origin-Embedder-Policy: require-corp</code>. Default static hosts such as GitHub Pages run with <code>crossOriginIsolated === false</code>, which is one practical reason <strong>WebGPU</strong> matters so much on the web — WebGPU needs zero special <code>COOP</code> or <code>COEP</code> headers.
+          </p>
+
+          <p>
+            When even main-thread frame presentation faces DOM stalls, <code>canvas.transferControlToOffscreen()</code> hands an <strong><code>OffscreenCanvas</code></strong> straight to a Worker so the Worker owns its own WebGL or WebGPU render loop completely off the main thread. Crossing into a Worker, though, introduces one strict GPU boundary.
+          </p>
 
           <div class="story-callout">
             <p>
-              <strong>Important WebGPU Thread Limitation:</strong> Every thread (main thread or Worker) calls <code>adapter.requestDevice()</code> independently, and <strong>two <code>GPUDevice</code> objects cannot directly share a <code>GPUTexture</code> or <code>GPUBuffer</code></strong>.
-              When a Worker runs heavy WebGPU compute (such as neural inference) separately from your display thread, you hand inputs across via transferable <code>VideoFrame</code> / <code>ImageBitmap</code> and return compact typed arrays or metadata buffers.
+              <strong>Important WebGPU Thread Limitation:</strong> Every thread — main thread or Worker — calls <code>adapter.requestDevice()</code> independently, and <strong>two <code>GPUDevice</code> objects cannot directly share a <code>GPUTexture</code> or <code>GPUBuffer</code></strong>.
+              When a Worker runs heavy WebGPU compute such as neural inference separately from your display thread, pass inputs across via transferable <code>VideoFrame</code> or <code>ImageBitmap</code> handles and return compact typed arrays or metadata buffers.
             </p>
           </div>
 
@@ -2308,6 +2302,10 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
               </p>
             </a>
           </div>
+
+          <p>
+            The <code>VideoFrame</code> has now crossed cleanly into a Worker without blocking the page, yet its decoded pixels still sit inside an opaque OS surface on GPU silicon. To reshape those pixels — or run a neural model over them without hauling data back to CPU RAM — JavaScript must speak directly to the graphics processor.
+          </p>
         </section>
 
         <!-- ===============================================================
@@ -2319,24 +2317,21 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            Canvas 2D encourages an imperative mental model: call <code>ctx.drawImage()</code>, then immediately read a pixel back.
-            <strong>WebGPU</strong> works like a modern graphics engine (Metal / Vulkan / Direct3D 12): the CPU and GPU are <strong>two separate asynchronous processors</strong> communicating through a command queue.
+            Canvas 2D encourages an imperative habit: call <code>ctx.drawImage()</code>, then read a pixel back right away.
+            <strong>WebGPU</strong> operates like Metal, Vulkan, and Direct3D 12 beneath it: the CPU and GPU are <strong>two separate asynchronous processors</strong> communicating strictly through a command queue.
           </p>
 
-          <ul class="story-list">
-            <li>
-              <strong>Command Encoding Is Asynchronous:</strong> JavaScript records compute and render passes into a <code>GPUCommandEncoder</code>, seals it with <code>encoder.finish()</code>, and calls <code>device.queue.submit([cmd])</code>. That call returns in microseconds — the GPU executes the work milliseconds later on its own timeline while the CPU moves on.
-            </li>
-            <li>
-              <strong>Three GPU Resource Types:</strong> <code>GPUTexture</code> (hardware-filtered 2D/3D images), <code>GPUBuffer</code> with <code>STORAGE</code> usage (flat typed arrays for WGSL compute kernels &amp; ML tensors), and <code>UNIFORM</code> buffers (small read-only parameter structs aligned to 16-byte boundaries).
-            </li>
-            <li>
-              <strong>How a Compute Shader Actually Executes (<code>@workgroup_size(8, 8)</code>):</strong> On a CPU, processing a <code>1920×1080</code> frame means looping serially over 2.07 million pixels. On a GPU, you write a tiny <strong>WGSL</strong> function describing work for <em>one pixel</em> (<code>gid.xy</code>, converted to normalized <code>UV ∈ [0.0, 1.0]</code> via <code>(gid.xy + 0.5) / dims</code> so lookups land on exact texel centers), then dispatch <code>240 × 135 = 32,400</code> workgroups of <code>8×8</code> threads (64 threads each) in parallel.
-            </li>
-            <li>
-              <strong>Why Readbacks Destroy Frame Rate:</strong> Calling <code>stagingBuffer.mapAsync()</code> or <code>getImageData()</code> forces the CPU to wait until the GPU drains every queued pass — creating an idle <em>pipeline bubble</em> where neither processor is working.
-            </li>
-          </ul>
+          <p>
+            Instead of executing drawing calls immediately, JavaScript records compute and render passes into a <code>GPUCommandEncoder</code>, seals the sequence with <code>encoder.finish()</code>, and hands it off with <code>device.queue.submit([cmd])</code>. That submission returns in microseconds while the GPU runs those passes milliseconds later on its own timeline. Calling <code>stagingBuffer.mapAsync()</code> or <code>getImageData()</code> shatters that overlap: the CPU stops and waits until the GPU drains every queued pass, opening an idle <em>pipeline bubble</em> where neither processor is working.
+          </p>
+
+          <p>
+            Within that queue, WebGPU separates data into three hardware resource types. Filtered two- and three-dimensional images live in a <code>GPUTexture</code>. Flat typed arrays for compute kernels and neural network tensors live in a <code>GPUBuffer</code> tagged with <code>STORAGE</code> usage, while small read-only parameter structs travel inside <code>UNIFORM</code> buffers padded to 16-byte multiples.
+          </p>
+
+          <p>
+            Writing a compute shader shifts your unit of thought from an entire frame to one thread. On a CPU, filtering a <code>1920×1080</code> frame loops serially across 2.07 million pixels; in <strong>WGSL</strong>, you write a function for one thread coordinate, <code>gid.xy</code>. Adding a half-texel offset via <code>(gid.xy + 0.5) / dims</code> maps each integer thread coordinate to normalized <code>UV ∈ [0.0, 1.0]</code> centered squarely on its texel, and dispatching <code>240 × 135 = 32,400</code> workgroups at <code>@workgroup_size(8, 8)</code> executes 64 threads per tile across the GPU’s cores in parallel.
+          </p>
 
           <figure class="story-diagram-card">
             <svg class="story-svg-diagram" viewBox="0 0 840 348" role="img" aria-label="GPU 8x8 parallel workgroup tiling above asynchronous CPU to GPU command pipelining versus a readback stall bubble">
@@ -2457,9 +2452,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">What Local Browser AI Actually Is (ONNX, Pixels → Tensors &amp; Cold Starts)</h3>
 
           <p>
-            Deploying a local neural network inside a browser tab is far more concrete than most ML marketing makes it sound.
-            An <code>.onnx</code> file is simply <strong>portable compute-graph bytecode + binary weight constants</strong> (typically <code>12–50 MB</code> for fast vision models, downloaded once over HTTPS and cached locally in the Cache API or OPFS).
-            Runtimes like <strong>ONNX Runtime Web</strong> compile that static graph of convolutions, matrix multiplies, and layer norms into <strong>WGSL compute shaders</strong> on WebGPU.
+            Running a local neural network inside a browser tab relies on those exact same compute queues. An <code>.onnx</code> file packages a static compute graph together with binary weight constants — typically <code>12–50 MB</code> for fast vision models, fetched once over HTTPS and saved in the Cache API or OPFS. Runtimes such as <strong>ONNX Runtime Web</strong> compile that graph of convolutions, matrix multiplies, and layer norms into <strong>WGSL compute shaders</strong>. Before a single layer runs, however, every interleaved RGBA pixel must be unpacked into the layout the network expects. Follow one sky-blue pixel, <code>[56, 189, 248, 255]</code>: a preprocessing pass drops the alpha byte, divides by <code>255</code> into <code>[0.0, 1.0]</code> to produce <code>[0.22, 0.74, 0.97]</code>, normalizes each channel with ImageNet <code>(c − μ) / σ</code> to reach <code>[−1.16, +1.27, +2.52]</code>, and scatters the three values into separate contiguous R, G, and B planes inside a planar <code>NCHW</code> tensor of shape <code>[1, 3, H, W]</code>.
+          </p>
+
+          <p>
+            The startup lifecycle also explains why benchmarking Frame 1 misleads. At session initialization, the runtime parses the graph, fuses adjacent operations like convolution, normalization, and activation, and allocates a VRAM arena. When Frame 1 arrives, the GPU driver must compile dozens of generated WGSL kernels down to Metal, DXIL, or SPIR-V machine code — causing a one-time stall of <strong>~1–3 seconds</strong> (often around <code>2,000 ms</code>). Once those pipelines are cached, Frame 2 and every tick thereafter reuse the compiled shaders in steady state, dropping per-frame latency to roughly <strong>~18 ms</strong> (typically <code>15–50 ms</code>) unless a dynamic input resize invalidates the shapes and triggers recompilation.
           </p>
 
           <figure class="story-diagram-card">
@@ -2558,12 +2555,12 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <div class="story-callout">
             <p>
-              <strong>The #1 silent ML bug:</strong> Forget <code>÷ 255</code>, swap <code>RGB ↔ BGR</code>, or omit <code>(c − mean) / std</code> and the runtime will <strong>not throw an exception</strong>. It will happily execute 100 million multiply-adds and return muddy depth maps or zero bounding boxes. Always verify your input tensor’s min/max range and channel order first.
+              <strong>Verify Scale and Channel Order First:</strong> Forget <code>÷ 255</code>, swap <code>RGB ↔ BGR</code>, or omit <code>(c − mean) / std</code> and the runtime will <strong>not throw an exception</strong>. It will execute 100 million multiply-adds without complaint and emit muddy depth maps or empty bounding boxes. Inspect the input tensor’s min/max range and channel layout first whenever predictions collapse.
             </p>
           </div>
 
           <p>
-            You will also hear four browser ML backends mentioned interchangeably. Here is what each actually does in practice:
+            Browser ML runtimes target four distinct execution backends, each routing the same compute graph through a different layer of the hardware stack:
           </p>
 
           <div class="story-table-wrap">
@@ -2606,40 +2603,40 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </div>
 
           <p>
-            Finally, three browser-only memory guardrails that never show up in Python on a server GPU:
+            Browser tabs also enforce three GPU memory realities that never show up in Python on a server GPU. First, calling <code>adapter.requestDevice()</code> with bare defaults caps allocations tightly; pass explicit <code>requiredLimits</code> for <code>maxStorageBufferBindingSize</code> and <code>maxBufferSize</code> — up to the maxima in <code>adapter.limits</code> — so large weight buffers allocate cleanly.
           </p>
 
-          <ul class="story-list">
-            <li>
-              <strong>Request higher device limits up front:</strong> Calling <code>adapter.requestDevice()</code> with defaults caps buffer allocations tightly. Pass <code>requiredLimits</code> for <code>maxStorageBufferBindingSize</code> and <code>maxBufferSize</code> (up to <code>adapter.limits</code>) so large weight buffers don’t fail to allocate.
-            </li>
-            <li>
-              <strong>Dispose tensors explicitly &amp; handle <code>device.lost</code>:</strong> Just like forgetting <code>videoFrame.close()</code> stalls the decoder pool, forgetting <code>tensor.dispose()</code> leaks GPU memory until mobile browsers silently kill the tab or reset the GPU context.
-            </li>
-            <li>
-              <strong>Precision (<code>FP16</code> vs. <code>Q4</code>) is a memory-bandwidth trade:</strong> Consumer GPU inference is usually bottlenecked by reading weights out of VRAM, not raw ALU math. For vision models (<code>25–100 MB</code>, activation-heavy), <strong><code>FP16</code> (2 B/weight)</strong> is the sweet spot — halving downloads and VRAM reads with negligible visual loss — whereas 4-bit quantization (<code>Q4</code>) mainly pays off for multi-gigabyte LLMs.
-            </li>
-          </ul>
+          <p>
+            Second, GPU tensors require manual disposal. Just as an unclosed <code>VideoFrame</code> strands surfaces in the decoder pool, an undisposed tensor leaks VRAM out of reach of JavaScript’s garbage collector; call <code>tensor.dispose()</code> after every pass and attach a recovery handler to <code>device.lost</code> in case a mobile browser resets the GPU context or evicts the tab.
+          </p>
+
+          <p>
+            Third, numeric precision — <code>FP16</code> versus <code>Q4</code> — is primarily a VRAM bandwidth trade. Consumer GPU inference spends far more time streaming weights out of memory than performing raw arithmetic. For activation-heavy vision models of <code>25–100 MB</code>, <strong><code>FP16</code> (2 B/weight)</strong> hits the sweet spot, halving both download size and VRAM reads with negligible visual loss, whereas 4-bit quantization (<code>Q4</code>) mainly pays off for multi-gigabyte language models.
+          </p>
 
           <h3 class="story-h3">The O(N²) Vision Transformer Resolution Cliff</h3>
 
           <p>
-            Even on WebGPU with <code>FP16</code> weights, modern vision models rarely fit inside an 8.33 ms display window.
-            In particular, <strong>Vision Transformers (ViTs)</strong> such as DINOv2 do not slide a small fixed 3×3 filter across pixels like classic CNNs — instead, they chop a resized multiple-of-14 image (<code>224..518 px</code> = <code>16×14..37×14</code>) into <code>14×14</code> pixel <strong>patches (tokens)</strong> and run global self-attention comparing <em>every patch against every other patch</em> (O(N²)).
-            Hover over any patch below to inspect the self-attention web, switch between <code>FP16</code> and <code>FP32</code> weights, and step from <code>224px</code> up to <code>518px</code>:
+            Even on WebGPU with <code>FP16</code> weights, dense vision networks rarely finish inside an <code>8.33 ms</code> display window. Unlike classic CNNs that slide a 3×3 filter locally across pixels, <strong>Vision Transformers (ViTs)</strong> such as DINOv2 slice a multiple-of-14 input — ranging from <code>224 px</code> (<code>16×14</code>) up to <code>518 px</code> (<code>37×14</code>) — into <code>14×14</code> pixel <strong>patches</strong>, treating each patch as a token and running global self-attention across every pair of tokens at <code>O(N²)</code> cost. Hover over any patch below to inspect the self-attention web, switch between <code>FP16</code> and <code>FP32</code> weights, and step resolution from <code>224px</code> up to <code>518px</code>:
           </p>
 
           <div data-sim-host="vit-patch"></div>
 
           <p>
-            Notice the subtlety in those two bars: MLP and projection layers scale linearly with token count (<code>5.3×</code> from 224px to 518px) while self-attention scales quadratically (<code>28.6×</code>), which is why real inference latency typically climbs <strong>~6×–8×</strong> (<code>12 ms → 82 ms</code>) across that range.
-            The universal rule for combining video and local neural inference in any browser app is a <strong>two-lane architecture</strong>: keep the display render loop on a fast VSync lane (<code>&lt;1 ms</code> of shaders) and run heavy inference asynchronously in a dedicated Web Worker with <strong>latest-frame-wins backpressure</strong> (if the worker is busy, drop the snapshot instead of building a queue).
-            Toggle <strong>Single Queue</strong> vs. <strong>Dual-Lane</strong> below:
+            Look closely at the divergence between those two bars. Stepping from <code>224px</code> to <code>518px</code> multiplies the token count by <code>5.3×</code>, and MLP and projection layers grow at that same linear factor. Self-attention compares every token against every other token, so its cost grows quadratically by <code>28.6×</code>, driving overall inference latency roughly <strong>6×–8× higher</strong> — from <code>12 ms</code> to <code>82 ms</code>.
+          </p>
+
+          <p>
+            Combining real-time video with local neural inference at display speed therefore calls for a <strong>two-lane architecture</strong>. The display render loop stays on a fast VSync lane executing less than <code>1 ms</code> of shaders per frame, while heavy model passes run asynchronously inside a dedicated Web Worker under <strong>latest-frame-wins backpressure</strong>: whenever the Worker is busy on an active pass, incoming frame snapshots are dropped rather than stacked into a growing queue. Toggle <strong>Single Queue</strong> vs. <strong>Dual-Lane</strong> below:
           </p>
 
           <div data-sim-host="frame-clock"></div>
 
           ${chGpuCodeHtml}
+
+          <p>
+            Up to this point, every stage has moved bytes inward — from compressed files or camera hardware into GPU memory. Once pixels have been shaded or analyzed, an application must reverse that zero-copy path and send finished frames back out of VRAM.
+          </p>
         </section>
 
         <!-- ===============================================================
@@ -2651,23 +2648,20 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            So far we have traced video coming <em>into</em> the browser and onto the GPU. To complete the full browser video map, here are the four production paths for <strong>adaptive playback, recording, frame-accurate export, and real-time network transport</strong>:
+            Moving frames back out of VRAM follows the same pipeline in reverse — closing the loop from container bytes on the way in to encoded packets, saved files, and live wire streams on the way out. Even on the inbound side, adaptive web players such as YouTube, Twitch, and Netflix complete the Chapter 01 container story with <strong>Media Source Extensions (<code>MSE</code>)</strong>. Rather than requesting one monolithic MP4 and issuing tail seeks over HTTP, JavaScript fetches 2–6 second <strong>fragmented MP4 (<code>fMP4</code>)</strong> segments guided by HLS or DASH manifests, switches smoothly between higher and lower bitrate rungs at segment boundaries, and appends each self-contained <code>moof</code> + <code>mdat</code> chapter directly into a <code>MediaSource</code> <code>SourceBuffer</code> for hardware decoding.
           </p>
 
-          <ul class="story-list">
-            <li>
-              <strong>Adaptive Streaming Playback (<code>MSE</code> / HLS / DASH):</strong> How YouTube, Twitch, and Netflix stream video. JavaScript fetches 2–6 second fragmented MP4 (<code>fMP4</code>) segments over HTTP, picks higher or lower bitrates dynamically as bandwidth changes, and appends bytes into a <code>MediaSource</code> <code>SourceBuffer</code> for hardware decode.
-            </li>
-            <li>
-              <strong>Quick Clip Capture (<code>MediaRecorder</code>):</strong> The simplest outbound API — hand it a camera or <code>canvas.captureStream(60)</code> and receive compressed WebM/MP4 <code>Blob</code> chunks. Great for bug reports or quick clips, but it offers zero frame-accurate control and drops frames unpredictably under load.
-            </li>
-            <li>
-              <strong>Frame-Accurate Export (<code>WebCodecs VideoEncoder</code> + Muxer + <code>OPFS</code>):</strong> How browser video editors export clean MP4/WebM files. Your Worker feeds rendered <code>VideoFrame</code>s into hardware <code>VideoEncoder</code> (watching <code>encodeQueueSize</code> for backpressure), pipes the resulting <code>EncodedVideoChunk</code>s into a JS muxer (<code>mp4-muxer</code>, <code>webm-muxer</code>, or <code>mediabunny</code> — keeping audio/video microsecond PTS aligned when muxing sound), and streams bytes directly to the <strong>Origin Private File System (OPFS)</strong> via <code>FileSystemSyncAccessHandle</code> so exporting a 2 GB movie never exhausts tab RAM.
-            </li>
-            <li>
-              <strong>Real-Time Low-Latency Transport (<code>WebRTC</code> &amp; <code>WebTransport</code>):</strong> When latency must stay under ~200 ms, browsers use UDP-based transport with built-in congestion control and adaptive bitrate (<code>RTCPeerConnection</code>), optionally letting a Worker inspect or transform raw compressed bitstream frames via <code>RTCRtpScriptTransform</code>.
-            </li>
-          </ul>
+          <p>
+            When an application needs to record its own rendered canvas or camera feed, browsers offer two distinct outbound tiers. The high-level shortcut is <strong><code>MediaRecorder</code></strong>: hand it a camera track or <code>canvas.captureStream(60)</code> and collect compressed WebM or MP4 <code>Blob</code> chunks as the browser produces them. That works cleanly for quick screen grabs or short clips, yet <code>MediaRecorder</code> gives up frame-level control — it cannot step offline frame by frame, and under heavy GPU or CPU load it drops frames unpredictably without notifying your code.
+          </p>
+
+          <p>
+            Frame-accurate movie export requires <strong><code>WebCodecs VideoEncoder</code></strong> running off the main thread. Your Worker feeds each rendered <code>VideoFrame</code> into the hardware encoder with an explicit microsecond timestamp while monitoring <code>encoder.encodeQueueSize</code> for backpressure so frames never accumulate faster than silicon can compress them. Because <code>VideoEncoder</code> outputs bare <code>EncodedVideoChunk</code> packets rather than a finished container, a compact JavaScript muxer — such as <code>mp4-muxer</code>, <code>webm-muxer</code>, or <code>mediabunny</code> — packs those chunks into MP4 boxes or WebM clusters while keeping audio and video microsecond <code>PTS</code> clocks aligned. Instead of holding a <code>2 GB</code> export in tab RAM until completion, the Worker streams finished bytes incrementally into the <strong>Origin Private File System (<code>OPFS</code>)</strong> through <code>FileSystemSyncAccessHandle</code>, keeping memory flat from frame 1 to the final <code>moov</code> table.
+          </p>
+
+          <p>
+            When frames cross a live network link and end-to-end latency must stay below roughly <code>200 ms</code>, TCP’s head-of-line retransmissions create unacceptable stalls. Low-latency transport shifts to UDP-based <strong><code>WebRTC</code></strong> via <code>RTCPeerConnection</code> or <strong><code>WebTransport</code></strong>, pairing built-in congestion control with adaptive bitrate pacing so transient packet loss scales quality rather than freezing playback. Directly along that wire boundary, <strong><code>RTCRtpScriptTransform</code></strong> attaches a Worker stream to the compressed pipeline — after encode or before decode — giving code access to each <code>RTCEncodedVideoFrame</code> as raw compressed NAL unit bytes and frame dependency metadata rather than decoded pixels.
+          </p>
 
           <figure class="story-diagram-card">
             <svg class="story-svg-diagram" viewBox="0 0 840 208" role="img" aria-label="Complete end-to-end browser video architecture from inbound sources through GPU processing to outbound export and transport">
@@ -2768,7 +2762,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <span class="story-act-kicker is-case">PART II · APPLIED CASE STUDY — KINOFORM</span>
           <h2 class="story-act-title">47 Milliseconds Inside an 8-Millisecond Window</h2>
           <p class="story-act-desc">
-            Part I applies to any browser video app. Part II wires those exact primitives into <strong>Kinoform</strong>, running live on your GPU right inside this page.
+            Every stage from Chapters 01–05 now runs live inside this page, confronting one physical constraint: fitting a <code>47 ms</code> neural depth pass inside an <code>8.33 ms</code> VSync window.
           </p>
         </div>
 
@@ -2781,18 +2775,19 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            Kinoform pairs <strong>Depth Anything V2 Small</strong> inside an isolated WebGPU Worker (Chapter 03) with a <code>&lt;0.4 ms</code> fast WebGPU render lane on the main device (Chapter 04).
-            Note one intentional difference between a live shader stage and a video-only player: Kinoform drives continuous optical-flow and shader animation inside <code>rAF</code> (even for procedural synth or 30 fps webcams), whereas a pure video-processing pipeline should gate ingest and ML dispatch on <code>rVFC</code> as shown in Chapter 01.
+            Running <strong>Depth Anything V2 Small</strong> in a browser tab takes tens of milliseconds per pass, well past the <code>8.33 ms</code> deadline of a 120 Hz display. To keep pixels hitting the glass on schedule, Kinoform splits the machine across the two lanes built in Chapters 03 and 04: a dedicated WebGPU Worker runs depth inference asynchronously on its own clock while a fast render lane draws every frame on the main device in under <code>0.4 ms</code>. Because Kinoform drives continuous optical flow, particle trails, and shader motion even from a 30 fps webcam or procedural synth source, its fast display loop runs inside <code>requestAnimationFrame</code>, whereas a pure video-processing pipeline that transforms source frames only when new pictures arrive gates ingest and dispatch on <code>requestVideoFrameCallback</code>.
           </p>
 
           <p>
-            Two engineering trades make the slow lane practical in production.
-            First, Kinoform supports both <strong>Worker-Isolated</strong> mode (resizing the full frame to <code>252×252</code> shrinks the per-tick pixel footprint to <code>0.25 MB</code> — ~1 ms off-thread at 15 Hz, <strong>~131× less bus traffic</strong> than 1080p60 on the main thread, while keeping the Worker’s <code>GPUDevice</code> completely isolated from 120 Hz display pacing) and <strong>Shared-Device Zero-Copy IO Binding</strong> (0 CPU readbacks via <code>packDepth.wgsl</code> + <code>fromGpuBuffer</code>, trading off shared GPU queue contention).
-            Second, because monocular depth from one camera predicts unitless <em>relative inverse depth</em> (near = bright, far = dark), Kinoform smooths per-frame min/max bounds with an exponential moving average (EMA) so contrast never flickers as subjects move.
+            Two engineering choices keep the slow depth lane practical without starving display pacing. In <strong>Worker-Isolated</strong> mode, shrinking the full frame to <code>252×252</code> cuts each inference payload to <code>0.25 MB</code> — <code>~1 ms</code> of off-thread transfer work at <code>15 Hz</code>, or <strong>~131× less bus traffic</strong> than moving 1080p60 pixels across the main thread — while keeping the Worker’s own <code>GPUDevice</code> completely isolated from 120 Hz rendering. By contrast, <strong>Shared-Device Zero-Copy IO Binding</strong> runs <code>packDepth.wgsl</code> and <code>fromGpuBuffer</code> on one shared device for <code>0</code> CPU readbacks, trading isolation for contention on the shared GPU command queue.
           </p>
 
           <p>
-            Test the pacing difference live on your GPU below. Click <strong>Load Depth Anything V2</strong>, step from <code>224px</code> up to <code>518px</code>, and toggle between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> (main-thread host readbacks) to watch real FPS and <code>p99</code> tail latency diverge:
+            Because monocular depth from a single lens predicts unitless <em>relative inverse depth</em> — where near surfaces read bright and distant backgrounds stay dark — raw model outputs stretch unpredictably whenever a hand crosses the frame. Kinoform smooths per-frame minimum and maximum bounds with an exponential moving average (EMA) so contrast holds steady as subjects move.
+          </p>
+
+          <p>
+            Measure the two-lane trade-off live on your own GPU below. Click <strong>Load Depth Anything V2</strong>, step the resolution from <code>224px</code> up to <code>518px</code>, and toggle between <strong>Worker Isolated</strong> and <strong>Naive CPU</strong> host readbacks to watch real FPS and <code>p99</code> tail latency diverge:
           </p>
 
           ${ch2CodeHtml}
@@ -2841,26 +2836,23 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            Decoupling depth inference into a Web Worker restores a rock-solid 120 fps display — and immediately exposes a subtle temporal bug that trips up almost every real-time browser vision app.
+            Flipping the Chapter 06 stage to <strong>Worker Isolated</strong> locks the frame counter to 120 fps, yet waving a hand quickly across the lens exposes a subtler flaw: the depth silhouette lags behind your fingers and snaps forward in jagged steps.
           </p>
 
           <h3 class="story-h3">1. Why Late Predictions Teleport Backwards</h3>
 
           <p>
-            Suppose the worker grabs a snapshot of frame <code>T₀</code> and finishes <code>35 ms</code> later — four 120 Hz frames into the future at <code>T₄</code>.
-            While the neural network was thinking, everything in the video moved. If you write the arriving texture straight onto the screen, the depth silhouette <strong>teleports backwards to where the subject was four frames ago</strong>, creating an ugly rhythmic snap-back jitter along moving edges.
+            Suppose the Worker captures a snapshot of frame <code>T₀</code> and finishes its forward pass <code>35 ms</code> later — four 120 Hz refresh ticks into the future at <code>T₄</code>. While the neural network was evaluating <code>T₀</code>, every moving object in the scene kept traveling across the sensor. Writing that arriving texture straight onto the screen pulls the depth silhouette backwards to where the subject stood four frames ago, creating a rhythmic snap-back jitter along moving edges.
           </p>
 
           <h3 class="story-h3">2. Coarse-to-Fine Optical Flow in &lt;0.2 ms</h3>
 
           <p>
-            To keep a 15–30 Hz model locked onto a 120 Hz video stream, the fast lane needs a per-pixel velocity vector <code>(u, v)</code> showing how the image moved since the previous frame.
-            <strong>Lucas-Kanade optical flow</strong> starts from <em>brightness constancy</em>: a patch keeps roughly the same luminance across consecutive frames (<code>I(x, y, t) ≈ I(x + u, y + v, t + 1)</code>). A single pixel yields only one equation (<code>Iₓ·u + Iᵧ·v + Iₜ = 0</code>) for two unknowns — the classic <strong>aperture problem</strong> — so aggregating spatial gradients (<code>∂I/∂x, ∂I/∂y</code>) against the temporal difference (<code>∂I/∂t</code>) across a <code>5×5</code> Gaussian window produces an overdetermined 2×2 linear system solved in parallel at every pixel.
+            Keeping a 15–30 Hz model locked onto a 120 Hz video stream requires a per-pixel velocity vector <code>(u, v)</code> recording how brightness shifted since the previous frame. <strong>Lucas-Kanade optical flow</strong> starts from brightness constancy: a patch keeps roughly the same luminance across consecutive frames, tying its spatial and temporal intensity changes together via <code>Iₓ·u + Iᵧ·v + Iₜ = 0</code>. At a single pixel, one linear equation leaves two velocity unknowns unconstrained — looking along a uniform moving edge reveals motion across the line, never motion sliding parallel to it, the classic <strong>aperture problem</strong>.
           </p>
 
           <p>
-            The catch is range: a <code>5×5</code> linear approximation breaks down if a hand moves 16 pixels in a single frame.
-            So Kinoform first downsamples luminance into a <strong>3-level Gaussian pyramid</strong> (<code>256×144 → 128×72 → 64×36</code>). At ¼ scale, a fast 16-pixel jump shrinks to just <strong>4 pixels</strong> — right inside the solver’s sweet spot — and each finer level doubles that coarse guess and refines only the remaining sub-pixel residual, all in <strong>&lt;0.2 ms</strong> on the GPU:
+            Aggregating spatial derivatives <code>∂I/∂x</code> and <code>∂I/∂y</code> against the temporal difference <code>∂I/∂t</code> across a weighted <code>5×5</code> Gaussian neighborhood closes that gap, forming an overdetermined <code>2×2</code> linear system solved in parallel at every pixel for <code>(u, v)</code>. That local linear model still breaks down whenever fast motion jumps 16 pixels in a single frame, far wider than a <code>5×5</code> window. Kinoform therefore downsamples luminance into a <strong>3-level Gaussian pyramid</strong> — <code>256×144 → 128×72 → 64×36</code> — where a 16 px leap shrinks to just <strong>4 px</strong> at ¼ scale; each finer level doubles that coarse guess and refines only the remaining sub-pixel residual, finishing all three scales in <strong>&lt;0.2 ms</strong> on the GPU:
           </p>
 
           <figure class="story-diagram-card">
@@ -2933,30 +2925,23 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">3. Why Naive Warping Melts — and the Dual-Accumulator Fix</h3>
 
           <p>
-            A natural first attempt is to warp <code>displayDepth[t−1]</code> by optical flow on every frame.
-            Try it and your depth field turns to blurry soup within half a second: every bilinear texture sample slightly softens sharp edges, and warping an already-warped texture 60–120 times per second compounds that blur exponentially.
-            Notice also that every warp uses <strong>backward (pull) sampling</strong> (<code>srcUv = uv − flow</code>): each output thread asks where its pixel came from rather than scattering forward, avoiding output holes and GPU write-race contention.
+            With velocity known at every pixel, a tempting shortcut is to warp <code>displayDepth[t−1]</code> forward by optical flow on every frame. Run that loop for half a second and sharp boundaries dissolve into fog: bilinear filtering slightly blurs every texture lookup, and feeding an already-interpolated texture back into the next pass compounds that blur exponentially. Every warp must also sample in reverse using <strong>backward pull sampling</strong>, computing <code>srcUv = uv − flow</code> so each output GPU thread asks where its own texel arrived from instead of scattering forward into holes and write-race collisions.
           </p>
 
           <p>
-            Kinoform avoids both snap-back and recursive melt using <strong>two persistent GPU flow accumulators</strong>:
+            Kinoform avoids both snap-back and recursive blur using <strong>two persistent GPU flow accumulators</strong>. The first accumulator, <code>inFlightAccum</code>, resets the moment a snapshot leaves for the Worker at <code>T₀</code> and sums frame-by-frame motion while inference runs. As soon as late <code>Depth(T₀)</code> lands at <code>T₄</code>, <code>catchUpAnchor()</code> warps it forward once by <code>inFlightAccum</code> to build a sharp <code>anchorDepth</code> aligned with the current frame.
           </p>
 
-          <ul class="story-list">
-            <li>
-              <strong><code>inFlightAccum</code> (T₀ → T₄):</strong> resets when a snapshot is sent to the worker and integrates per-frame flow while the model runs. The instant late <code>Depth(T₀)</code> lands at <code>T₄</code>, <code>catchUpAnchor()</code> warps it forward in <strong>one single hop</strong> to build a crisp <code>anchorDepth</code> aligned with <em>now</em>.
-            </li>
-            <li>
-              <strong><code>sinceAnchorAccum</code> (T₄ → now):</strong> tracks total displacement since that anchor was created. Every display frame, <code>projectDepth()</code> warps the crisp <code>anchorDepth</code> directly in <strong>one non-recursive hop</strong> — using edge-preserving sampling so sharp foreground edges never sprout blurry mid-air halos.
-            </li>
-          </ul>
+          <p>
+            From <code>T₄</code> forward, a second accumulator, <code>sinceAnchorAccum</code>, tracks total displacement since that anchor was created. On every 120 Hz tick, <code>projectDepth()</code> warps the crisp <code>anchorDepth</code> directly by <code>sinceAnchorAccum</code> in one non-recursive hop, using edge-preserving sampling so sharp depth cliffs never sprout blurry mid-air halos.
+          </p>
 
           <div data-sim-host="temporal-sync"></div>
 
           ${ch3CodeHtml}
 
           <p>
-            Inspect the real shaders live below. The center seam splits raw video (left) against depth contours &amp; edges (right) — toggle between <strong>Raw Stale Depth (Pop)</strong> and <strong>Optical-Flow Catch-Up</strong> as objects cross the seam.
+            Inspect the real shaders live below. The center seam splits raw video on the left against depth contours and edges on the right — toggle between <strong>Raw Stale Depth (Pop)</strong> and <strong>Optical-Flow Catch-Up</strong> as objects cross the seam.
           </p>
 
           <div class="story-stage-card" data-stage-figure="ch3">
@@ -2997,12 +2982,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            In 1969, L. B. Lesem, P. M. Hirsch, and J. A. Jordan at IBM invented the <strong>kinoform</strong> — a computer-generated optical element etched with microscopic phase steps that bends incoming wavefronts purely through phase delay instead of wasting energy with dark amplitude masks.
+            Once optical flow pins every depth edge onto live motion at 120 Hz, the depth map stops acting like a lagging debug overlay and starts behaving like physical geometry capable of bending the video’s own light. That principle gave the <strong>kinoform</strong> its name at IBM in 1969, when L. B. Lesem, P. M. Hirsch, and J. A. Jordan built a computer-generated optical element that steers an image without throwing light away. Darkening an amplitude mask absorbs ~70% of incoming light to carve brightness patterns; etching microscopic thickness steps into transparent glass instead refracts every wavefront cleanly according to its local phase slope <code>∇φ</code>.
           </p>
 
           <p>
-            The same mathematical principle translates directly into browser video once neural models publish typed, GPU-resident fields — <code>DepthField</code>, <code>VectorField</code>, <code>MaskField</code>, and <code>PointBuffer</code> — synced to 120 Hz.
-            Just as a physical kinoform’s local phase gradient (<code>∇φ</code>) steers incoming light rays, <code>render.wgsl</code> computes a 3×3 Sobel depth gradient (<code>∇d</code>) to tilt a virtual refractive glass normal — shaping the live video inside one WebGPU fragment pass instead of drawing flat debug boxes on top.
+            Inside VRAM, four typed fields now stay locked to the 120 Hz clock: <code>DepthField</code> for elevation, <code>VectorField</code> for pixel velocity, <code>MaskField</code> for foreground silhouette boundaries, and <code>PointBuffer</code> for pose landmarks. Treating <code>DepthField</code> as a continuous thickness profile, <code>render.wgsl</code> computes a <code>3×3</code> Sobel depth gradient <code>∇d</code> in a single <code>~0.12 ms</code> pass to tilt a virtual glass normal, splitting red, green, and blue texture samples along steep depth cliffs instead of drawing flat UI overlays across the picture.
           </p>
 
           <figure class="story-diagram-card">
@@ -3097,17 +3081,17 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <h3 class="story-h3">Three GPU Shader Primitives</h3>
 
-          <ul class="story-list">
-            <li>
-              <strong>One oversized triangle (<code>draw(3)</code>) instead of a 2-triangle quad:</strong> GPUs always shade fragments in <code>2×2</code> pixel quads so neighboring lanes can compute finite-difference derivatives for free. A two-triangle fullscreen quad creates an invisible diagonal seam where helper pixels along the hypotenuse waste shading work; a single clipped triangle covering <code>[-1, 3]</code> eliminates that seam.
-            </li>
-            <li>
-              <strong>Scale-invariant lines with <code>fwidth()</code>:</strong> Because fragments already run in <code>2×2</code> hardware quads, <code>fwidth(v)</code> (<code>|∂v/∂x| + |∂v/∂y|</code>) costs almost nothing. Dividing distance-to-isoline by <code>fwidth(depth * freq)</code> converts depth space straight into exact screen pixels, yielding crisp 1 px contour lines on both 1× and Retina displays without flickering on steep slopes.
-            </li>
-            <li>
-              <strong>Ping-pong HDR feedback in VRAM:</strong> For fluid trails, a compute shader reads <code>feedbackTex[prev]</code> at <code>uv − flow</code>, decays it by <code>0.93</code>, injects luminous energy along moving MODNet silhouettes, and writes <code>feedbackTex[curr]</code> — creating organic motion wakes in <code>&lt;0.08 ms</code>.
-            </li>
-          </ul>
+          <p>
+            <strong>One oversized triangle via <code>draw(3)</code>.</strong> Hardware GPUs always shade fragments in <code>2×2</code> pixel quads so neighboring lanes can exchange finite differences in registers. Covering the viewport with two triangles splits the screen along an invisible diagonal where helper pixels along the seam waste half their shader work; issuing a single clipped triangle over <code>[-1, 3]</code> covers every pixel cleanly with zero diagonal seam.
+          </p>
+
+          <p>
+            <strong>Scale-invariant lines with <code>fwidth()</code>.</strong> Because fragments already run inside <code>2×2</code> hardware quads, the screen-space derivative <code>fwidth(v)</code> — <code>|∂v/∂x| + |∂v/∂y|</code> — comes nearly free. Dividing isoline distance by <code>fwidth(depth * freq)</code> converts depth elevation straight into screen pixels, keeping topographic contour lines razor-crisp at 1 px across both 1× monitors and Retina displays.
+          </p>
+
+          <p>
+            <strong>Ping-pong HDR feedback in VRAM.</strong> To leave persistent fluid wakes behind moving subjects, a compute pass samples <code>feedbackTex[prev]</code> at <code>uv − flow</code>, attenuates brightness by a <code>0.93</code> decay factor, injects luminous energy along moving MODNet silhouettes, and stores the result into <code>feedbackTex[curr]</code> in <code>&lt;0.08 ms</code>.
+          </p>
 
           ${ch4CodeHtml}
 
@@ -3161,15 +3145,13 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            Real-world video systems rarely stop at one model. The workhorse pattern in production computer vision is a <strong>multi-model cascade</strong>:
-            run a fast detector across the full frame, crop the region of interest (ROI) around the primary subject, and hand that high-detail crop to a second specialist network or optical effect.
+            Crushing a 1080p frame down to a <code>252 px</code> depth grid leaves small or distant subjects only a handful of patches tall. Aiming a second specialist network or sharp optical lensing at one moving subject without dragging megabytes of pixels back into JavaScript demands a <strong>multi-model cascade</strong> whose region search and cropping stay strictly inside VRAM.
           </p>
 
           <h3 class="story-h3">1. Why Cascades Usually Break Zero-Copy Twice</h3>
 
           <p>
-            In a typical browser implementation, Stage 1 reads bounding boxes back into JavaScript, draws the full video frame onto a 2D <code>&lt;canvas&gt;</code>, calls <code>drawImage()</code> + <code>getImageData()</code> to slice out the crop, and re-uploads that crop to the GPU for Stage 2.
-            You just paid the GPU↔CPU stall <em>twice</em> per cascade tick.
+            In a conventional browser cascade, Stage 1 pulls bounding boxes back into JavaScript, draws the full video frame onto a 2D <code>&lt;canvas&gt;</code>, calls <code>drawImage()</code> and <code>getImageData()</code> to slice out the crop, and uploads those pixels back to the GPU for Stage 2. Every cascade tick pays the GPU↔CPU memory stall twice.
           </p>
 
           <figure class="story-diagram-card">
@@ -3251,11 +3233,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           <h3 class="story-h3">2. How NMS &amp; 16-Byte GPU Struct Alignment Work</h3>
 
           <p>
-            Raw <strong>YOLOv8n</strong> at <code>640×640</code> does not return a neat list of objects — it outputs a dense tensor of shape <code>[1, 84, 8400]</code> across three multi-scale feature grids (<code>80² + 40² + 20² = 8,400</code> candidate rectangles), each carrying 4 coordinates plus 80 COCO class confidence scores.
-            Dozens of overlapping boxes fire on the same subject.
-            Inside the Worker, <strong>Non-Maximum Suppression (NMS)</strong> keeps the highest-confidence box and discards any lower-scoring neighbor whose overlap area — <strong>IoU (Intersection over Union)</strong> — exceeds <code>0.45</code>.
-            The top 8 winners are packed into two <code>vec4&lt;f32&gt;</code> entries per box (<code>16 × 16 B = 256 bytes</code>) so WGSL storage buffers stay cleanly 16-byte aligned without struct-stride padding bugs.
-            <code>roiCrop.wgsl</code> then samples the primary target directly inside VRAM into a <code>320×320 rgba8unorm</code> texture — shown below as the live bottom-left PiP alongside selective box refraction, and ready to feed any Stage 2 classifier without touching CPU RAM:
+            At <code>640×640</code> resolution, raw <strong>YOLOv8n</strong> emits a dense tensor of shape <code>[1, 84, 8400]</code> spanning three multi-scale feature grids — <code>80² + 40² + 20² = 8,400</code> candidate rectangles, each carrying 4 coordinates plus 80 COCO class confidence scores. Because dozens of overlapping candidates fire across the same subject, the Worker applies <strong>Non-Maximum Suppression (NMS)</strong> to keep the strongest rectangle and discard lower-scoring neighbors whose overlap satisfies <code>IoU &gt; 0.45</code>, distilling the entire grid down to at most the top <code>8</code> boxes.
+          </p>
+
+          <p>
+            Those surviving boxes pack cleanly into <code>2 × vec4&lt;f32&gt;</code> each — <code>16 × 16 B = 256 bytes</code> in total, matching WGSL’s <code>16-byte</code> struct alignment and sitting <strong>32,000× smaller</strong> than an <code>8.3 MB</code> 1080p frame. Inside VRAM, <code>roiCrop.wgsl</code> reads that tiny storage buffer and slices the primary target straight into a <code>320×320 rgba8unorm</code> texture in <code>0.04 ms</code>, driving both the live bottom-left picture-in-picture crop and selective box refraction below without touching CPU memory:
           </p>
 
           ${ch5CodeHtml}
@@ -3297,12 +3279,11 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
           </h2>
 
           <p>
-            Wired together, those patterns let a single browser tab run <strong>multiple neural vision models concurrently</strong> while staying locked to a 120 Hz display.
+            Four asynchronous neural workers — <strong>Depth Anything V2</strong>, <strong>MODNet</strong>, <strong>MoveNet</strong> pose feeding <code>PointBuffer</code>, and <strong>YOLOv8n</strong> — now share one browser tab alongside the 120 Hz shader passes. Rather than firing every model on the same VSync and crowding submission queues, Kinoform spaces their dispatches across alternating frames using staggered offsets via <code>(frameCounter + offset) % cadence</code>.
           </p>
 
           <p>
-            Under the hood, Kinoform coordinates its four async workers (Depth Anything V2, MODNet matting, MoveNet pose, and YOLOv8n detection) on staggered frame offsets (<code>(frameCounter + offset) % cadence</code>) to spread slow dispatches across VSyncs.
-            To profile the fast lane without stalling it, a <strong>3-slot <code>GPUQuerySet</code> ring</strong> rotates staging buffers so async <code>mapAsync()</code> reads never block the active frame, using a <strong>256-byte stride</strong> to satisfy WebGPU’s <code>resolveQuerySet</code> alignment requirement.
+            Verifying that the fast render lane genuinely clears its budget brings the pipeline full circle back to the asynchronous queue of Chapter 04: waiting synchronously on <code>mapAsync()</code> would block the CPU and recreate the readback stall we eliminated. Instead, Kinoform records hardware start and end timestamps into a <strong>3-slot <code>GPUQuerySet</code> ring</strong> — aligned on a <strong>256-byte</strong> stride to satisfy <code>resolveQuerySet</code> — resolving each slot asynchronously across a three-frame buffer without ever pausing the active frame. Specimen 05 and the five-second capture below show those hardware timings live:
           </p>
 
           <div class="story-specimen-row is-single" aria-label="Chapter 10 interactive micro-program">
@@ -3349,7 +3330,7 @@ device.queue.writeBuffer(boxesBuf, 0, boxBuffer); // 256 bytes — zero pixel co
 
           <div class="story-climax">
             <p>
-              Every live WebGPU figure in Part II ran on one unified 120 fps typed GPU graph — now powered by a <strong>topological render-graph compiler</strong> with lifetime-aliased <code>rgba16float</code> texture pools, <strong>per-node <code>GPUQuerySet</code> timings</strong>, a <strong>live-editable Custom WGSL node</strong>, a <strong>Scalar Modulation Bus</strong> (GPU flow/depth reductions, MoveNet kinematics, YOLO area, Web Audio FFT), <strong>65k GPU Particles</strong>, <strong>Navier-Stokes Fluid / Gray-Scott RD</strong>, a <strong>2-pass complex Fresnel Kinoform</strong> diffraction pass, <strong>2-stage ROI→Depth cascading</strong>, a <strong>6-tile Contact Sheet (<code>C</code>)</strong>, and hardware <strong>WebCodecs <code>+faststart</code> MP4 export</strong>.
+              From the first eight bytes of an MP4 header to optical-flow-warped geometry on a 120 Hz display, every live figure in Part II ran on one unified 120 Hz typed GPU graph. Open the cabinet inside the Workbench below to inspect, time, and rewire that machine live: pooled <code>rgba16float</code> textures profiled per node via <code>GPUQuerySet</code>, live-editable WGSL passes, GPU particle and fluid motion steered by the scene’s own depth and flow fields, Lesem, Hirsch &amp; Jordan’s 1969 two-pass Fresnel diffraction optics, two-stage ROI→Depth cascades, and hardware <code>WebCodecs</code> export back out to a <code>+faststart</code> MP4 file.
             </p>
             <div class="story-climax-actions">
               <button
